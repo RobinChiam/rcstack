@@ -853,13 +853,16 @@ export function extractPathRefs(text) {
         const rest = path.posix.normalize(token.slice('~/.rcstack/dist/'.length));
         const first = rest.split('/')[0];
         if (rest === '.' || /[<>*{}$~]/.test(first)) continue;
-        const installed = /^(?:rules|contracts|scripts|skills)(?:\/|$)/.test(rest) || /^defaults(?:\/?$|\/profiles(?:\/|$))/.test(rest) || /^defaults\/[^/]*[<>*{}$~]/.test(rest);
+        const installed = /^(?:rules|contracts|scripts|skills)(?:\/|$)/.test(rest)
+          || /^defaults(?:\/?$|\/profiles(?:\/|$))/.test(rest)
+          || /^defaults\/[^/]*[<>*{}$~]/.test(rest)
+          || /^bin(?:\/?$|\/rcstack$)/.test(rest);
         if (first === '..' || !installed) {
           refs.add(token);
           continue;
         }
-        if (/^defaults\/?$/.test(rest)) continue;
-        token = rest.replace(/^defaults\/profiles/, 'profiles');
+        if (/^(?:defaults|bin)\/?$/.test(rest)) continue;
+        token = rest === 'bin/rcstack' ? 'adapters/rcstack.sh' : rest.replace(/^defaults\/profiles/, 'profiles');
       } else if (token.startsWith('~')) {
         continue;
       }
@@ -915,20 +918,21 @@ export function checkProfileInvariants(profile) {
       errors.push(`review_matrix has no entry for builder model "${model}" (bound at ${where})`);
     }
   }
+  const fallback = matrix.default_fallback;
   for (const [builder, entry] of entries) {
+    const effectiveFallback = entry.fallback ?? fallback;
     if (sameModel(entry.primary, builder)) errors.push(`reviewer == builder: review_matrix["${builder}"].primary`);
     if (entry.tier1_primary !== undefined && sameModel(entry.tier1_primary, builder)) {
       errors.push(`reviewer == builder: review_matrix["${builder}"].tier1_primary`);
     }
-    if (sameModel(entry.fallback, builder)) errors.push(`reviewer == builder: review_matrix["${builder}"].fallback`);
-    if (sameModel(entry.primary, entry.fallback)) {
+    if (sameModel(effectiveFallback, builder)) errors.push(`reviewer == builder: review_matrix["${builder}"].fallback`);
+    if (sameModel(entry.primary, effectiveFallback)) {
       errors.push(`review_matrix["${builder}"]: primary and fallback reviewer are the same model`);
     }
   }
-  const fallback = matrix.default_fallback;
-  if ([...builderModels.keys(), ...entries.map(([builder]) => builder)].some((model) => sameModel(model, fallback))) {
-    errors.push(`reviewer == builder: review_matrix.default_fallback "${fallback}" is also a builder model`);
-  }
+  // default_fallback may be a builder model (DEC-024); effectiveFallback above guarantees every
+  // builder entry (in both consolidated 2.0 and legacy 1.0 profiles) resolves to a non-self,
+  // non-duplicate fallback reviewer.
 
   // exclusive bindings serve one capability only and never review.
   for (const [cap, binding] of Object.entries(caps)) {
@@ -1814,8 +1818,8 @@ function sliceThree(root, r, { profiles, modelNames }) {
     r.check(`S3 ${rel} passes node --check`, isFile(root, rel) ? run(process.execPath, ['--check', path.join(root, rel)]) : ['missing']);
   }
 
-  const adapterNames = ['install.sh', 'release-install.sh', 'build-release.sh'];
-  r.check('S3 adapters/ holds exactly the installer, release template, and release builder', exactEntries(root, 'adapters', adapterNames, 'file'));
+  const adapterNames = ['install.sh', 'release-install.sh', 'build-release.sh', 'rcstack.sh'];
+  r.check('S3 adapters/ holds exactly the installer, release template, release builder, and CLI updater', exactEntries(root, 'adapters', adapterNames, 'file'));
   for (const name of adapterNames) {
     const rel = `adapters/${name}`;
     // Only a real file inside the checkout is examined and handed to bash.

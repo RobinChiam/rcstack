@@ -15,7 +15,7 @@ Binding rules for every agent or human changing this repository. The system spec
 
 - **Source** (this checkout): edited freely, never a symlink target, never holds runtime state.
 - **Installed runtime** (`~/.rcstack/`): `dist/` is replaced only by `adapters/install.sh`;
-  `profiles/` is machine-local and never clobbered; `runtime/` is a local-only shadow git repo.
+  `profiles/` is machine-local (synced only via `--sync-shipped-profiles`, DEC-025); `runtime/` is shadow git.
 - **Target repositories**: bootstrapped by `rc-init`; hold feature `specs/`, never state or receipts.
 
 ## Layout Invariants

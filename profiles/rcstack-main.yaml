@@ -26,12 +26,6 @@ models:
   hydrogen:
     driver_kind: "antigravity"
     model: "Gemini 4 Hydrogen"
-  notebook:
-    driver_kind: "external"
-    model: "Gemini Notebook"
-  grok:
-    driver_kind: "cursor"
-    model: "Cursor Grok 4.7"
 invariants:
   require_reviewer_not_equal_builder: true
   require_fresh_context_audit: true
@@ -67,7 +61,6 @@ capabilities:
     primary: "neon"
     fallback: "astra"
     paired: "astra"
-    companion: "notebook"
   quick_lookup:
     primary: "hydrogen"
     exclusive: true
@@ -159,7 +152,7 @@ domains:
         - "security_builder"
         - "independent_reviewer"
 review_matrix:
-  default_fallback: "grok"
+  default_fallback: "sol"
   neon:
     primary: "opus"
   opus:
@@ -167,6 +160,7 @@ review_matrix:
   sol:
     primary: "opus"
     tier1_primary: "neon"
+    fallback: "neon"
   sonnet:
     primary: "neon"
   astra:

@@ -8,7 +8,7 @@ library of portable skills, and deterministic gates that decide when work is don
 `delegate_task`), and it degrades to honest single-harness execution in standalone CLIs
 (Claude Code, Codex CLI, Antigravity, Cursor).
 
-Version `0.2.1`. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
+Version `0.2.2`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
 
 ## How it works
@@ -83,7 +83,7 @@ it that way, because it copies whole directories into `dist/`.
 
 ## Install
 
-Download `install.sh` from the [v0.2.1 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.2.1)
+Download `install.sh` from the [v0.2.2 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.2.2)
 and run `bash install.sh`. It downloads the matching release archive over HTTPS and installs
 it under `~/.rcstack`. Release installs also require `curl` and `tar`.
 
@@ -95,12 +95,19 @@ bash adapters/install.sh              # promote into ~/.rcstack/dist and link th
 ```
 
 The installer verifies the source first and refuses to overwrite any non-symlink in a harness
-directory. During an upgrade, it uses an atomic exchange when available. Otherwise, it moves the
-old installation aside and then moves the replacement into place, so `dist/` can be briefly absent.
-A new installation seeds `~/.rcstack/profiles/rcstack-main.yaml` and initializes the
-`~/.rcstack/runtime/` shadow Git repository. The router uses the consolidated file if present,
-then an existing legacy local domain file, then the shipped defaults. Upgrades preserve your
-machine-local profiles.
+directory or `~/.local/bin/rcstack`. It also symlinks `~/.local/bin/rcstack` → `~/.rcstack/dist/bin/rcstack`
+(ensure `~/.local/bin` is on your `PATH`). During an upgrade, it uses an atomic exchange when available.
+Otherwise, it moves the old installation aside and then moves the replacement into place, so `dist/`
+can be briefly absent. A new installation seeds `~/.rcstack/profiles/rcstack-main.yaml` and initializes
+the `~/.rcstack/runtime/` shadow Git repository. The router uses the consolidated file if present,
+then an existing legacy local domain file, then the shipped defaults. Normal installs preserve your
+machine-local profiles; to update to the latest GitHub Release and sync shipped profiles (backing up
+modified shipped files while preserving custom profiles):
+
+```bash
+rcstack update --check                # check GitHub Releases for a newer version
+rcstack update                        # download, verify, and install the latest release
+```
 
 ## Skills
 
@@ -233,21 +240,21 @@ fallback, `sec` the secondary.
 | `primary_builder` | Claude Opus 5.5 (sec Gemini 4 Neon, fb GPT 6.2 Sol) | Gemini 4 Neon (fb Claude Sonnet 5.5) | Gemini 4 Neon (fb GPT 6.2 Sol) |
 | `security_builder` | Gemini 4 Neon (sec Claude Opus 5.5, fb GPT 6.2 Astra) | Claude Opus 5.5 (fb GPT 6.2 Astra) | Claude Opus 5.5 (fb GPT 6.2 Astra) |
 | `vibe_executor` | Claude Fable 5.2 (sec Gemini 4 Neon, fb GPT 6.2 Sol) | GPT 6.2 Sol (sec Gemini 4 Neon, fb Claude Sonnet 5.5) | GPT 6.2 Sol (sec Gemini 4 Neon, fb Claude Sonnet 5.5) |
-| `deep_grounding` | Gemini 4 Carbon (paired GPT 6.2 Astra, fb GPT 6.2 Astra) | Gemini 4 Neon (paired GPT 6.2 Astra, companion Gemini Notebook, fb GPT 6.2 Astra) | Gemini 4 Neon (paired GPT 6.2 Astra, companion Gemini Notebook, fb GPT 6.2 Astra) |
+| `deep_grounding` | Gemini 4 Carbon (paired GPT 6.2 Astra, fb GPT 6.2 Astra) | Gemini 4 Neon (paired GPT 6.2 Astra, fb GPT 6.2 Astra) | Gemini 4 Neon (paired GPT 6.2 Astra, fb GPT 6.2 Astra) |
 | `quick_lookup` | Gemini 4 Hydrogen (exclusive) | same | same |
 
 Reviewers come from `review_matrix`, keyed by whoever built the work:
 
 | Builder | Reviewer | Fallback reviewer |
 | :--- | :--- | :--- |
-| Gemini 4 Neon | Claude Opus 5.5 | Cursor Grok 4.7 |
-| Claude Opus 5.5 | Gemini 4 Neon | Cursor Grok 4.7 |
-| GPT 6.2 Sol | Claude Opus 5.5 (Tier 1: Gemini 4 Neon) | Cursor Grok 4.7 |
-| Claude Sonnet 5.5 | Gemini 4 Neon | Cursor Grok 4.7 |
-| GPT 6.2 Astra | Claude Opus 5.5 | Cursor Grok 4.7 |
-| Claude Fable 5.2 | Gemini 4 Neon | Cursor Grok 4.7 |
+| Gemini 4 Neon | Claude Opus 5.5 | GPT 6.2 Sol |
+| Claude Opus 5.5 | Gemini 4 Neon | GPT 6.2 Sol |
+| GPT 6.2 Sol | Claude Opus 5.5 (Tier 1: Gemini 4 Neon) | Gemini 4 Neon |
+| Claude Sonnet 5.5 | Gemini 4 Neon | GPT 6.2 Sol |
+| GPT 6.2 Astra | Claude Opus 5.5 | GPT 6.2 Sol |
+| Claude Fable 5.2 | Gemini 4 Neon | GPT 6.2 Sol |
 
-Cursor Grok 4.7 reviews only; it is never bound to a builder capability. `reviewer != builder`
+`default_fallback` is `GPT 6.2 Sol`, and `GPT 6.2 Sol` explicitly falls back to `Gemini 4 Neon`. `reviewer != builder`
 cannot be switched off by any profile; degraded single-harness runs log `reviewers: []` with empty
 audit counts and cap at `A1`.
 

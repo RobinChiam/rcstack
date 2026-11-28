@@ -18,12 +18,13 @@ ARCHIVE_SHA256="__RCSTACK_ARCHIVE_SHA256__"
 
 usage() {
   cat <<'USAGE'
-Usage: bash install.sh [--dry-run] [--home <dir>] [--rcstack-home <dir>]
+Usage: bash install.sh [--sync-shipped-profiles] [--dry-run] [--home <dir>] [--rcstack-home <dir>]
 
-  --dry-run            print the release download and install plan; write no temp files and make no requests
-  --home <dir>         home directory holding the harness skill directories (default: $HOME)
-  --rcstack-home <dir> installed runtime home (default: <home>/.rcstack)
-  -h, --help           show this help
+  --sync-shipped-profiles  overwrite machine-local profiles matching shipped filenames (preserve custom profiles)
+  --dry-run                print the release download and install plan; write no temp files and make no requests
+  --home <dir>             home directory holding the harness skill directories (default: $HOME)
+  --rcstack-home <dir>     installed runtime home (default: <home>/.rcstack)
+  -h, --help               show this help
 USAGE
 }
 
@@ -35,10 +36,12 @@ die() {
 
 # ---------------------------------------------------------------------------- arguments
 DRY_RUN=0
+SYNC_SHIPPED_PROFILES=0
 HOME_DIR="${HOME:-}"
 RC_HOME=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --sync-shipped-profiles) SYNC_SHIPPED_PROFILES=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --home)
       [ "$#" -ge 2 ] || die "--home needs a directory"
@@ -168,6 +171,9 @@ unpacked_root="$extract_dir/rcstack-$RELEASE_VERSION"
   die "archive is missing adapters/install.sh; nothing was changed"
 
 install_args=(--from-release --release-commit "$RELEASE_COMMIT" --home "$HOME_DIR")
+if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
+  install_args+=(--sync-shipped-profiles)
+fi
 if [ -n "$RC_HOME" ]; then
   install_args+=(--rcstack-home "$RC_HOME")
 fi

@@ -385,3 +385,39 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   from main. Either can change the content a fixed release installs.
 - **Guardrail:** A digest mismatch stops before promotion. The local promoter and its dry-run
   keep their existing destination checks. Release metadata records the verified commit.
+
+## DEC-024 — `review_matrix.default_fallback` may be a builder model if its own entry overrides fallback
+
+- **Date:** 2026-11-28
+- **Status:** Accepted
+- **Decision:** Allow `review_matrix.default_fallback` to reference a builder model so long as
+  every builder entry — including that model's own `review_matrix` entry — resolves to a
+  non-self, non-duplicate fallback reviewer. `reviewer != builder` remains absolute for every
+  builder model, and exclusive capabilities (`quick_lookup`) remain excluded from `review_matrix`.
+- **Rejected Alternative:** Requiring a dedicated non-builder model exclusively for
+  `default_fallback`. When a provider such as Cursor is disabled, that forced either an
+  unreachable reviewer or introducing an older/unused model solely to satisfy the fallback slot.
+- **Guardrail:** `scripts/verify.mjs` enforces `entry.primary != builder`,
+  `entry.tier1_primary != builder`, `entry.fallback != builder`, and `entry.primary != entry.fallback`
+  for every builder model, and rejects any builder missing a `review_matrix` entry. Leaving out an
+  explicit non-self `fallback` on the `default_fallback` builder still fails validation.
+
+## DEC-025 — `rcstack update` fetches the latest GitHub Release and syncs shipped profiles
+
+- **Date:** 2026-11-28
+- **Status:** Accepted
+- **Decision:** Ship `adapters/rcstack.sh` (staged to `~/.rcstack/dist/bin/rcstack` and symlinked
+  from `~/.local/bin/rcstack`) with `rcstack update` and `rcstack update --check`. Updates query
+  the latest GitHub Release over HTTPS, download its pinned release installer, and run promotion
+  with `--sync-shipped-profiles`, which overwrites machine-local profile files matching shipped
+  release filenames (such as `rcstack-main.yaml`) while preserving any custom profile files.
+  Normal `adapters/install.sh` runs without `--sync-shipped-profiles` keep preserving existing
+  machine-local profiles.
+- **Rejected Alternative:** Cloning `main` directly or overwriting the entire `~/.rcstack/profiles/`
+  directory. Cloning `main` bypasses release digest verification, and wiping `profiles/` would
+  destroy machine-local custom profiles.
+- **Guardrail:** `scripts/verify.mjs` includes `adapters/rcstack.sh` in the closed `adapters/`
+  set and checks executable permissions, strict mode, and `bash -n`. `adapters/install.sh` checks
+  `~/.local/bin/rcstack` for non-symlink collisions before mutating anything. `tests/install.test.mjs`
+  covers `rcstack update --check`, dry-run, release update execution, shipped-profile overwrite,
+  and custom-profile preservation.

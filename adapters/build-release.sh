@@ -11,7 +11,7 @@ set -euo pipefail
 
 DEFAULT_GITHUB_REPO="RobinChiam/rcstack"
 REQUIRED_ARCHIVE_PATHS=(README.md AGENTS.md docs specs rules profiles contracts skills scripts adapters tests)
-OPTIONAL_ARCHIVE_PATHS=(assets CHANGELOG.md)
+OPTIONAL_ARCHIVE_PATHS=(assets CHANGELOG.md LICENSE)
 
 usage() {
   cat <<'USAGE'
@@ -198,6 +198,7 @@ staged_root="$stage_dir/rcstack-${VERSION}"
 [ -f "$staged_root/scripts/verify.mjs" ] || die "staged archive is missing scripts/verify.mjs"
 [ -f "$staged_root/adapters/install.sh" ] || die "staged archive is missing adapters/install.sh"
 [ -f "$staged_root/adapters/release-install.sh" ] || die "staged archive is missing adapters/release-install.sh"
+[ -f "$staged_root/adapters/rcstack.sh" ] || die "staged archive is missing adapters/rcstack.sh"
 
 staged_links="$(find "$staged_root" -type l -print)"
 [ -z "$staged_links" ] || die "staged archive contains symbolic links: $(printf '%s' "$staged_links" | tr '\n' ' ')"

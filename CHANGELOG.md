@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.2.2 — 2026-11-28
+
+- Remove `Gemini Notebook` companion and disabled `Cursor Grok 4.7` (`grok`) references from profiles.
+- Allow `review_matrix.default_fallback` to be a builder model (`GPT 6.2 Sol`) when its own entry specifies a distinct non-self fallback (`Gemini 4 Neon`), preserving `reviewer != builder`.
+- Add the `rcstack` CLI (`adapters/rcstack.sh`, symlinked at `~/.local/bin/rcstack`) with `rcstack update` and `rcstack update --check` to check and install the latest GitHub Release, overwriting shipped profile files while preserving custom profiles.
+- Add the MIT License (`LICENSE`).
+
 ## 0.2.1 — 2026-11-26
 
 - Consolidate model routing into `rcstack-main.yaml` with shared defaults and domain overrides.

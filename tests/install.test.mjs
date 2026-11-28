@@ -16,7 +16,7 @@ const SKILLS = ['rc-router', 'rc-setup', 'rc-init', 'rc-doctor', 'rc-retro'];
 const HARNESSES = ['.agents', '.claude', '.codex', '.gemini', '.cursor'];
 const MAIN_PROFILE = 'rcstack-main.yaml';
 const LEGACY_PROFILES = ['rcstack-engineering.yaml', 'rcstack-study.yaml', 'rcstack-research.yaml'];
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const TAG = `v${VERSION}`;
 
 /** dist is installed read-only, so make everything writable again before deleting. */
@@ -201,7 +201,7 @@ describe('--dry-run', () => {
 
     assert.match(res.stdout, /mode:\s+DRY RUN: nothing will be created, changed, or deleted/);
     assert.match(res.stdout, /\[dry-run\] would atomically swap staging into .*\/\.rcstack\/dist/);
-    assert.equal((res.stdout.match(/\[dry-run\] would link /g) ?? []).length, 25);
+    assert.equal((res.stdout.match(/\[dry-run\] would link /g) ?? []).length, 26);
     assert.equal((res.stdout.match(/\[dry-run\] would seed /g) ?? []).length, 1);
     assert.match(res.stdout, /\[dry-run\] would seed .*\/profiles\/rcstack-main\.yaml/);
     assert.match(res.stdout, /\[dry-run\] would initialize the local-only shadow git repository/);
@@ -238,11 +238,11 @@ describe('--from-local promote', () => {
     const rc = path.join(home, '.rcstack');
     const res = install(home, ['--from-local']);
     assert.equal(res.status, 0, res.out);
-    assert.match(res.stdout, /install: OK: rcstack-beta 0\.2\.1 promoted to .*\/\.rcstack\/dist; 25 harness link\(s\) point there/);
+    assert.match(res.stdout, new RegExp(`install: OK: rcstack-beta ${VERSION.replaceAll('.', '\\.')} promoted to .*\\/\\.rcstack\\/dist; 25 harness link\\(s\\) point there`));
 
     assert.deepEqual(fs.readdirSync(rc).sort(), ['dist', 'install-meta.json', 'profiles', 'runtime']);
     assert.ok(fs.existsSync(path.join(ROOT, 'specs', 'feature-local-specs', 'spec.md')), 'the source has feature-local specs');
-    assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['contracts', 'defaults', 'rules', 'scripts', 'skills'], 'specs/, docs/ and tests/ are source-only');
+    assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['bin', 'contracts', 'defaults', 'rules', 'scripts', 'skills'], 'specs/, docs/ and tests/ are source-only');
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist', 'skills')).sort(), [...SKILLS].sort());
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist', 'defaults', 'profiles')).sort(), [MAIN_PROFILE, 'schema.json'].sort());
     assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'engineering')).length, 8);
@@ -511,7 +511,7 @@ describe('release packaging and standalone installer', () => {
     });
     assert.equal(runRes.status, 0, runRes.out);
     assert.match(runRes.stdout, /release-install: verified SHA-256/);
-    assert.match(runRes.stdout, /install: OK: rcstack-beta 0\.2\.1 promoted to .*\/\.rcstack\/dist; 25 harness link\(s\) point there/);
+    assert.match(runRes.stdout, new RegExp(`install: OK: rcstack-beta ${VERSION.replaceAll('.', '\\.')} promoted to .*\\/\\.rcstack\\/dist; 25 harness link\\(s\\) point there`));
     assert.deepEqual(snapshot(runTmp), [], 'private temp directory is cleaned up after release install');
 
     const meta = JSON.parse(fs.readFileSync(path.join(rc, 'install-meta.json'), 'utf8'));
@@ -808,7 +808,7 @@ describe('refusals', () => {
     fs.mkdirSync(path.join(rc, '.dist-prev.12345'));
     const res = install(home, [], { env: { RCSTACK_INSTALL_NO_EXCHANGE: '1' } });
     assert.equal(res.status, 0, res.out);
-    assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['contracts', 'defaults', 'rules', 'scripts', 'skills']);
+    assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['bin', 'contracts', 'defaults', 'rules', 'scripts', 'skills']);
     assertLinks(home);
   });
 
@@ -826,7 +826,7 @@ describe('refusals', () => {
     const res = install(home, [], { script: path.join(source, 'adapters/install.sh') });
     assert.equal(res.status, 0, res.out);
     const rc = path.join(home, '.rcstack');
-    assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['contracts', 'defaults', 'rules', 'scripts', 'skills']);
+    assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['bin', 'contracts', 'defaults', 'rules', 'scripts', 'skills']);
     assert.equal(
       snapshot(rc).some((entry) => /(?:^|\/)(?:refunds\/|(?:requirements|planning)\.md \[)/.test(entry)),
       false,
@@ -932,5 +932,184 @@ describe('refusals', () => {
     assert.notEqual(res2.status, 0);
     assert.match(res2.stderr, /unexpected entry in skills\/: rc-audit/);
     assert.deepEqual(snapshot(home), []);
+  });
+});
+
+describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
+  test('install.sh stages dist/bin/rcstack, symlinks ~/.local/bin/rcstack, and refuses non-symlink collision', () => {
+    const home = freshHome();
+    const res = install(home);
+    assert.equal(res.status, 0, res.out);
+
+    const cliLink = path.join(home, '.local/bin/rcstack');
+    const cliTarget = path.join(home, '.rcstack/dist/bin/rcstack');
+    assert.equal(fs.lstatSync(cliLink).isSymbolicLink(), true);
+    assert.equal(fs.readlinkSync(cliLink), cliTarget);
+    assert.equal((fs.statSync(cliTarget).mode & 0o111) !== 0, true, 'dist/bin/rcstack is executable');
+
+    const badHome = freshHome();
+    fs.mkdirSync(path.join(badHome, '.local/bin'), { recursive: true });
+    fs.writeFileSync(path.join(badHome, '.local/bin/rcstack'), '#!/bin/sh\necho custom\n');
+    const badRes = install(badHome);
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.stderr, /\.local\/bin\/rcstack exists and is not a symbolic link/);
+    assert.equal(fs.existsSync(path.join(badHome, '.rcstack')), false);
+  });
+
+  test('--sync-shipped-profiles overwrites shipped profiles while preserving custom profiles', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+
+    const mainProfile = path.join(home, '.rcstack/profiles', MAIN_PROFILE);
+    const customProfile = path.join(home, '.rcstack/profiles/custom-team.yaml');
+    const shippedBytes = fs.readFileSync(path.join(ROOT, 'profiles', MAIN_PROFILE), 'utf8');
+    fs.writeFileSync(mainProfile, `${shippedBytes}\n# local tweak\n`);
+    fs.writeFileSync(customProfile, '# custom profile\n');
+
+    // Normal install preserves both.
+    assert.equal(install(home).status, 0);
+    assert.match(fs.readFileSync(mainProfile, 'utf8'), /# local tweak/);
+    assert.equal(fs.readFileSync(customProfile, 'utf8'), '# custom profile\n');
+
+    // --sync-shipped-profiles backs up modified rcstack-main.yaml, overwrites it, and keeps custom-team.yaml.
+    const syncRes = install(home, ['--sync-shipped-profiles']);
+    assert.equal(syncRes.status, 0, syncRes.out);
+    assert.equal(fs.readFileSync(mainProfile, 'utf8'), shippedBytes);
+    assert.equal(fs.readFileSync(customProfile, 'utf8'), '# custom profile\n');
+    assert.match(syncRes.stdout, /overwrite .*rcstack-main\.yaml.*backup:/);
+    assert.match(syncRes.stdout, /keep .*custom-team\.yaml/);
+    const backups = fs.readdirSync(path.join(home, '.rcstack/profiles')).filter((f) => f.startsWith('.rcstack-main.yaml.bak-'));
+    assert.equal(backups.length, 1, 'created a backup of modified rcstack-main.yaml');
+    assert.match(fs.readFileSync(path.join(home, '.rcstack/profiles', backups[0]), 'utf8'), /# local tweak/);
+
+    // Identical bytes skip overwrite and create no extra backup.
+    const noopRes = install(home, ['--sync-shipped-profiles']);
+    assert.equal(noopRes.status, 0, noopRes.out);
+    assert.match(noopRes.stdout, /keep .*rcstack-main\.yaml \(already matches release shipped profile\)/);
+
+    // Legacy-only home: --sync-shipped-profiles does NOT seed rcstack-main.yaml over legacy profiles.
+    const legacyHome = freshHome();
+    fs.mkdirSync(path.join(legacyHome, '.rcstack/profiles'), { recursive: true });
+    fs.writeFileSync(path.join(legacyHome, '.rcstack/profiles/rcstack-engineering.yaml'), '# legacy engineering\n');
+    const legacySyncRes = install(legacyHome, ['--sync-shipped-profiles']);
+    assert.equal(legacySyncRes.status, 0, legacySyncRes.out);
+    assert.equal(fs.existsSync(path.join(legacyHome, '.rcstack/profiles', MAIN_PROFILE)), false, 'legacy-only home did not seed rcstack-main.yaml');
+    assert.equal(fs.readFileSync(path.join(legacyHome, '.rcstack/profiles/rcstack-engineering.yaml'), 'utf8'), '# legacy engineering\n');
+  });
+
+  test('rcstack update --check and --dry-run report status without mutating anything', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+
+    const metaPath = path.join(home, '.rcstack/install-meta.json');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    meta.version = '0.2.1';
+    fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+
+    const fixturePath = path.join(freshDir('release-json'), 'latest.json');
+    fs.writeFileSync(fixturePath, JSON.stringify({
+      tag_name: TAG,
+      assets: [{ name: 'install.sh', browser_download_url: `https://github.com/RobinChiam/rcstack/releases/download/${TAG}/install.sh` }],
+    }));
+
+    const before = snapshot(home);
+    const cli = path.join(home, '.local/bin/rcstack');
+
+    const checkRes = spawnSync(cli, ['update', '--check', '--home', home, '--release-json', fixturePath], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home },
+    });
+    assert.equal(checkRes.status, 0, `${checkRes.stdout}\n${checkRes.stderr}`);
+    assert.match(checkRes.stdout, /installed:\s+0\.2\.1/);
+    assert.match(checkRes.stdout, new RegExp(`latest:\\s+${VERSION.replaceAll('.', '\\.')} \\(${TAG.replaceAll('.', '\\.')}\\)`));
+    assert.match(checkRes.stdout, new RegExp(`update available \\(0\\.2\\.1 -> ${VERSION.replaceAll('.', '\\.')}\\)`));
+    assert.deepEqual(snapshot(home), before);
+
+    const dryRes = spawnSync(cli, ['update', '--dry-run', '--home', home, '--release-json', fixturePath], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home },
+    });
+    assert.equal(dryRes.status, 0, `${dryRes.stdout}\n${dryRes.stderr}`);
+    assert.match(dryRes.stdout, /--sync-shipped-profiles/);
+    assert.match(dryRes.stdout, /dry run complete; nothing changed/);
+    assert.deepEqual(snapshot(home), before);
+  });
+
+  test('rcstack update downloads latest verified release, overwrites shipped profiles, and keeps custom profiles', () => {
+    const { repo, commit } = createTaggedRepo(TAG);
+    const outDir = freshDir('release-out');
+    const buildRes = spawnSync('bash', [
+      path.join(ROOT, 'adapters/build-release.sh'),
+      '--tag', TAG,
+      '--out-dir', outDir,
+      '--source-repo', repo,
+    ], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(buildRes.status, 0, `${buildRes.stdout}\n${buildRes.stderr}`);
+
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+
+    // Simulate an older installed version with a modified shipped profile and a custom profile.
+    const metaPath = path.join(home, '.rcstack/install-meta.json');
+    const oldMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    oldMeta.version = '0.2.1';
+    fs.writeFileSync(metaPath, `${JSON.stringify(oldMeta, null, 2)}\n`);
+
+    const mainProfile = path.join(home, '.rcstack/profiles', MAIN_PROFILE);
+    const customProfile = path.join(home, '.rcstack/profiles/my-custom.yaml');
+    const shippedBytes = fs.readFileSync(path.join(ROOT, 'profiles', MAIN_PROFILE), 'utf8');
+    fs.writeFileSync(mainProfile, `${shippedBytes}\n# outdated local edit\n`);
+    fs.writeFileSync(customProfile, '# keep this custom profile\n');
+
+    const releaseJson = path.join(outDir, 'latest.json');
+    fs.writeFileSync(releaseJson, JSON.stringify({
+      tag_name: TAG,
+      assets: [{ name: 'install.sh', browser_download_url: `https://github.com/RobinChiam/rcstack/releases/download/${TAG}/install.sh` }],
+    }));
+
+    // Hermetic fake curl serving local packaged release artifacts.
+    const fakeBin = freshDir('fake-bin');
+    const fakeCurl = path.join(fakeBin, 'curl');
+    fs.writeFileSync(fakeCurl, `#!/usr/bin/env bash
+set -euo pipefail
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output|-o) out="$2"; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+case "$url" in
+  */releases/latest) cp "${releaseJson}" "$out" ;;
+  */install.sh) cp "${path.join(outDir, 'install.sh')}" "$out" ;;
+  */rcstack-${VERSION}.tar.gz) cp "${path.join(outDir, `rcstack-${VERSION}.tar.gz`)}" "$out" ;;
+  *) echo "unexpected curl url: $url" >&2; exit 22 ;;
+esac
+`, { mode: 0o755 });
+
+    const cli = path.join(home, '.local/bin/rcstack');
+    const updateRes = spawnSync(cli, ['update', '--home', home], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}` },
+    });
+    assert.equal(updateRes.status, 0, `${updateRes.stdout}\n${updateRes.stderr}`);
+    assert.match(updateRes.stdout, /release-install: verified SHA-256/);
+
+    const newMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    assert.equal(newMeta.version, VERSION);
+    assert.equal(newMeta.commit_sha, commit);
+    assert.equal(newMeta.source, 'release');
+    assert.equal(fs.readFileSync(mainProfile, 'utf8'), shippedBytes, 'shipped profile was overwritten');
+    assert.equal(fs.readFileSync(customProfile, 'utf8'), '# keep this custom profile\n', 'custom profile was preserved');
+
+    // Second check reports already up to date.
+    const upToDateRes = spawnSync(cli, ['update', '--check', '--home', home], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}` },
+    });
+    assert.equal(upToDateRes.status, 0, `${upToDateRes.stdout}\n${upToDateRes.stderr}`);
+    assert.match(upToDateRes.stdout, new RegExp(`up to date \\(${VERSION.replaceAll('.', '\\.')}\\)`));
   });
 });

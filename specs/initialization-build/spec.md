@@ -1,6 +1,6 @@
 # `rcstack-beta` Technical Specification (`specs/initialization-build/spec.md`)
 
-**Status:** Canonical System Specification (`0.2.1`)
+**Status:** Canonical System Specification (`0.2.2`)
 **Runtime Requirement:** Node.js `>=20` (ESM, zero third-party `npm` runtime dependencies; built-in `node:test`) + POSIX `bash` + `git`
 
 `rcstack-beta` is a personal multi-model agent operating system, portable skills library, and unified front-door router built natively for **T3 Code** (multi-provider orchestration via `orchestrator_capabilities` / `delegate_task` + ACP shell fallback) with graceful single-harness degradation in standalone CLIs (**Claude Code**, **Codex CLI**, **Antigravity**, **Cursor**).
@@ -71,7 +71,8 @@ rcstack-beta/
 ├── adapters/
 │   ├── install.sh                              # Atomic promoter into ~/.rcstack/dist/ + harness symlinker
 │   ├── release-install.sh                      # Standalone release installer template
-│   └── build-release.sh                        # Package a verified tagged release
+│   ├── build-release.sh                        # Package a verified tagged release
+│   └── rcstack.sh                              # Installed `rcstack` CLI (`rcstack update [--check]`)
 └── tests/                                      # Built-in `node --test` suites (hermetic tmpdir tests)
     ├── verify.test.mjs
     ├── rc-state.test.mjs
@@ -86,6 +87,7 @@ rcstack-beta/
 ~/.rcstack/
 ├── install-meta.json                           # { version, commit_sha, source: "local"|"release", installed_at }
 ├── dist/                                       # Atomically replaced on install/promote (read-only)
+│   ├── bin/rcstack                             # Installed CLI entrypoint (symlinked from ~/.local/bin/rcstack)
 │   ├── rules/
 │   ├── defaults/profiles/                      # Upstream default templates + schema.json
 │   ├── contracts/
@@ -287,17 +289,17 @@ A legacy 1.0 machine-local domain file remains supported.
 | `primary_builder` | `Claude Opus 5.5` *(sec: `Gemini 4 Neon`, fb: `GPT 6.2 Sol`)* | `Gemini 4 Neon` *(fb: `Claude Sonnet 5.5`)* | `Gemini 4 Neon` *(fb: `GPT 6.2 Sol`)* |
 | `security_builder` | `Gemini 4 Neon` *(sec: `Claude Opus 5.5`, fb: `GPT 6.2 Astra`)* | `Claude Opus 5.5` *(fb: `GPT 6.2 Astra`)* | `Claude Opus 5.5` *(fb: `GPT 6.2 Astra`)* |
 | `vibe_executor` | `Claude Fable 5.2` *(sec: `Gemini 4 Neon`, fb: `GPT 6.2 Sol`)* | `GPT 6.2 Sol` *(sec: `Gemini 4 Neon`, fb: `Claude Sonnet 5.5`)* | `GPT 6.2 Sol` *(sec: `Gemini 4 Neon`, fb: `Claude Sonnet 5.5`)* |
-| `deep_grounding` | `Gemini 4 Carbon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* | `Gemini 4 Neon` *(paired: `GPT 6.2 Astra`, companion: `Gemini Notebook`, fb: `GPT 6.2 Astra`)* | `Gemini 4 Neon` *(paired: `GPT 6.2 Astra`, companion: `Gemini Notebook`, fb: `GPT 6.2 Astra`)* |
+| `deep_grounding` | `Gemini 4 Carbon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* | `Gemini 4 Neon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* | `Gemini 4 Neon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* |
 | `quick_lookup` | `Gemini 4 Hydrogen` *(`exclusive: true`)* | Same | Same |
 
 **Strict `review_matrix` (all 3 profiles, `reviewer != builder`):**
-- `Gemini 4 Neon` → `primary: Claude Opus 5.5`, `fallback: Cursor Grok 4.7`
-- `Claude Opus 5.5` → `primary: Gemini 4 Neon`, `fallback: Cursor Grok 4.7`
-- `GPT 6.2 Sol` → `primary: Claude Opus 5.5`, `tier1_primary: Gemini 4 Neon`, `fallback: Cursor Grok 4.7`
-- `Claude Sonnet 5.5` → `primary: Gemini 4 Neon`, `fallback: Cursor Grok 4.7`
-- `GPT 6.2 Astra` → `primary: Claude Opus 5.5`, `fallback: Cursor Grok 4.7`
-- `Claude Fable 5.2` → `primary: Gemini 4 Neon`, `fallback: Cursor Grok 4.7`
-- `default_fallback`: `Cursor Grok 4.7`
+- `Gemini 4 Neon` → `primary: Claude Opus 5.5`, `fallback: GPT 6.2 Sol`
+- `Claude Opus 5.5` → `primary: Gemini 4 Neon`, `fallback: GPT 6.2 Sol`
+- `GPT 6.2 Sol` → `primary: Claude Opus 5.5`, `tier1_primary: Gemini 4 Neon`, `fallback: Gemini 4 Neon`
+- `Claude Sonnet 5.5` → `primary: Gemini 4 Neon`, `fallback: GPT 6.2 Sol`
+- `GPT 6.2 Astra` → `primary: Claude Opus 5.5`, `fallback: GPT 6.2 Sol`
+- `Claude Fable 5.2` → `primary: Gemini 4 Neon`, `fallback: GPT 6.2 Sol`
+- `default_fallback`: `GPT 6.2 Sol`
 
 ### 3.4 Risk Tiers (`0`–`3`) × Deterministic Assurance Ladder (`A0`–`A3`)
 Assurance is **mechanically derived from evidence**, never LLM self-rated confidence:
@@ -357,14 +359,19 @@ Validates a JSON telemetry payload (`--json '<payload>'` or `stdin`) against `co
 
 ### 5.5 `adapters/install.sh`
 Idempotent POSIX `bash` promoter & harness linker (`set -euo pipefail`):
-- Flags: `--from-local` (default), `--dry-run` (zero mutations), `--home <dir>` (default `$HOME`, used by `tests/install.test.mjs` for hermetic testing), `--rcstack-home <dir>` (default `$HOME/.rcstack`).
-- Stages `rules/`, `profiles/` (into `defaults/profiles/`), `contracts/`, `scripts/`, and `skills/` into a temporary staging dir inside `~/.rcstack/` and atomically swaps into `~/.rcstack/dist/`. Nothing else is staged: `specs/`, `docs/`, and `tests/` are source-only.
+- Flags: `--from-local` (default), `--from-release --release-commit <sha>`, `--sync-shipped-profiles` (overwrites machine-local profiles whose filenames match shipped release profiles while preserving custom profiles), `--dry-run` (zero mutations), `--home <dir>` (default `$HOME`, used by `tests/install.test.mjs` for hermetic testing), `--rcstack-home <dir>` (default `$HOME/.rcstack`).
+- Stages `rules/`, `profiles/` (into `defaults/profiles/`), `contracts/`, `scripts/`, `skills/`, and `adapters/rcstack.sh` (as `bin/rcstack`) into a temporary staging dir inside `~/.rcstack/` and atomically swaps into `~/.rcstack/dist/`. Nothing else is staged: `specs/`, `docs/`, and `tests/` are source-only.
 - Writes `~/.rcstack/install-meta.json` (`version`, `commit_sha`, `source: "local"`, `installed_at`).
 - Seeds `~/.rcstack/profiles/rcstack-main.yaml` when no local consolidated or legacy profile
-  exists. Existing profile files are preserved.
+  exists. Existing profile files are preserved on normal installs; `--sync-shipped-profiles`
+  (used by `rcstack update`) overwrites shipped profile filenames with the release's version while
+  preserving custom profiles.
 - Release packaging takes a tagged commit, includes the source tree required by verify, and
   generates an installer pinned to the tag and archive digest. The release installer verifies
   the download before promotion and records the packaged commit with source `release`.
+- `adapters/rcstack.sh` (symlinked at `~/.local/bin/rcstack` → `~/.rcstack/dist/bin/rcstack`)
+  provides `rcstack update` and `rcstack update --check` to query the latest GitHub Release over
+  HTTPS, verify the release installer/archive, and install with `--sync-shipped-profiles`.
 - Initializes `~/.rcstack/runtime/` with `git init` if `.git` is missing.
 - Symlinks ONLY the **5 top-level skills** from `~/.rcstack/dist/skills/<skill>` into `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, and `~/.cursor/skills`.
 - If a destination exists and is a non-symlink file/directory, refuses to overwrite and exits non-zero.

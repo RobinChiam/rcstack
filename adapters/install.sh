@@ -14,7 +14,7 @@
 # changes anything. --dry-run prints the plan and mutates nothing.
 set -euo pipefail
 
-RCSTACK_VERSION="0.2.1"
+RCSTACK_VERSION="0.2.2"
 SKILLS="rc-router rc-setup rc-init rc-doctor rc-retro"
 HARNESSES=".agents .claude .codex .gemini .cursor"
 STAGED_DIRS="rules profiles contracts scripts skills"
@@ -23,11 +23,12 @@ LEGACY_PROFILES="rcstack-engineering.yaml rcstack-study.yaml rcstack-research.ya
 
 usage() {
   cat <<'USAGE'
-Usage: bash adapters/install.sh [--from-local | --from-release --release-commit <sha>] [--dry-run] [--home <dir>] [--rcstack-home <dir>]
+Usage: bash adapters/install.sh [--from-local | --from-release --release-commit <sha>] [--sync-shipped-profiles] [--dry-run] [--home <dir>] [--rcstack-home <dir>]
 
   --from-local              promote this checkout (default)
   --from-release            promote a verified unpacked release source (requires --release-commit)
   --release-commit <sha>    40-character lowercase hex commit SHA for --from-release metadata
+  --sync-shipped-profiles   overwrite machine-local profiles matching shipped filenames (preserve custom profiles)
   --dry-run                 print the plan; create, change, and delete nothing
   --home <dir>              home directory holding the harness skill directories (default: $HOME)
   --rcstack-home <dir>      installed runtime home (default: <home>/.rcstack)
@@ -45,6 +46,7 @@ die() {
 DRY_RUN=0
 FROM_LOCAL=0
 FROM_RELEASE=0
+SYNC_SHIPPED_PROFILES=0
 RELEASE_COMMIT=""
 HOME_DIR="${HOME:-}"
 RC_HOME=""
@@ -52,6 +54,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --from-local) FROM_LOCAL=1 ;;
     --from-release) FROM_RELEASE=1 ;;
+    --sync-shipped-profiles) SYNC_SHIPPED_PROFILES=1 ;;
     --release-commit)
       [ "$#" -ge 2 ] || die "--release-commit needs a 40-character commit SHA"
       RELEASE_COMMIT="$2"
@@ -163,6 +166,7 @@ for dir in $STAGED_DIRS; do
 done
 [ -f "$SRC/profiles/schema.json" ] || die "source checkout is missing profiles/schema.json"
 [ -f "$SRC/profiles/$MAIN_PROFILE" ] || die "source checkout is missing profiles/$MAIN_PROFILE"
+[ -f "$SRC/adapters/rcstack.sh" ] && [ ! -L "$SRC/adapters/rcstack.sh" ] || die "source checkout is missing adapters/rcstack.sh"
 for skill in $SKILLS; do
   [ -f "$SRC/skills/$skill/SKILL.md" ] || die "source checkout is missing skills/$skill/SKILL.md"
 done
@@ -209,6 +213,28 @@ for harness in $HARNESSES; do
     if [ -e "$dest" ] && [ ! -L "$dest" ]; then collide "$dest exists and is not a symbolic link"; fi
   done
 done
+for parent in "$HOME_DIR/.local" "$HOME_DIR/.local/bin"; do
+  if present "$parent" && [ ! -d "$parent" ]; then collide "$parent exists and is not a directory"; fi
+done
+cli_dest="$HOME_DIR/.local/bin/rcstack"
+if [ -L "$cli_dest" ]; then
+  cli_current="$(readlink "$cli_dest")"
+  case "$cli_current" in
+    "$DIST"/* | "$RC_HOME"/dist/*) ;;
+    *) collide "$cli_dest is a symbolic link to an unrelated target ($cli_current); refusing to repoint it" ;;
+  esac
+elif [ -e "$cli_dest" ]; then
+  collide "$cli_dest exists and is not a symbolic link"
+fi
+if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
+  for shipped in "$SRC"/profiles/*.yaml; do
+    [ -f "$shipped" ] || continue
+    shipped_dest="$RC_HOME/profiles/$(basename "$shipped")"
+    if present "$shipped_dest" && { [ -L "$shipped_dest" ] || [ ! -f "$shipped_dest" ]; }; then
+      collide "$shipped_dest exists and is not a regular file"
+    fi
+  done
+fi
 [ "$collisions" -eq 0 ] ||
   die "refusing to overwrite $collisions conflicting destination(s); move them aside and re-run. Nothing was changed"
 
@@ -269,7 +295,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ---------------------------------------------------------------------------- 1. stage
-say "$DO stage rules/, profiles/ (as defaults/profiles/), contracts/, scripts/, skills/ in $RC_HOME/.staging.*"
+say "$DO stage rules/, profiles/ (as defaults/profiles/), contracts/, scripts/, skills/, adapters/rcstack.sh (as bin/rcstack) in $RC_HOME/.staging.*"
 if [ "$DRY_RUN" -eq 0 ]; then
   mkdir -p "$RC_HOME"
   mkdir "$RC_HOME/.install.lock" 2>/dev/null ||
@@ -277,18 +303,21 @@ if [ "$DRY_RUN" -eq 0 ]; then
   LOCK="$RC_HOME/.install.lock"
 
   STAGE="$(mktemp -d "$RC_HOME/.staging.XXXXXX")"
-  mkdir "$STAGE/defaults"
+  mkdir "$STAGE/defaults" "$STAGE/bin"
   cp -RPp "$SRC/rules" "$STAGE/rules"
   cp -RPp "$SRC/profiles" "$STAGE/defaults/profiles"
   cp -RPp "$SRC/contracts" "$STAGE/contracts"
   cp -RPp "$SRC/scripts" "$STAGE/scripts"
   cp -RPp "$SRC/skills" "$STAGE/skills"
+  cp -p "$SRC/adapters/rcstack.sh" "$STAGE/bin/rcstack"
+  chmod 555 "$STAGE/bin/rcstack"
 
   for skill in $SKILLS; do
     [ -f "$STAGE/skills/$skill/SKILL.md" ] || die "staging is incomplete: skills/$skill/SKILL.md"
   done
   [ -f "$STAGE/defaults/profiles/schema.json" ] || die "staging is incomplete: defaults/profiles/schema.json"
   [ -f "$STAGE/defaults/profiles/$MAIN_PROFILE" ] || die "staging is incomplete: defaults/profiles/$MAIN_PROFILE"
+  [ -f "$STAGE/bin/rcstack" ] || die "staging is incomplete: bin/rcstack"
   [ -z "$(find "$STAGE" -type l -print)" ] || die "staging contains a symbolic link"
 
   # dist is read-only: nothing edits installed skills through a harness symlink.
@@ -334,18 +363,66 @@ for legacy in $LEGACY_PROFILES; do
   legacy_dest="$RC_HOME/profiles/$legacy"
   if present "$legacy_dest"; then
     has_legacy=1
-    say "$DO keep $legacy_dest (machine-local profiles are never overwritten)"
+    if [ "$SYNC_SHIPPED_PROFILES" -eq 0 ]; then
+      say "$DO keep $legacy_dest (machine-local profiles are never overwritten)"
+    fi
   fi
 done
-if present "$main_dest"; then
-  say "$DO keep $main_dest (machine-local profiles are never overwritten)"
-elif [ "$has_legacy" -eq 1 ]; then
-  say "$DO skip seeding $main_dest (existing legacy profile(s) preserved)"
+if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
+  shipped_src_dir="$SRC/profiles"
+  if [ "$DRY_RUN" -eq 0 ]; then shipped_src_dir="$DIST/defaults/profiles"; fi
+  for shipped in "$shipped_src_dir"/*.yaml; do
+    [ -f "$shipped" ] || continue
+    shipped_name="$(basename "$shipped")"
+    shipped_dest="$RC_HOME/profiles/$shipped_name"
+    if present "$shipped_dest"; then
+      if cmp -s "$shipped" "$shipped_dest"; then
+        say "$DO keep $shipped_dest (already matches release shipped profile)"
+      else
+        backup_dest="$RC_HOME/profiles/.${shipped_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+        say "$DO overwrite $shipped_dest (synced with release shipped profile; backup: $backup_dest)"
+        if [ "$DRY_RUN" -eq 0 ]; then
+          [ ! -d "$shipped_dest" ] && [ ! -L "$shipped_dest" ] ||
+            die "refusing to overwrite non-regular file $shipped_dest (it appeared during the install)"
+          cp -p "$shipped_dest" "$backup_dest"
+          profile_tmp="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
+          cp "$shipped" "$profile_tmp"
+          chmod u+w "$profile_tmp"
+          mv "$profile_tmp" "$shipped_dest"
+        fi
+      fi
+    elif [ "$shipped_name" = "$MAIN_PROFILE" ] && [ "$has_legacy" -eq 1 ]; then
+      say "$DO skip seeding $shipped_dest (existing legacy profile(s) preserved)"
+    else
+      say "$DO seed $shipped_dest"
+      if [ "$DRY_RUN" -eq 0 ]; then
+        profile_tmp="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
+        cp "$shipped" "$profile_tmp"
+        chmod u+w "$profile_tmp"
+        mv "$profile_tmp" "$shipped_dest"
+      fi
+    fi
+  done
+  if [ -d "$RC_HOME/profiles" ]; then
+    for existing in "$RC_HOME/profiles"/*; do
+      [ -e "$existing" ] || [ -L "$existing" ] || continue
+      existing_name="$(basename "$existing")"
+      if [ ! -f "$shipped_src_dir/$existing_name" ]; then
+        say "$DO keep $existing (custom profile preserved)"
+      fi
+    done
+  fi
 else
-  say "$DO seed $main_dest"
-  if [ "$DRY_RUN" -eq 0 ]; then
-    cp "$DIST/defaults/profiles/$MAIN_PROFILE" "$main_dest"
-    chmod u+w "$main_dest"
+  if present "$main_dest"; then
+    say "$DO keep $main_dest (machine-local profiles are never overwritten)"
+  elif [ "$has_legacy" -eq 1 ]; then
+    say "$DO skip seeding $main_dest (existing legacy profile(s) preserved)"
+  else
+    say "$DO seed $main_dest"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      cp "$DIST/defaults/profiles/$MAIN_PROFILE" "$main_dest"
+      chmod u+w "$main_dest"
+    fi
   fi
 fi
 
@@ -388,6 +465,27 @@ for harness in $HARNESSES; do
     linked=$((linked + 1))
   done
 done
+
+# ---------------------------------------------------------------------------- 7. CLI symlink
+cli_target="$DIST/bin/rcstack"
+if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$HOME_DIR/.local/bin"; fi
+if [ -L "$cli_dest" ]; then
+  current="$(readlink "$cli_dest")"
+  if [ "$current" = "$cli_target" ]; then
+    say "$DO keep $cli_dest -> $cli_target"
+  else
+    say "$DO repoint $cli_dest -> $cli_target (was -> $current)"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      rm -f "$cli_dest"
+      ln -s "$cli_target" "$cli_dest"
+    fi
+  fi
+elif [ -e "$cli_dest" ]; then
+  die "refusing to overwrite non-symlink $cli_dest (it appeared during the install)"
+else
+  say "$DO link $cli_dest -> $cli_target"
+  if [ "$DRY_RUN" -eq 0 ]; then ln -s "$cli_target" "$cli_dest"; fi
+fi
 
 say ""
 if [ "$DRY_RUN" -eq 1 ]; then

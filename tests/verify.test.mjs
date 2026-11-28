@@ -17,6 +17,7 @@ import {
   parseSections,
   checkProfileText,
   checkProfileDocument,
+  checkProfileInvariants,
   checkSpecsTree,
   checkPlaybookGates,
   isGateExempt,
@@ -618,7 +619,8 @@ describe('repository validation', () => {
       2,
     );
     expectFailure((root) => edit(root, profile, (t) => t.replace('tier1_primary: "neon"', 'tier1_primary: "sol"')), /reviewer == builder: review_matrix\["GPT 6.2 Sol"\]\.tier1_primary/, 2);
-    expectFailure((root) => edit(root, profile, (t) => t.replace('default_fallback: "grok"', 'default_fallback: "neon"')), /default_fallback "Gemini 4 Neon" is also a builder model/, 2);
+    expectFailure((root) => edit(root, profile, (t) => t.replace('    tier1_primary: "neon"\n    fallback: "neon"\n', '    tier1_primary: "neon"\n')), /reviewer == builder: review_matrix\["GPT 6.2 Sol"\]\.fallback/, 2);
+    expectFailure((root) => edit(root, profile, (t) => t.replace('default_fallback: "sol"', 'default_fallback: "neon"')), /reviewer == builder: review_matrix\["Gemini 4 Neon"\]\.fallback/, 2);
   });
 
   test('rejects reviewer overlap behind another alias and catalog spelling', () => {
@@ -645,8 +647,8 @@ describe('repository validation', () => {
       2,
     );
     expectFailure(
-      (root) => edit(root, profile, (t) => alias(t, 'gpt-astra-6.2').replace('default_fallback: "grok"', 'default_fallback: "alternate"')),
-      /default_fallback "gpt-astra-6\.2" is also a builder model/,
+      (root) => edit(root, profile, (t) => alias(t, 'gpt-astra-6.2').replace('default_fallback: "sol"', 'default_fallback: "alternate"')),
+      /reviewer == builder: review_matrix\["GPT 6.2 Astra"\]\.fallback/,
       2,
     );
     const root = copyRepo();
@@ -673,11 +675,11 @@ describe('repository validation', () => {
       2,
     );
     expectFailure((root) => edit(root, profile, (t) => t.replace('    exclusive: true', '    exclusive: true\n  extra_capability:\n    primary: astra')), /capabilities\.extra_capability: unknown property/, 2);
-    expectFailure((root) => edit(root, profile, (t) => t.replace('companion: "notebook"', 'companion: "absent"')), /unknown model alias "absent"/, 2);
+    expectFailure((root) => edit(root, profile, (t) => t.replace('paired: "astra"', 'paired: "absent"')), /unknown model alias "absent"/, 2);
   });
 
   test('fails when an exclusive model is bound to a second capability', () => {
-    for (const binding of ['companion: "notebook"', 'paired: "astra"']) {
+    for (const binding of ['paired: "astra"', 'fallback: "astra"']) {
       expectFailure(
         (root) => edit(root, 'profiles/rcstack-main.yaml', (t) => t.replace(binding, binding.replace(/".*"/, '"hydrogen"'))),
         /quick_lookup is exclusive but "Gemini 4 Hydrogen" is also bound/,
@@ -1520,6 +1522,34 @@ describe('--profile mode', () => {
     assert.equal(res.status, 1);
     assert.match(res.stdout, /reviewer == builder: review_matrix\["GPT 6\.2 Astra"\]\.primary/);
     assert.equal(cli(ROOT, ['--profile', file, '--schema', path.join(dir, 'missing.json')]).status, 1);
+
+    // Legacy 1.0 profile omitting entry.fallback while default_fallback equals that builder (DEC-024).
+    const base = cli(ROOT, ['--profile', path.join(ROOT, 'profiles/rcstack-main.yaml'), '--domain', 'engineering']);
+    assert.equal(base.status, 0, base.stderr);
+    const legacyObj = JSON.parse(base.stdout);
+    delete legacyObj.review_matrix['GPT 6.2 Sol'].fallback;
+    legacyObj.review_matrix.default_fallback = 'GPT 6.2 Sol';
+    const legacyErrors = checkProfileText(
+      Object.entries(legacyObj).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n'),
+      schema,
+    );
+    // Serialize as strict YAML using the same helper pattern via JSON->YAML round-trip:
+    const toYaml = (value, indent = 0) => Object.entries(value).map(([k, v]) => {
+      const pad = ' '.repeat(indent);
+      const key = /^[0-9]+$|[.: ]/.test(k) ? JSON.stringify(k) : k;
+      if (Array.isArray(v)) return `${pad}${key}:\n${v.map((item) => `${pad}  - ${JSON.stringify(item)}`).join('\n')}`;
+      if (v && typeof v === 'object') return `${pad}${key}:\n${toYaml(v, indent + 2)}`;
+      return `${pad}${key}: ${typeof v === 'string' ? JSON.stringify(v) : v}`;
+    }).join('\n');
+    const legacyFile = path.join(dir, 'legacy-self-review.yaml');
+    fs.writeFileSync(legacyFile, `${toYaml(legacyObj)}\n`);
+    const legacyRes = cli(ROOT, ['--profile', legacyFile]);
+    assert.equal(legacyRes.status, 1, `legacy 1.0 missing fallback must fail; got: ${legacyRes.stdout}`);
+    assert.match(legacyRes.stdout, /missing required property "fallback"/);
+    assert.ok(legacyErrors.errors.length > 0);
+    // Also verify checkProfileInvariants directly catches omitted fallback inheriting builder default_fallback.
+    const directErrors = checkProfileInvariants(legacyObj);
+    assert.ok(directErrors.some((e) => /reviewer == builder: review_matrix\["GPT 6\.2 Sol"\]\.fallback/.test(e)), `expected direct self-review error, got: ${directErrors.join('; ')}`);
   });
 
   test('checkProfileText reports YAML errors instead of throwing', () => {
