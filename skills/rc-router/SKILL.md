@@ -119,6 +119,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | Understand a topic from sources | `study/topic-deep-dive` |
      | Practice recall on known material | `study/recall-and-drill` |
      | Stress-test a mental model by questioning | `study/socratic-session` |
+     | Summarize a change, doc, or topic in plain English | `study/tldr-brief` |
      | "Could this approach work?" answered by building | `research/viability-spike` |
      | A decision answered by reading and synthesis | `research/research-report` |
 
@@ -138,8 +139,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      chain, and never with a model that only appears as a reviewer.
    - **Reviewer:** the builder of record is the model that actually produced the diff. The
      `independent_reviewer` is `review_matrix[<builder>].primary` (`tier1_primary` at Tier 1 when
-     present); if unreachable, that entry's `fallback`; for a builder with no entry,
-     `default_fallback`. One audit has exactly one reviewer.
+     present); if unreachable, that entry's `fallback`, else `default_fallback`. One audit has
+     exactly one reviewer.
    - Prove `reviewer != builder` before dispatching anything. If no reviewer other than the
      builder is reachable, set `degraded_single_harness: true`. On the Work Receipt, both
      `audit_blockers` and `audit_majors` are `null`. In telemetry, record `reviewers: []`,
@@ -156,7 +157,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
    Exit Gate: <verify + receipt admission + audit + review map>
    ```
 
-5. **Drive the state machine (Tier 2-3).** Tier 1 playbooks run without a state file.
+5. **Drive the state machine (Tier 2-3).** Tier 0 and Tier 1 playbooks run without a state file.
 
    ```text
    TRIAGE -> RESEARCHING -> PLANNING -> EXECUTING <-> VERIFYING -> AUDITING -> AWAITING_REVIEW -> SHIPPED

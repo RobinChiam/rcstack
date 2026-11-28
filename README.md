@@ -8,7 +8,7 @@ library of portable skills, and deterministic gates that decide when work is don
 `delegate_task`), and it degrades to honest single-harness execution in standalone CLIs
 (Claude Code, Codex CLI, Antigravity, Cursor).
 
-Version `0.2.2`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
+Version `0.3.3`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
 
 ## How it works
@@ -19,7 +19,7 @@ You ask `/rcstack` for something. `rc-router` then:
    `docs/decisions.md`, the feature's spec directory under `specs/`, and any task state
    (reconciled against git; git always wins).
 2. **Classifies** — picks a profile, a risk tier (`0`-`3`), the assurance floor that tier demands,
-   and one of 13 playbooks.
+   and one of 14 playbooks.
 3. **Resolves live models** — maps each abstract capability in the profile to a model that is
    actually reachable, and proves the reviewer is not the builder before dispatching anything.
 4. **Prints a 3-line routing plan**, then drives the playbook through its exit gate.
@@ -83,7 +83,7 @@ it that way, because it copies whole directories into `dist/`.
 
 ## Install
 
-Download `install.sh` from the [v0.2.2 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.2.2)
+Download `install.sh` from the [v0.3.3 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.3)
 and run `bash install.sh`. It downloads the matching release archive over HTTPS and installs
 it under `~/.rcstack`. Release installs also require `curl` and `tar`.
 
@@ -136,6 +136,7 @@ Router-only. Never invoked directly.
 | study | `topic-deep-dive` | 2 | A2 |
 | study | `recall-and-drill` | 1 | A1 |
 | study | `socratic-session` | 1 | A0 |
+| study | `tldr-brief` | 0 | A0 |
 | research | `viability-spike` | 2 | A2 |
 | research | `research-report` | 2 | A2 |
 

@@ -16,7 +16,7 @@ const SKILLS = ['rc-router', 'rc-setup', 'rc-init', 'rc-doctor', 'rc-retro'];
 const HARNESSES = ['.agents', '.claude', '.codex', '.gemini', '.cursor'];
 const MAIN_PROFILE = 'rcstack-main.yaml';
 const LEGACY_PROFILES = ['rcstack-engineering.yaml', 'rcstack-study.yaml', 'rcstack-research.yaml'];
-const VERSION = '0.2.2';
+const VERSION = '0.3.3';
 const TAG = `v${VERSION}`;
 
 /** dist is installed read-only, so make everything writable again before deleting. */
@@ -1111,5 +1111,244 @@ esac
     });
     assert.equal(upToDateRes.status, 0, `${upToDateRes.stdout}\n${upToDateRes.stderr}`);
     assert.match(upToDateRes.stdout, new RegExp(`up to date \\(${VERSION.replaceAll('.', '\\.')}\\)`));
+  });
+
+  test('script wrappers (verify, state, receipt, log) pass args verbatim via RCSTACK_HOME and fail loudly when dist is missing', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const cli = path.join(home, '.local/bin/rcstack');
+    const rc = path.join(home, '.rcstack');
+
+    const vRes = spawnSync(cli, ['verify', '--profile', path.join(rc, 'profiles', MAIN_PROFILE), '--quiet'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, RCSTACK_HOME: rc },
+    });
+    assert.equal(vRes.status, 0, `${vRes.stdout}\n${vRes.stderr}`);
+    assert.match(vRes.stdout, /verify --profile: 2 checks, 2 passed, 0 failed -> PASS/);
+
+    const repo = freshDir('wrapper-repo');
+    assert.equal(spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { env: gitEnv() }).status, 0);
+    fs.writeFileSync(path.join(repo, 'README.md'), '# hi\n');
+    assert.equal(spawnSync('git', ['-C', repo, 'add', 'README.md'], { env: gitEnv() }).status, 0);
+    assert.equal(spawnSync('git', ['-C', repo, 'commit', '-q', '-m', 'init'], { env: gitEnv() }).status, 0);
+
+    const sRes = spawnSync(cli, ['state', 'reconcile', '--repo', repo, '--runtime-dir', path.join(rc, 'runtime')], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, RCSTACK_HOME: rc },
+    });
+    assert.equal(sRes.status, 0, `${sRes.stdout}\n${sRes.stderr}`);
+    assert.equal(JSON.parse(sRes.stdout).in_sync, true);
+
+    // receipt & log wrappers forward --help without swallowing flags
+    const rRes = spawnSync(cli, ['receipt', '--help'], { encoding: 'utf8', env: { ...process.env, HOME: home, RCSTACK_HOME: rc } });
+    assert.equal(rRes.status, 0, `${rRes.stdout}\n${rRes.stderr}`);
+    assert.match(rRes.stdout, /rc-receipt\.mjs/);
+
+    const lRes = spawnSync(cli, ['log', '--help'], { encoding: 'utf8', env: { ...process.env, HOME: home, RCSTACK_HOME: rc } });
+    assert.equal(lRes.status, 0, `${lRes.stdout}\n${lRes.stderr}`);
+    assert.match(lRes.stdout, /rc-log\.mjs/);
+
+    // Missing dist fails loudly with exit 1
+    const emptyHome = freshHome();
+    const missingRes = spawnSync(cli, ['verify', '--help'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: emptyHome, RCSTACK_HOME: path.join(emptyHome, '.rcstack') },
+    });
+    assert.equal(missingRes.status, 1);
+    assert.match(missingRes.stderr, /rcstack is not installed/);
+  });
+
+  test('rcstack status runs offline, reports version/profile/repo state and drift, and supports --check-update', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const cli = path.join(home, '.local/bin/rcstack');
+
+    const repo = freshDir('status-repo');
+    assert.equal(spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { env: gitEnv() }).status, 0);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'v1\n');
+    assert.equal(spawnSync('git', ['-C', repo, 'add', 'a.txt'], { env: gitEnv() }).status, 0);
+    assert.equal(spawnSync('git', ['-C', repo, 'commit', '-q', '-m', 'init'], { env: gitEnv() }).status, 0);
+
+    // Ensure no curl is invoked during default offline status
+    const trapBin = freshDir('trap-curl');
+    fs.writeFileSync(path.join(trapBin, 'curl'), '#!/usr/bin/env bash\necho "CURL MUST NOT RUN" >&2; exit 99\n', { mode: 0o755 });
+
+    const stRes = spawnSync(cli, ['status', '--home', home, '--repo', repo], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, PATH: `${trapBin}:${process.env.PATH}` },
+    });
+    assert.equal(stRes.status, 0, `${stRes.stdout}\n${stRes.stderr}`);
+    assert.match(stRes.stdout, new RegExp(`version:\\s+${VERSION.replaceAll('.', '\\.')}`));
+    assert.match(stRes.stdout, /profile:\s+local consolidated/);
+    assert.match(stRes.stdout, /task state:\s+none/);
+
+    // Open state, create drift, verify status still exits 0 and flags DRIFT
+    const initRes = spawnSync(cli, [
+      'state', 'init', '--repo', repo, '--runtime-dir', path.join(home, '.rcstack/runtime'),
+      '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'test status',
+    ], { encoding: 'utf8', env: { ...process.env, HOME: home, RCSTACK_HOME: path.join(home, '.rcstack') } });
+    assert.equal(initRes.status, 0, initRes.stderr);
+
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'dirty\n');
+    const driftRes = spawnSync(cli, ['status', '--home', home, '--repo', repo], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, PATH: `${trapBin}:${process.env.PATH}` },
+    });
+    assert.equal(driftRes.status, 0, `${driftRes.stdout}\n${driftRes.stderr}`);
+    assert.match(driftRes.stdout, /task state:\s+TRIAGE.*DRIFT/);
+
+    // --check-update with --release-json works cleanly
+    const fixture = path.join(freshDir('status-json'), 'latest.json');
+    fs.writeFileSync(fixture, JSON.stringify({
+      tag_name: TAG,
+      assets: [{ name: 'install.sh', browser_download_url: `https://github.com/RobinChiam/rcstack/releases/download/${TAG}/install.sh` }],
+    }));
+    const updRes = spawnSync(cli, ['status', '--home', home, '--repo', repo, '--check-update', '--release-json', fixture], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home },
+    });
+    assert.equal(updRes.status, 0, `${updRes.stdout}\n${updRes.stderr}`);
+    assert.match(updRes.stdout, /rcstack update --check/);
+  });
+
+  test('rcstack doctor passes on healthy install and detects writable dist, broken links, invalid profile, and runtime remote', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const cli = path.join(home, '.local/bin/rcstack');
+    const rc = path.join(home, '.rcstack');
+
+    const okRes = spawnSync(cli, ['doctor', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(okRes.status, 0, `${okRes.stdout}\n${okRes.stderr}`);
+    assert.match(okRes.stdout, /rcstack doctor: .* 0 failed -> PASS/);
+
+    // Break 4 invariants at once: writable dist, broken harness link, invalid profile, runtime remote
+    fs.chmodSync(path.join(rc, 'dist'), 0o755);
+    fs.unlinkSync(path.join(home, '.cursor/skills/rc-setup'));
+    fs.symlinkSync('/nonexistent/target', path.join(home, '.cursor/skills/rc-setup'));
+    fs.writeFileSync(path.join(rc, 'profiles/bad.yaml'), 'not: [valid]\n');
+    assert.equal(spawnSync('git', ['-C', path.join(rc, 'runtime'), 'remote', 'add', 'origin', 'https://example.invalid/r.git'], { env: gitEnv() }).status, 0);
+
+    const badRes = spawnSync(cli, ['doctor', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(badRes.status, 1, badRes.stdout);
+    assert.match(badRes.stdout, /\[FAIL\] dist directory .* is writable/);
+    assert.match(badRes.stdout, /\[FAIL\] harness link misdirected: .*\.cursor\/skills\/rc-setup/);
+    assert.match(badRes.stdout, /\[FAIL\] profile .*bad\.yaml failed validation/);
+    assert.match(badRes.stdout, /\[FAIL\] runtime shadow git .* has configured remote/);
+  });
+
+  test('rcstack profile list, diff, and validate report precedence, backups, drift, and validation errors', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const cli = path.join(home, '.local/bin/rcstack');
+    const rc = path.join(home, '.rcstack');
+
+    const noDrift = spawnSync(cli, ['profile', 'diff', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(noDrift.status, 0, `${noDrift.stdout}\n${noDrift.stderr}`);
+    assert.match(noDrift.stdout, /no drift/);
+
+    const mainProfile = path.join(rc, 'profiles', MAIN_PROFILE);
+    fs.writeFileSync(mainProfile, `${fs.readFileSync(mainProfile, 'utf8')}\n# local comment\n`);
+    fs.writeFileSync(path.join(rc, 'profiles', `.${MAIN_PROFILE}.bak-20261128T000000Z`), '# backup\n');
+
+    const listRes = spawnSync(cli, ['profile', 'list', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(listRes.status, 0, `${listRes.stdout}\n${listRes.stderr}`);
+    assert.match(listRes.stdout, /rcstack-main\.yaml \(active primary\)/);
+    assert.match(listRes.stdout, /\.rcstack-main\.yaml\.bak-20261128T000000Z/);
+
+    const diffRes = spawnSync(cli, ['profile', 'diff', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(diffRes.status, 0, `${diffRes.stdout}\n${diffRes.stderr}`);
+    assert.match(diffRes.stdout, /\+# local comment/);
+
+    const valOk = spawnSync(cli, ['profile', 'validate', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(valOk.status, 0, `${valOk.stdout}\n${valOk.stderr}`);
+
+    fs.writeFileSync(mainProfile, 'broken: [1, 2]\n');
+    const valBad = spawnSync(cli, ['profile', 'validate', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(valBad.status, 1);
+  });
+
+  test('rcstack rollback validates backups, restores atomically, and rejects traversal/symlinks/invalid backups', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const cli = path.join(home, '.local/bin/rcstack');
+    const rc = path.join(home, '.rcstack');
+    const mainProfile = path.join(rc, 'profiles', MAIN_PROFILE);
+    const shippedBytes = fs.readFileSync(mainProfile, 'utf8');
+
+    // Create a valid local tweak and trigger --sync-shipped-profiles so a valid .bak-* is created
+    const tweaked = `${shippedBytes}\n# rollback-marker\n`;
+    fs.writeFileSync(mainProfile, tweaked);
+    assert.equal(install(home, ['--sync-shipped-profiles']).status, 0);
+    assert.equal(fs.readFileSync(mainProfile, 'utf8'), shippedBytes);
+
+    const listRes = spawnSync(cli, ['rollback', '--list', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(listRes.status, 0, listRes.stderr);
+    assert.match(listRes.stdout, /\.rcstack-main\.yaml\.bak-/);
+
+    // Dry-run changes nothing
+    const dryRes = spawnSync(cli, ['rollback', '--latest', '--dry-run', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(dryRes.status, 0, dryRes.stderr);
+    assert.equal(fs.readFileSync(mainProfile, 'utf8'), shippedBytes);
+
+    // Path traversal and invalid backup are rejected
+    const travRes = spawnSync(cli, ['rollback', '--profile', '../etc/passwd', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(travRes.status, 1);
+    assert.match(travRes.stderr, /invalid backup filename/);
+
+    const badBak = '.rcstack-main.yaml.bak-20261128T000001Z';
+    fs.writeFileSync(path.join(rc, 'profiles', badBak), 'broken: [1]\n');
+    const badRes = spawnSync(cli, ['rollback', '--profile', badBak, '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(badRes.status, 1);
+    assert.match(badRes.stderr, /failed profile validation/);
+    fs.unlinkSync(path.join(rc, 'profiles', badBak));
+
+    // Real rollback restores tweaked profile
+    const okRes = spawnSync(cli, ['rollback', '--latest', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(okRes.status, 0, `${okRes.stdout}\n${okRes.stderr}`);
+    assert.equal(fs.readFileSync(mainProfile, 'utf8'), tweaked);
+  });
+
+  test('rcstack uninstall removes only dist-targeted links, preserves profiles/runtime by default, and supports purge flags', () => {
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const cli = path.join(home, '.local/bin/rcstack');
+    const rc = path.join(home, '.rcstack');
+
+    // Place an unrelated symlink in one harness dir to verify uninstall never touches it
+    const otherLink = path.join(home, '.cursor/skills/rc-setup');
+    fs.unlinkSync(otherLink);
+    fs.symlinkSync('/tmp/unrelated-skill', otherLink);
+
+    const before = snapshot(home);
+    const dryRes = spawnSync(cli, ['uninstall', '--dry-run', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(dryRes.status, 0, dryRes.stderr);
+    assert.deepEqual(snapshot(home), before, 'uninstall --dry-run changes nothing');
+
+    const res = spawnSync(cli, ['uninstall', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+    assert.equal(fs.existsSync(path.join(rc, 'dist')), false, 'dist removed');
+    assert.equal(fs.existsSync(path.join(rc, 'install-meta.json')), false, 'install-meta.json removed');
+    assert.equal(fs.existsSync(path.join(home, '.local/bin/rcstack')), false, 'CLI symlink removed');
+    assert.equal(fs.readlinkSync(otherLink), '/tmp/unrelated-skill', 'unrelated symlink preserved');
+    assert.equal(fs.existsSync(path.join(rc, 'profiles', MAIN_PROFILE)), true, 'profiles preserved by default');
+    assert.equal(fs.existsSync(path.join(rc, 'runtime/.git')), true, 'runtime preserved by default');
+
+    // Re-install and test --purge-profiles --purge-runtime
+    fs.unlinkSync(otherLink);
+    assert.equal(install(home).status, 0);
+    const purgeRes = spawnSync(cli, ['uninstall', '--purge-profiles', '--purge-runtime', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(purgeRes.status, 0, purgeRes.stderr);
+    assert.equal(fs.existsSync(path.join(rc, 'profiles')), false, 'profiles purged');
+    assert.equal(fs.existsSync(path.join(rc, 'runtime')), false, 'runtime purged');
+
+    // Non-rcstack directory with a dist/ folder is refused and left untouched (M2)
+    assert.equal(install(home).status, 0);
+    const fakeApp = freshDir('non-rcstack-app');
+    fs.mkdirSync(path.join(fakeApp, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(fakeApp, 'dist/bundle.js'), 'console.log(1);\n');
+    const refuseRes = spawnSync(cli, ['uninstall', '--home', home, '--rcstack-home', fakeApp], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.equal(refuseRes.status, 1);
+    assert.match(refuseRes.stderr, /does not appear to be an rcstack installation/);
+    assert.equal(fs.existsSync(path.join(fakeApp, 'dist/bundle.js')), true, 'non-rcstack dist/ was NOT deleted');
   });
 });

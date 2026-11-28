@@ -21,8 +21,8 @@ Binding rules for every agent or human changing this repository. The system spec
 ## Layout Invariants
 
 - `skills/` holds exactly 5 directories: `rc-router`, `rc-setup`, `rc-init`, `rc-doctor`, `rc-retro`.
-- The 13 playbooks plus `TEMPLATE.md` live only under `skills/rc-router/playbooks/`, split into
-  `engineering/` (8), `study/` (3), and `research/` (2). No `playbooks/` at the root.
+- The 14 playbooks plus `TEMPLATE.md` live only under `skills/rc-router/playbooks/`, split into
+  `engineering/` (8), `study/` (4), and `research/` (2). No `playbooks/` at the root.
 - `docs/` permits more documentation and requires a valid `decisions.md`.
 - `scripts/`, `contracts/`, `profiles/`, `rules/`, `adapters/` and `tests/` are closed
   sets fixed by the system spec. Adding a skill, playbook, script, or contract changes that spec.

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.3.3 — 2026-11-29
+
+- Add a plain-English `TLDR - Summary` section to `contracts/review-map.md` while keeping the full existing Review Map layout (`DEC-028`).
+- Add the `study/tldr-brief` (`T0`, `A0`) read-only playbook under `rc-router` for clear, layman-friendly summaries without condescending analogies (`DEC-028`).
+- Expand always-on engineering principles in `rules/engineering.md` and add `docs/engineering-principles.md`.
+
+## 0.3.1 — 2026-11-29
+
+- Add `scripts/rc-cli.mjs` (5th zero-dep ESM script, `DEC-027`) powering `rcstack route`, `rcstack who-reviews`, `rcstack stats` (excluding degraded rows from reviewer metrics per `DEC-017`), and `rcstack gate` (shadow-git & receipt assurance gate).
+- Add `rcstack rollback` (validated atomic restoration of `.bak-*` profile backups) and `rcstack uninstall` (removes `$DIST`-targeted symlinks while preserving `profiles/` and `runtime/` by default).
+
+## 0.3.0 — 2026-11-29
+
+- Expand `rcstack` CLI (`adapters/rcstack.sh`) with script passthrough wrappers (`verify`, `state`, `receipt`, `log`), offline-by-default `status`, deterministic `doctor`, and `profile list|diff|validate` (`DEC-026`).
+- Align `skills/rc-router/SKILL.md` reviewer fallback wording with `DEC-024` (`entry.fallback`, else `default_fallback`).
+
 ## 0.2.2 — 2026-11-28
 
 - Remove `Gemini Notebook` companion and disabled `Cursor Grok 4.7` (`grok`) references from profiles.

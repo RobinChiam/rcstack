@@ -18,6 +18,10 @@ Profile: <profile> | Tier: T<n> | Assurance: achieved A<n> vs. required A<n> | S
 > **ASSURANCE GAP:** achieved A<n> is below the required A<n> because <missing evidence>.
 > (Include this banner only when achieved is below required. Never omit it when it is.)
 
+## TLDR - Summary
+
+<2-4 short sentences in plain English / layman terms: what problem this solves, what actually changed for a human user, and what (if anything) to watch out for. Avoid jargon, acronyms without context, and internal code symbols.>
+
 ## Executive Delta
 
 - <what changed, in user-visible terms>
@@ -69,6 +73,9 @@ Builder: <builder_model> | Reviewer: <reviewer_model> | Fresh context: yes | Ver
 - **Header Bar** reports the achieved assurance computed by `scripts/rc-receipt.mjs`, never an
   estimate. Below the floor, the `ASSURANCE GAP` banner is mandatory and says what evidence is
   missing.
+- **TLDR - Summary** gives a plain-English, layman-friendly overview (2–4 short sentences) of what
+  changed and why it matters before the technical details begin. It explains the outcome clearly
+  for a smart non-specialist without condescending analogies or unexplained jargon.
 - **Executive Delta** is exactly three bullets.
 - **Risk-Ranked Reading Order** lists every changed file once, `[HIGH]` first, then `[MED]`, then
   `[SKIM]`, each with a `file:line` anchor. Tier 3 paths are always `[HIGH]`.

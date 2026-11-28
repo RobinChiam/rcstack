@@ -173,12 +173,14 @@ describe('init', () => {
     assert.equal(fs.existsSync(g.runtime), false, 'a rejected init creates nothing');
   });
 
-  test('rejects project planning at any tier before creating task state', () => {
+  test('rejects Tier 0 playbooks (project-planning and tldr-brief) at any tier before creating task state', () => {
     const f = fixture();
-    for (const tier of ['0', '1', '2', '3']) {
-      const result = run(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'project-planning', '--tier', tier, '--goal', 'x');
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /project-planning runs without task state/);
+    for (const [profile, playbook] of [['rcstack-engineering', 'project-planning'], ['rcstack-study', 'tldr-brief']]) {
+      for (const tier of ['0', '1', '2', '3']) {
+        const result = run(f, 'init', '--profile', profile, '--playbook', playbook, '--tier', tier, '--goal', 'x');
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, new RegExp(`${playbook} runs without task state`));
+      }
     }
     assert.equal(fs.existsSync(f.runtime), false);
   });

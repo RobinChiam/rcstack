@@ -1,6 +1,6 @@
 # `rcstack-beta` Technical Specification (`specs/initialization-build/spec.md`)
 
-**Status:** Canonical System Specification (`0.2.2`)
+**Status:** Canonical System Specification (`0.3.3`)
 **Runtime Requirement:** Node.js `>=20` (ESM, zero third-party `npm` runtime dependencies; built-in `node:test`) + POSIX `bash` + `git`
 
 `rcstack-beta` is a personal multi-model agent operating system, portable skills library, and unified front-door router built natively for **T3 Code** (multi-provider orchestration via `orchestrator_capabilities` / `delegate_task` + ACP shell fallback) with graceful single-harness degradation in standalone CLIs (**Claude Code**, **Codex CLI**, **Antigravity**, **Cursor**).
@@ -41,24 +41,25 @@ rcstack-beta/
 ├── skills/                                     # EXACTLY 5 top-level registered skills (ONLY these are symlinked)
 │   ├── rc-router/                              # [1/5] Unified front-door router (/rcstack)
 │   │   ├── SKILL.md
-│   │   └── playbooks/                          # EXACTLY 13 nested playbooks (+ TEMPLATE.md)
+│   │   └── playbooks/                          # EXACTLY 14 nested playbooks (+ TEMPLATE.md)
 │   │       ├── TEMPLATE.md
 │   │       ├── engineering/                    # 8 engineering playbooks
-│   │       │   ├── feature-build.md            # [1/13]
-│   │       │   ├── bug-root-cause.md           # [2/13]
-│   │       │   ├── vibe-iterate.md             # [3/13]
-│   │       │   ├── security-critical.md        # [4/13]
-│   │       │   ├── refactor-pinned.md          # [5/13]
-│   │       │   ├── ship-and-babysit.md         # [6/13]
-│   │       │   ├── garden-maintenance.md       # [7/13]
-│   │       │   └── project-planning.md         # [8/13]
-│   │       ├── study/                          # 3 study playbooks
-│   │       │   ├── topic-deep-dive.md          # [9/13]
-│   │       │   ├── recall-and-drill.md         # [10/13]
-│   │       │   └── socratic-session.md         # [11/13]
+│   │       │   ├── feature-build.md            # [1/14]
+│   │       │   ├── bug-root-cause.md           # [2/14]
+│   │       │   ├── vibe-iterate.md             # [3/14]
+│   │       │   ├── security-critical.md        # [4/14]
+│   │       │   ├── refactor-pinned.md          # [5/14]
+│   │       │   ├── ship-and-babysit.md         # [6/14]
+│   │       │   ├── garden-maintenance.md       # [7/14]
+│   │       │   └── project-planning.md         # [8/14]
+│   │       ├── study/                          # 4 study playbooks
+│   │       │   ├── topic-deep-dive.md          # [9/14]
+│   │       │   ├── recall-and-drill.md         # [10/14]
+│   │       │   ├── socratic-session.md         # [11/14]
+│   │       │   └── tldr-brief.md               # [12/14]
 │   │       └── research/                       # 2 research playbooks
-│   │           ├── viability-spike.md          # [12/13]
-│   │           └── research-report.md          # [13/13]
+│   │           ├── viability-spike.md          # [13/14]
+│   │           └── research-report.md          # [14/14]
 │   ├── rc-setup/SKILL.md                       # [2/5] Live T3 model discovery, profile validation & symlink sync
 │   ├── rc-init/SKILL.md                        # [3/5] Modular opt-in bootstrapper for target repos
 │   ├── rc-doctor/SKILL.md                      # [4/5] Diagnose -> Approved Atomic Cure repo gardener
@@ -67,17 +68,19 @@ rcstack-beta/
 │   ├── verify.mjs                              # Repo invariant & contract validator (--slice=1|2|3)
 │   ├── rc-state.mjs                            # Atomic locked single-writer state mutator + shadow git
 │   ├── rc-receipt.mjs                          # 4-point deterministic Work Receipt admission gate
-│   └── rc-log.mjs                              # Schema-validated JSONL telemetry appender
+│   ├── rc-log.mjs                              # Schema-validated JSONL telemetry appender
+│   └── rc-cli.mjs                              # Structured CLI subcommands (route, who-reviews, stats, gate)
 ├── adapters/
 │   ├── install.sh                              # Atomic promoter into ~/.rcstack/dist/ + harness symlinker
 │   ├── release-install.sh                      # Standalone release installer template
 │   ├── build-release.sh                        # Package a verified tagged release
-│   └── rcstack.sh                              # Installed `rcstack` CLI (`rcstack update [--check]`)
+│   └── rcstack.sh                              # Installed `rcstack` CLI control plane & updater
 └── tests/                                      # Built-in `node --test` suites (hermetic tmpdir tests)
     ├── verify.test.mjs
     ├── rc-state.test.mjs
     ├── rc-receipt.test.mjs
     ├── rc-log.test.mjs
+    ├── rc-cli.test.mjs
     └── install.test.mjs
 ```
 
@@ -202,7 +205,7 @@ invokes_scripts:
 
 ### 2.3 Nested Playbooks (`skills/rc-router/playbooks/<domain>/<playbook>.md`)
 
-Required YAML frontmatter (all 13 playbooks, excluding `TEMPLATE.md`):
+Required YAML frontmatter (all 14 playbooks, excluding `TEMPLATE.md`):
 ```yaml
 ---
 name: feature-build
@@ -231,7 +234,7 @@ contracts:
 3. `## Workflow Phases` — Numbered state-machine phases referencing abstract capabilities, contracts, and deterministic scripts (`rc-state.mjs`, `rc-receipt.mjs`, `rc-log.mjs`) with zero hardcoded model names.
 4. `## Exit Gate & Definition of Done` — Hard verification, assurance floor, audit, Review Map, and telemetry gates.
 
-### 2.4 Canonical 13 Playbooks
+### 2.4 Canonical 14 Playbooks
 - **`engineering/` (`rcstack-engineering`):**
   1. `feature-build` (`T2`, `A2`): state init → `systems_research` brief → `architect_blueprint` spec → `primary_builder` slices + `rc-receipt` → integrated `verify` → fresh-context cross-model audit → Review Map + `rc-log`.
   2. `bug-root-cause` (`T2`, `A2`): failing reproduction test first → isolate root cause (no symptom patches) → fix + `rc-receipt` → `verify` → cross-model audit → harden guardrail + Review Map + `rc-log`.
@@ -245,9 +248,10 @@ contracts:
   9. `topic-deep-dive` (`T2`, `A2`): `deep_grounding` (ingest + curate citations) → `architect_blueprint` (note structure & study guide) → `systems_research` (first-principles walkthrough) → `independent_reviewer` (source/citation fact-audit).
   10. `recall-and-drill` (`T1`, `A1`): active-recall flashcards, edge-case quizzes, spaced-repetition schedule (`primary_builder` / `vibe_executor`).
   11. `socratic-session` (`T1`, `A0`): guided questioning & mental-model stress-testing without giving away answers prematurely (`vibe_executor`). Sole canonical exception to `require_verify` at its default `T1`/`A0`, because it produces no checkable artifact.
+  12. `tldr-brief` (`T0`, `A0`): plain-English layman summary of a codebase change, document, or technical topic without condescending analogies (`quick_lookup`, read-only, no task state).
 - **`research/` (`rcstack-research`):**
-  12. `viability-spike` (`T2`, `A2`): `deep_grounding` prior art → time-boxed throwaway prototype (`primary_builder` or `security_builder`) → `verify` → strengths, weaknesses, and failure modes report.
-  13. `research-report` (`T2`, `A2`): multi-source investigation (`deep_grounding` + `systems_research`) → `architect_blueprint` synthesis → adversarial devil's-advocate `independent_reviewer` critique → cited decision report + Review Map + `rc-log`.
+  13. `viability-spike` (`T2`, `A2`): `deep_grounding` prior art → time-boxed throwaway prototype (`primary_builder` or `security_builder`) → `verify` → strengths, weaknesses, and failure modes report.
+  14. `research-report` (`T2`, `A2`): multi-source investigation (`deep_grounding` + `systems_research`) → `architect_blueprint` synthesis → adversarial devil's-advocate `independent_reviewer` critique → cited decision report + Review Map + `rc-log`.
 
 ---
 
@@ -318,7 +322,7 @@ Assurance is **mechanically derived from evidence**, never LLM self-rated confid
    - `slice` (1-line owned scope), `base_sha`, `head_sha`, `files_touched` (exact paths), `verify_cmd`, `verify_exit_code`, `checks_passed` (subset of `["mechanical", "behavioral", "hardened"]`), `audit_blockers`, `audit_majors`, `assumptions`, `review_hotspot` (top 1–2 `file:line` anchors).
 4. **`contracts/audit-findings.md`:** Metadata (`builder_model`, `reviewer_model`, `fresh_context: true`, `diff_scope`), Findings grouped strictly by `Blocker` / `Major` / `Nit` (`file:line`, `impact`, `concrete_fix`), Verdict (`APPROVE` | `CHANGES_REQUESTED`).
 5. **`contracts/review-map.md`:** Human review artifact synthesized by `rc-router` at `AWAITING_REVIEW` (reusable verbatim as PR body):
-   - **Header Bar** (Profile, Tier, **Achieved vs. Required Assurance** + explicit `ASSURANCE GAP` banner if short, slices, verify attempts), **Executive Delta** (3 bullets), **Risk-Ranked Reading Order** (`[HIGH]` → `[MED]` → `[SKIM]` with `file:line`), **Assumptions & Tradeoffs Checklist**, **Cross-Model Audit Ledger**, **Verification Matrix**, **Proposed `docs/decisions.md` Entry**.
+   - **Header Bar** (Profile, Tier, **Achieved vs. Required Assurance** + explicit `ASSURANCE GAP` banner if short, slices, verify attempts), **TLDR - Summary** (plain-English layman summary), **Executive Delta** (3 bullets), **Risk-Ranked Reading Order** (`[HIGH]` → `[MED]` → `[SKIM]` with `file:line`), **Assumptions & Tradeoffs Checklist**, **Cross-Model Audit Ledger**, **Verification Matrix**, **Proposed `docs/decisions.md` Entry**.
 6. **`contracts/telemetry-event.schema.json`:** JSON Schema (`schema_version: 1`) for `~/.rcstack/runtime/telemetry.jsonl`:
    - Required fields: `schema_version` (`1`), `ts` (ISO-8601 UTC), `repo`, `branch`, `profile`, `playbook`, `risk_tier` (`0..3`), `required_assurance` (`A0..A3`), `achieved_assurance` (`A0..A3`), `builders` (non-empty string array), `reviewers` (string array), `degraded_single_harness` (boolean), `verify_attempts` (int `>= 0`), `audit_accepted` (object `<model>: int`), `audit_dismissed` (object `<model>: int`), `overridden` (boolean), `escalated_from_tier` (int `0..3` or `null`).
    - Degraded single-harness rows (`degraded_single_harness: true`) MUST carry `reviewers: []`, empty `audit_accepted` and `audit_dismissed`, and `achieved_assurance` of `A0` or `A1`. Historical degraded rows remain readable as recorded and supply no independent reviewer evidence to `rc-retro`.
@@ -336,7 +340,7 @@ All scripts under `scripts/` MUST be zero-dependency Node.js `>=20` ESM and expo
 ### 5.1 `scripts/verify.mjs`
 Supports `--slice=1`, `--slice=2`, or `--slice=3` (default `3`). Exits `0` on full pass, `1` on any error, printing `[PASS]`/`[FAIL]` diagnostics.
 - **Slice 1+ Checks:** `README.md`, `AGENTS.md`, `docs/decisions.md` (at least one `DEC-` entry with `Rejected Alternative:` + `Guardrail:`), `scripts/verify.mjs` exist; no top-level `playbooks/` directory; any directories under `skills/` are a strict subset of the approved 5 (`rc-router`, `rc-setup`, `rc-init`, `rc-doctor`, `rc-retro`). The system spec exists at `specs/initialization-build/spec.md`, the repository root holds no `playbooks`, `SPEC.md` or `spec.md` entry, and a `specs/` tree, when present, follows the feature-local layout of section 1.D (`--specs <dir>` runs that one check on any repository). Exact membership is enforced inside the closed subtrees of the section 1.A tree. `docs/` permits additional files and subdirectories under the owned-tree rules, and `docs/decisions.md` remains required and validated. The root itself is open, so any other top-level entry (for example `.archive/`), tracked or not, is neither listed nor read. Paths that git ignores and does not track are skipped, as reported by `git ls-files --others --ignored --exclude-standard`; a tracked file is never skipped, and outside a git worktree nothing is. `--include-ignored` turns the skipping off, and `adapters/install.sh` always passes it, because it copies whole directories.
-- **Slice 2+ Checks:** `profiles/schema.json` valid JSON; `profiles/rcstack-main.yaml` parses via the strict zero-dependency YAML parser and all three projections satisfy `profiles/schema.json` and the **`reviewer != builder` invariant**; all 6 `contracts/*` exist (`telemetry-event.schema.json` valid JSON); all 3 `rules/*.md` exist; `skills/rc-router/SKILL.md` passes skill contract + negative-boundary + zero-model-name checks; `skills/rc-router/playbooks/` contains `TEMPLATE.md` and ONLY the exact 13 approved playbooks, each passing frontmatter, `entry_mode === "router_only"`, verbatim `ROUTER-ONLY:` boundary, `## Do NOT Use When`, valid `required_capabilities` & `contracts` refs, profile tier-gate enforcement (with `study/socratic-session` at default `T1`/`A0` as the sole exception to `require_verify`, never by `A0` label alone), and zero hardcoded model names.
+- **Slice 2+ Checks:** `profiles/schema.json` valid JSON; `profiles/rcstack-main.yaml` parses via the strict zero-dependency YAML parser and all three projections satisfy `profiles/schema.json` and the **`reviewer != builder` invariant**; all 6 `contracts/*` exist (`telemetry-event.schema.json` valid JSON); all 3 `rules/*.md` exist; `skills/rc-router/SKILL.md` passes skill contract + negative-boundary + zero-model-name checks; `skills/rc-router/playbooks/` contains `TEMPLATE.md` and ONLY the exact 14 approved playbooks, each passing frontmatter, `entry_mode === "router_only"`, verbatim `ROUTER-ONLY:` boundary, `## Do NOT Use When`, valid `required_capabilities` & `contracts` refs, profile tier-gate enforcement (with `study/socratic-session` at default `T1`/`A0` as the sole exception to `require_verify`, never by `A0` label alone), and zero hardcoded model names.
 - **Slice 3 (Full Default) Checks:** All 5 exact top-level skills exist and pass frontmatter, headings, negative boundaries, and zero-model-name checks; `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-log.mjs` exist and pass `node --check`; `adapters/install.sh` exists, is executable (`chmod +x`), and passes `bash -n`; `tests/*.test.mjs` exist; all cross-references across skills, playbooks, contracts, scripts, and profiles resolve to real files.
 
 ### 5.2 `scripts/rc-state.mjs`
@@ -393,8 +397,8 @@ Build strictly in 3 sequential vertical slices. Verify each slice before advanci
 - **Slice 1 — Foundation & Validator First:**
   - Clean repo skeleton, `AGENTS.md`, `README.md`, `specs/initialization-build/spec.md`, initial `docs/decisions.md` (recording the 3-directory split, 5-skill layout, router-only playbooks, `A0–A3` assurance, shadow-git state, and `reviewer != builder`), and complete `scripts/verify.mjs` (`--slice=1|2|3`).
   - **Gate:** `node scripts/verify.mjs --slice=1` passes with 0 errors.
-- **Slice 2 — Profiles, Contracts, Rules, `rc-router` & 13 Playbooks:**
-  - `profiles/schema.json`, `profiles/rcstack-main.yaml`, all 6 `contracts/*`, all 3 `rules/*.md`, `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/TEMPLATE.md`, and all 13 nested playbooks.
+- **Slice 2 — Profiles, Contracts, Rules, `rc-router` & 14 Playbooks:**
+  - `profiles/schema.json`, `profiles/rcstack-main.yaml`, all 6 `contracts/*`, all 3 `rules/*.md`, `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/TEMPLATE.md`, and all 14 nested playbooks.
   - **Gate:** `node scripts/verify.mjs --slice=2` passes with 0 errors.
 - **Slice 3 — Remaining 4 Skills, Deterministic Scripts, Installer & Unit Tests:**
   - `skills/{rc-setup,rc-init,rc-doctor,rc-retro}/SKILL.md`, `scripts/{rc-state,rc-receipt,rc-log}.mjs`, `adapters/install.sh`, and `tests/*.test.mjs`.

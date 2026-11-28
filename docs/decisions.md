@@ -98,7 +98,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-007 — Zero-dependency scripts with shared primitives in `scripts/verify.mjs`
 
 - **Date:** 2026-11-23
-- **Status:** Accepted
+- **Status:** Accepted (amended by DEC-027)
 - **Decision:** Scripts are Node.js `>=20` ESM using only `node:` built-ins. The strict YAML
   subset parser, the JSON Schema subset validator, and the glob matcher live in
   `scripts/verify.mjs`; the other scripts import them. The validator throws on any schema keyword
@@ -421,3 +421,54 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   `~/.local/bin/rcstack` for non-symlink collisions before mutating anything. `tests/install.test.mjs`
   covers `rcstack update --check`, dry-run, release update execution, shipped-profile overwrite,
   and custom-profile preservation.
+
+## DEC-026 — `rcstack` CLI wraps deterministic scripts and machine diagnostics without adding a 5th script
+
+- **Date:** 2026-11-29
+- **Status:** Accepted
+- **Decision:** Expand `adapters/rcstack.sh` into the deterministic control plane for the installed
+  runtime (`v0.3.0`): pure `exec` passthrough wrappers (`verify`, `state`, `receipt`, `log`,
+  configured via `RCSTACK_HOME` so wrapped flags are never consumed), offline-by-default `status`,
+  read-only `doctor`, and `profile list|diff|validate`. Keep `scripts/` closed at 4 files in Phase 1.
+- **Rejected Alternative:** Parsing `--home`/`--rcstack-home` inside wrapper subcommands (which
+  collides with flags passed to the wrapped scripts) or making `status` query GitHub by default
+  (which slows down and breaks offline workflows).
+- **Guardrail:** `tests/install.test.mjs` hermetically verifies passthrough wrappers, offline
+  `status` without `curl`, `doctor` failure detection on writable `dist/`, broken symlinks, invalid
+  profiles, and `runtime/` remotes, and `profile list|diff|validate`.
+
+## DEC-027 — Add `scripts/rc-cli.mjs` for structured Phase 2 CLI subcommands and guarded lifecycle commands
+
+- **Date:** 2026-11-29
+- **Status:** Accepted
+- **Decision:** Amend DEC-007 to expand the closed `scripts/` set from 4 to 5 files by adding
+  `scripts/rc-cli.mjs` (and `tests/rc-cli.test.mjs`, expanding `tests/` from 5 to 6 suites).
+  `scripts/rc-cli.mjs` implements `route`, `who-reviews`, `stats`, and `gate` by importing
+  `verify.mjs` primitives directly (`parseYaml`, `checkProfileDocument`, `checkProfileText`,
+  `sameModel`), while `adapters/rcstack.sh` dispatches them and implements `rollback` (validated
+  atomic restoration of `.bak-*` profile backups) and `uninstall` (removing only `$DIST`-targeted
+  symlinks while preserving `profiles/` and `runtime/` by default).
+- **Rejected Alternative:** Embedding `route`, `who-reviews`, `stats`, and `gate` as large inline
+  Node heredocs inside `adapters/rcstack.sh`. That duplicates parsing/matching logic and is harder
+  to test and audit.
+- **Guardrail:** `scripts/verify.mjs` enforces the exact 5-script and 6-test closed sets and checks
+  `scripts/rc-cli.mjs` with `node --check` and zero third-party imports. `tests/rc-cli.test.mjs`
+  and `tests/install.test.mjs` cover `route`, `who-reviews`, `stats` (`DEC-017` degraded exclusion),
+  `gate` (drift & floor enforcement), `rollback` (traversal/symlink/invalid-YAML refusal), and
+  `uninstall` (non-rcstack symlink & default data preservation).
+
+## DEC-028 — Add Review Map `TLDR - Summary`, `study/tldr-brief` playbook, and engineering principles
+
+- **Date:** 2026-11-29
+- **Status:** Accepted
+- **Decision:** Require a plain-English `TLDR - Summary` section in `contracts/review-map.md`
+  (retaining all existing sections), register `study/tldr-brief` (`T0`, `A0`, `quick_lookup`,
+  read-only, no task state) as the 14th canonical playbook under `skills/rc-router/playbooks/`,
+  and codify engineering principles in `rules/engineering.md` backed by
+  `docs/engineering-principles.md`.
+- **Rejected Alternative:** Adding a 6th top-level skill `rc-tldr` (which breaks DEC-002's
+  5-skill layout and adds 5 harness symlinks across every machine for a read-only T0 workflow).
+- **Guardrail:** `scripts/verify.mjs` requires `TLDR - Summary` in `contracts/review-map.md`,
+  enforces the exact 14-playbook canonical set (including `study/tldr-brief` at `T0`/`A0`),
+  `scripts/rc-state.mjs` refuses `init` for any `tier === 0` playbook, and `tests/verify.test.mjs`
+  plus `tests/rc-state.test.mjs` pin both invariants.

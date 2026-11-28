@@ -1,32 +1,54 @@
 #!/usr/bin/env bash
-# adapters/rcstack.sh — installed `rcstack` CLI and GitHub Release updater.
+# adapters/rcstack.sh — installed `rcstack` CLI control plane and GitHub Release updater.
 #
+#   rcstack verify|state|receipt|log [args...]
+#   rcstack status [--repo <dir>] [--home <dir>] [--rcstack-home <dir>] [--check-update]
+#   rcstack doctor [--home <dir>] [--rcstack-home <dir>]
+#   rcstack profile <list|diff|validate> [args...]
 #   rcstack update [--check] [--dry-run] [--force] [--repo <owner/repo>] [--home <dir>] [--rcstack-home <dir>]
-#   rcstack version
-#
-# Checks the latest GitHub Release over HTTPS, downloads its pinned release installer into a
-# private temporary directory, and promotes the verified release with --sync-shipped-profiles so
-# shipped files (such as profiles/rcstack-main.yaml) are refreshed while custom profiles stay intact.
+#   rcstack version [--home <dir>] [--rcstack-home <dir>]
 set -euo pipefail
 
 DEFAULT_GITHUB_REPO="RobinChiam/rcstack"
+SKILLS="rc-router rc-setup rc-init rc-doctor rc-retro"
+HARNESSES=".agents .claude .codex .gemini .cursor"
+MAIN_PROFILE="rcstack-main.yaml"
+LEGACY_PROFILES="rcstack-engineering.yaml rcstack-study.yaml rcstack-research.yaml"
 
 usage() {
   cat <<'USAGE'
 Usage:
-  rcstack update [options]   check for or install the latest GitHub Release
-  rcstack version            print the installed rcstack version
-  rcstack --help             show this help
+  rcstack verify [args...]       run installed scripts/verify.mjs
+  rcstack state [args...]        run installed scripts/rc-state.mjs
+  rcstack receipt [args...]      run installed scripts/rc-receipt.mjs
+  rcstack log [args...]          run installed scripts/rc-log.mjs
+  rcstack status [options]       show installed version, active profile, and repo task state
+  rcstack doctor [options]       verify dist, harness symlinks, profiles, and runtime shadow git
+  rcstack profile <cmd>          list, diff, or validate machine-local profiles
+  rcstack route <playbook>       static profile & playbook routing projection
+  rcstack who-reviews <builder>  review_matrix lookup with model identity matching
+  rcstack stats [options]        summarize local telemetry.jsonl
+  rcstack gate [options]         non-interactive branch / receipt assurance gate
+  rcstack rollback [options]     list or restore backed-up machine-local profiles
+  rcstack uninstall [options]    remove dist and rcstack symlinks (preserves profiles/runtime by default)
+  rcstack update [options]       check for or install the latest GitHub Release
+  rcstack version [options]      print the installed rcstack version
+  rcstack --help                 show this help
+
+Common options (status, doctor, profile, update, version):
+  --home <dir>                 home directory holding harness skill directories (default: $HOME)
+  --rcstack-home <dir>         installed runtime home (default: <home>/.rcstack)
+
+Wrapper environment override (verify, state, receipt, log):
+  RCSTACK_HOME=<dir>           override installed runtime home without consuming script flags
 
 Update options:
-  --check                    check GitHub Releases for a newer version; make no changes
-  --dry-run                  print the update plan; download and change nothing
-  --force                    install the latest release even if already on that version
-  --repo <owner/repo>        GitHub repository (default: RobinChiam/rcstack)
-  --home <dir>               home directory holding harness skill directories (default: $HOME)
-  --rcstack-home <dir>       installed runtime home (default: <home>/.rcstack)
-  --release-json <file>      read release metadata from a local JSON file instead of GitHub API
-  -h, --help                 show this help
+  --check                      check GitHub Releases for a newer version; make no changes
+  --dry-run                    print the update plan; download and change nothing
+  --force                      install the latest release even if already on that version
+  --repo <owner/repo>          GitHub repository (default: RobinChiam/rcstack)
+  --release-json <file>        read release metadata from a local JSON file instead of GitHub API
+  -h, --help                   show this help
 USAGE
 }
 
@@ -36,22 +58,44 @@ die() {
   exit 1
 }
 
+check_no_newlines() {
+  case "$*" in
+    *$'\n'*) die "paths must not contain a newline" ;;
+  esac
+}
+
+require_installed_dist() {
+  local rc_home="$1"
+  local dist="$rc_home/dist"
+  if [ -L "$dist" ]; then
+    die "$dist is a symbolic link; refusing to use it"
+  fi
+  if [ ! -d "$dist" ]; then
+    die "rcstack is not installed at $dist (run adapters/install.sh first)"
+  fi
+}
+
 read_installed_meta() {
   local meta_file="$1"
+  if [ -L "$meta_file" ]; then
+    printf 'symlink\t\t\t\n'
+    return 0
+  fi
   if [ ! -f "$meta_file" ]; then
-    printf 'none\t\t\n'
+    printf 'none\t\t\t\n'
     return 0
   fi
   node - "$meta_file" <<'NODE'
 const fs = require('node:fs');
 try {
   const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const version = typeof data.version === 'string' ? data.version : 'unknown';
+  const version = typeof data.version === 'string' && data.version ? data.version : 'unknown';
   const commit = typeof data.commit_sha === 'string' ? data.commit_sha : '';
   const source = typeof data.source === 'string' ? data.source : '';
-  process.stdout.write(`${version}\t${commit}\t${source}\n`);
+  const dirty = typeof data.dirty === 'boolean' ? String(data.dirty) : '';
+  process.stdout.write(`${version}\t${commit}\t${source}\t${dirty}\n`);
 } catch {
-  process.stdout.write('unknown\t\t\n');
+  process.stdout.write('invalid\t\t\t\n');
 }
 NODE
 }
@@ -119,6 +163,52 @@ process.stdout.write('up_to_date\n');
 NODE
 }
 
+# ---------------------------------------------------------------------------- script wrappers
+cmd_wrapper() {
+  local script_name="$1"
+  shift
+  local rc_home="${RCSTACK_HOME:-${HOME:-}/.rcstack}"
+  [ -n "${RCSTACK_HOME:-${HOME:-}}" ] || die "no home directory: set \$HOME or \$RCSTACK_HOME"
+  check_no_newlines "$rc_home"
+  require_installed_dist "$rc_home"
+  local script_path="$rc_home/dist/scripts/$script_name"
+  if [ -L "$script_path" ] || [ ! -f "$script_path" ]; then
+    die "installed script missing or invalid: $script_path"
+  fi
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
+  exec node "$script_path" "$@"
+}
+
+cmd_rc_cli() {
+  local subcmd="$1"
+  shift
+  local home_dir="${HOME:-}" rc_home="${RCSTACK_HOME:-}"
+  local prev="" arg
+  for arg in "$@"; do
+    if [ "$prev" = "--home" ]; then
+      home_dir="$arg"; prev=""
+    elif [ "$prev" = "--rcstack-home" ]; then
+      rc_home="$arg"; prev=""
+    else
+      case "$arg" in
+        --home | --rcstack-home) prev="$arg" ;;
+        --home=*) home_dir="${arg#*=}" ;;
+        --rcstack-home=*) rc_home="${arg#*=}" ;;
+      esac
+    fi
+  done
+  [ -n "$rc_home" ] || rc_home="${home_dir}/.rcstack"
+  check_no_newlines "$rc_home"
+  require_installed_dist "$rc_home"
+  local cli_script="$rc_home/dist/scripts/rc-cli.mjs"
+  if [ -L "$cli_script" ] || [ ! -f "$cli_script" ]; then
+    die "installed script missing or invalid: $cli_script"
+  fi
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
+  exec node "$cli_script" "$subcmd" "$@"
+}
+
+# ---------------------------------------------------------------------------- version
 cmd_version() {
   local home_dir="${HOME:-}" rc_home=""
   while [ "$#" -gt 0 ]; do
@@ -143,16 +233,467 @@ cmd_version() {
     esac
     shift
   done
+  check_no_newlines "$home_dir" "$rc_home"
   [ -n "$rc_home" ] || rc_home="${home_dir}/.rcstack"
-  local installed_ver installed_commit installed_source
-  IFS=$'\t' read -r installed_ver installed_commit installed_source < <(read_installed_meta "$rc_home/install-meta.json")
+  local installed_ver installed_commit installed_source installed_dirty
+  IFS=$'\t' read -r installed_ver installed_commit installed_source installed_dirty < <(read_installed_meta "$rc_home/install-meta.json")
   if [ "$installed_ver" = "none" ]; then
     say "rcstack: not installed at $rc_home"
+  elif [ "$installed_ver" = "symlink" ] || [ "$installed_ver" = "invalid" ]; then
+    die "invalid install metadata at $rc_home/install-meta.json ($installed_ver)"
   else
     say "rcstack $installed_ver (${installed_source:-unknown}, commit ${installed_commit:-unknown})"
   fi
 }
 
+# ---------------------------------------------------------------------------- status
+describe_active_profile() {
+  local rc_home="$1"
+  local dist="$rc_home/dist"
+  local main_local="$rc_home/profiles/$MAIN_PROFILE"
+  if [ -f "$main_local" ] && [ ! -L "$main_local" ]; then
+    printf 'local consolidated (%s)\n' "$main_local"
+    return 0
+  fi
+  local legacy_found="" legacy
+  for legacy in $LEGACY_PROFILES; do
+    if [ -f "$rc_home/profiles/$legacy" ] && [ ! -L "$rc_home/profiles/$legacy" ]; then
+      legacy_found="${legacy_found:+$legacy_found, }$legacy"
+    fi
+  done
+  if [ -n "$legacy_found" ]; then
+    printf 'legacy domain profile(s) (%s)\n' "$legacy_found"
+    return 0
+  fi
+  printf 'shipped default (%s)\n' "$dist/defaults/profiles/$MAIN_PROFILE"
+}
+
+cmd_status() {
+  local home_dir="${HOME:-}" rc_home="" repo_dir="" check_update=0 release_json=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --repo)
+        [ "$#" -ge 2 ] || die "--repo needs a directory"
+        repo_dir="$2"
+        shift
+        ;;
+      --repo=*) repo_dir="${1#*=}" ;;
+      --home)
+        [ "$#" -ge 2 ] || die "--home needs a directory"
+        home_dir="$2"
+        shift
+        ;;
+      --home=*) home_dir="${1#*=}" ;;
+      --rcstack-home)
+        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        rc_home="$2"
+        shift
+        ;;
+      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --check-update) check_update=1 ;;
+      --release-json)
+        [ "$#" -ge 2 ] || die "--release-json needs a file path"
+        release_json="$2"
+        shift
+        ;;
+      --release-json=*) release_json="${1#*=}" ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) die "unknown argument: $1" ;;
+    esac
+    shift
+  done
+
+  [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
+  check_no_newlines "$home_dir" "$rc_home" "$repo_dir" "$release_json"
+  [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  require_installed_dist "$rc_home"
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
+
+  local installed_ver installed_commit installed_source installed_dirty
+  IFS=$'\t' read -r installed_ver installed_commit installed_source installed_dirty < <(read_installed_meta "$rc_home/install-meta.json")
+  if [ "$installed_ver" = "none" ] || [ "$installed_ver" = "symlink" ] || [ "$installed_ver" = "invalid" ]; then
+    die "install metadata missing or invalid at $rc_home/install-meta.json ($installed_ver)"
+  fi
+
+  local active_profile
+  active_profile="$(describe_active_profile "$rc_home")"
+
+  say "rcstack status"
+  say "  version:       $installed_ver (${installed_source:-unknown}, commit ${installed_commit:-unknown}, dirty: ${installed_dirty:-unknown})"
+  say "  rcstack home:  $rc_home"
+  say "  profile:       $active_profile"
+
+  if [ -n "$repo_dir" ]; then
+    [ -d "$repo_dir" ] || die "repository directory does not exist: $repo_dir"
+  elif command -v git >/dev/null 2>&1; then
+    repo_dir="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+
+  if [ -n "$repo_dir" ]; then
+    local state_script="$rc_home/dist/scripts/rc-state.mjs"
+    [ -f "$state_script" ] && [ ! -L "$state_script" ] || die "installed script missing: $state_script"
+    local reconcile_out="" reconcile_rc=0
+    set +e
+    reconcile_out="$(node "$state_script" reconcile --repo "$repo_dir" --runtime-dir "$rc_home/runtime" 2>&1)"
+    reconcile_rc=$?
+    set -e
+    if [ "$reconcile_rc" -ne 0 ] && [ "$reconcile_rc" -ne 2 ]; then
+      die "rc-state reconcile failed for $repo_dir: $reconcile_out"
+    fi
+    node - "$reconcile_out" "$repo_dir" <<'NODE'
+const [raw, repoDir] = process.argv.slice(2);
+const data = JSON.parse(raw);
+const g = data.git || {};
+console.log(`  repo:          ${repoDir}`);
+console.log(`  branch:        ${g.branch || 'unknown'} (head ${(g.head_sha || '').slice(0, 12) || 'unknown'}, dirty paths: ${g.dirty_paths ?? 0})`);
+if (!data.state) {
+  console.log('  task state:    none');
+} else {
+  const s = data.state;
+  const syncLabel = data.in_sync ? 'in_sync' : `DRIFT (${(data.drift || []).length} issue(s))`;
+  console.log(`  task state:    ${s.phase} (${s.profile}/${s.playbook}, T${s.risk_tier}, achieved ${s.achieved_assurance} / floor ${s.required_assurance}, ${syncLabel})`);
+}
+NODE
+  else
+    say "  repo:          none (not in a git repository)"
+  fi
+
+  if [ "$check_update" -eq 1 ]; then
+    say ""
+    local upd_args=(--check --home "$home_dir" --rcstack-home "$rc_home")
+    if [ -n "$release_json" ]; then
+      upd_args+=(--release-json "$release_json")
+    fi
+    cmd_update "${upd_args[@]}"
+  fi
+}
+
+# ---------------------------------------------------------------------------- doctor
+cmd_doctor() {
+  local home_dir="${HOME:-}" rc_home=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --home)
+        [ "$#" -ge 2 ] || die "--home needs a directory"
+        home_dir="$2"
+        shift
+        ;;
+      --home=*) home_dir="${1#*=}" ;;
+      --rcstack-home)
+        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        rc_home="$2"
+        shift
+        ;;
+      --rcstack-home=*) rc_home="${1#*=}" ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) die "unknown argument: $1" ;;
+    esac
+    shift
+  done
+
+  [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
+  check_no_newlines "$home_dir" "$rc_home"
+  [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
+  command -v git >/dev/null 2>&1 || die "required command not found: git"
+
+  local dist="$rc_home/dist"
+  local checks=0 failures=0
+  pass() {
+    checks=$((checks + 1))
+    say "[PASS] $*"
+  }
+  fail() {
+    checks=$((checks + 1))
+    failures=$((failures + 1))
+    say "[FAIL] $*"
+  }
+
+  # 1. install-meta.json
+  local meta_file="$rc_home/install-meta.json"
+  local m_ver m_commit m_source m_dirty
+  IFS=$'\t' read -r m_ver m_commit m_source m_dirty < <(read_installed_meta "$meta_file")
+  if [ "$m_ver" = "none" ]; then
+    fail "install-meta.json missing at $meta_file (fix: run bash adapters/install.sh)"
+  elif [ "$m_ver" = "symlink" ] || [ "$m_ver" = "invalid" ] || [ "$m_ver" = "unknown" ] || [ -z "$m_commit" ] || [ -z "$m_source" ]; then
+    fail "install-meta.json is invalid or a symlink at $meta_file (fix: re-run bash adapters/install.sh)"
+  else
+    pass "install-meta.json valid (version $m_ver, source $m_source, commit ${m_commit:0:12})"
+  fi
+
+  # 2. dist/ directory, read-only permissions, 5 skills, bin/rcstack
+  if [ -L "$dist" ] || [ ! -d "$dist" ]; then
+    fail "dist directory missing or is a symlink at $dist (fix: run bash adapters/install.sh)"
+  else
+    local ro_ok
+    ro_ok="$(node -e 'const fs=require("node:fs");const m=fs.statSync(process.argv[1]).mode;process.stdout.write((m & 0o222)===0 ? "yes" : "no")' "$dist")"
+    if [ "$ro_ok" = "yes" ]; then
+      pass "dist directory $dist exists and is read-only"
+    else
+      fail "dist directory $dist is writable (fix: re-run bash adapters/install.sh to restore read-only dist)"
+    fi
+
+    local skill_errors="" skill entry
+    for skill in $SKILLS; do
+      if [ ! -f "$dist/skills/$skill/SKILL.md" ]; then
+        skill_errors="${skill_errors:+$skill_errors; }missing $skill/SKILL.md"
+      fi
+    done
+    if [ -d "$dist/skills" ]; then
+      for entry in "$dist"/skills/*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case " $SKILLS " in
+          *" $(basename "$entry") "*) ;;
+          *) skill_errors="${skill_errors:+$skill_errors; }unexpected skill $(basename "$entry")" ;;
+        esac
+      done
+    fi
+    if [ -z "$skill_errors" ]; then
+      pass "dist/skills holds exactly the 5 approved skills"
+    else
+      fail "dist/skills invalid: $skill_errors (fix: re-run bash adapters/install.sh)"
+    fi
+
+    if [ ! -L "$dist/bin/rcstack" ] && [ -f "$dist/bin/rcstack" ] && [ -x "$dist/bin/rcstack" ]; then
+      pass "dist/bin/rcstack exists and is executable"
+    else
+      fail "dist/bin/rcstack missing, symlinked, or not executable (fix: re-run bash adapters/install.sh)"
+    fi
+  fi
+
+  # 3. 25 harness symlinks + CLI symlink
+  local link_errors=0 harness dest target current
+  for harness in $HARNESSES; do
+    for skill in $SKILLS; do
+      dest="$home_dir/$harness/skills/$skill"
+      target="$dist/skills/$skill"
+      if [ -L "$dest" ]; then
+        current="$(readlink "$dest")"
+        if [ "$current" != "$target" ]; then
+          fail "harness link misdirected: $dest -> $current (expected -> $target; fix: re-run bash adapters/install.sh)"
+          link_errors=$((link_errors + 1))
+        elif [ ! -e "$dest" ]; then
+          fail "harness link dangling: $dest -> $current (fix: re-run bash adapters/install.sh)"
+          link_errors=$((link_errors + 1))
+        fi
+      elif [ -e "$dest" ]; then
+        fail "harness non-symlink collision: $dest (fix: move aside and re-run bash adapters/install.sh)"
+        link_errors=$((link_errors + 1))
+      else
+        fail "harness link missing: $dest (fix: re-run bash adapters/install.sh)"
+        link_errors=$((link_errors + 1))
+      fi
+    done
+  done
+  if [ "$link_errors" -eq 0 ]; then
+    pass "all 25 harness skill symlinks point cleanly to $dist/skills/*"
+  fi
+
+  local cli_dest="$home_dir/.local/bin/rcstack"
+  local cli_target="$dist/bin/rcstack"
+  if [ -L "$cli_dest" ]; then
+    current="$(readlink "$cli_dest")"
+    if [ "$current" != "$cli_target" ]; then
+      fail "CLI link misdirected: $cli_dest -> $current (expected -> $cli_target; fix: re-run bash adapters/install.sh)"
+    elif [ ! -e "$cli_dest" ]; then
+      fail "CLI link dangling: $cli_dest -> $current (fix: re-run bash adapters/install.sh)"
+    else
+      pass "CLI symlink $cli_dest -> $cli_target"
+    fi
+  elif [ -e "$cli_dest" ]; then
+    fail "CLI non-symlink collision: $cli_dest (fix: move aside and re-run bash adapters/install.sh)"
+  else
+    fail "CLI symlink missing: $cli_dest (fix: re-run bash adapters/install.sh)"
+  fi
+
+  # 4. Profiles
+  local verify_script="$dist/scripts/verify.mjs"
+  local schema_file="$dist/defaults/profiles/schema.json"
+  if [ -L "$dist" ] || [ ! -d "$dist" ]; then
+    fail "skipping profile validation: dist directory at $dist is missing or a symlink"
+  elif [ ! -L "$verify_script" ] && [ -f "$verify_script" ] && [ ! -L "$schema_file" ] && [ -f "$schema_file" ]; then
+    local found_profiles=0 pfile p_out
+    if [ -d "$rc_home/profiles" ]; then
+      for pfile in "$rc_home"/profiles/*.yaml; do
+        [ -e "$pfile" ] || [ -L "$pfile" ] || continue
+        found_profiles=1
+        if [ -L "$pfile" ] || [ ! -f "$pfile" ]; then
+          fail "profile $pfile is not a regular file"
+        elif p_out="$(node "$verify_script" --profile "$pfile" --schema "$schema_file" --quiet 2>&1)"; then
+          pass "profile $pfile passes verify.mjs --profile"
+        else
+          fail "profile $pfile failed validation: $(printf '%s' "$p_out" | tr '\n' ' ')"
+        fi
+      done
+    fi
+    if [ "$found_profiles" -eq 0 ]; then
+      local default_profile="$dist/defaults/profiles/$MAIN_PROFILE"
+      if [ -f "$default_profile" ] && node "$verify_script" --profile "$default_profile" --schema "$schema_file" --quiet >/dev/null 2>&1; then
+        pass "no local profiles; shipped default $default_profile is valid"
+      else
+        fail "no local profiles and shipped default $default_profile failed validation"
+      fi
+    fi
+  else
+    fail "cannot validate profiles: verify.mjs or schema.json missing in $dist"
+  fi
+
+  # 5. Shadow git runtime
+  local rt_dir="$rc_home/runtime"
+  if [ -L "$rt_dir/.git" ] || [ ! -d "$rt_dir/.git" ]; then
+    fail "runtime shadow git repository missing or symlinked at $rt_dir/.git (fix: re-run bash adapters/install.sh)"
+  else
+    local remotes
+    remotes="$(git -C "$rt_dir" remote 2>/dev/null || true)"
+    if [ -n "$remotes" ]; then
+      fail "runtime shadow git $rt_dir has configured remote(s): $(printf '%s' "$remotes" | tr '\n' ' ') (fix: remove remotes from $rt_dir)"
+    else
+      pass "runtime shadow git $rt_dir initialized with no remotes"
+    fi
+  fi
+
+  say ""
+  if [ "$failures" -eq 0 ]; then
+    say "rcstack doctor: $checks checks, $checks passed, 0 failed -> PASS"
+    return 0
+  else
+    say "rcstack doctor: $checks checks, $((checks - failures)) passed, $failures failed -> FAIL"
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------------------- profile
+cmd_profile() {
+  if [ "$#" -eq 0 ]; then
+    die "profile needs a subcommand: list | diff | validate"
+  fi
+  local sub="$1"
+  shift
+  local home_dir="${HOME:-}" rc_home="" target_file=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --home)
+        [ "$#" -ge 2 ] || die "--home needs a directory"
+        home_dir="$2"
+        shift
+        ;;
+      --home=*) home_dir="${1#*=}" ;;
+      --rcstack-home)
+        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        rc_home="$2"
+        shift
+        ;;
+      --rcstack-home=*) rc_home="${1#*=}" ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      -*)
+        die "unknown argument for profile $sub: $1"
+        ;;
+      *)
+        if [ "$sub" = "validate" ] && [ -z "$target_file" ]; then
+          target_file="$1"
+        else
+          die "unexpected argument for profile $sub: $1"
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
+  check_no_newlines "$home_dir" "$rc_home" "$target_file"
+  [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  require_installed_dist "$rc_home"
+  local dist="$rc_home/dist"
+
+  case "$sub" in
+    list)
+      local active
+      active="$(describe_active_profile "$rc_home")"
+      say "rcstack profile list"
+      say "  active:        $active"
+      say "  profiles dir:  $rc_home/profiles"
+      local found=0 f
+      if [ -d "$rc_home/profiles" ]; then
+        for f in "$rc_home"/profiles/*.yaml; do
+          [ -e "$f" ] || [ -L "$f" ] || continue
+          found=1
+          local name
+          name="$(basename "$f")"
+          if [ "$name" = "$MAIN_PROFILE" ]; then
+            say "  - $name (active primary)"
+          else
+            say "  - $name"
+          fi
+        done
+      fi
+      if [ "$found" -eq 0 ]; then
+        say "  (no machine-local *.yaml profiles; using shipped default)"
+      fi
+      local bak_found=0 b
+      if [ -d "$rc_home/profiles" ]; then
+        for b in "$rc_home"/profiles/.*.bak-*; do
+          [ -e "$b" ] || [ -L "$b" ] || continue
+          if [ "$bak_found" -eq 0 ]; then
+            say "  backups:"
+            bak_found=1
+          fi
+          say "  - $(basename "$b")"
+        done
+      fi
+      ;;
+    diff)
+      local shipped="$dist/defaults/profiles/$MAIN_PROFILE"
+      local local_main="$rc_home/profiles/$MAIN_PROFILE"
+      [ -f "$shipped" ] && [ ! -L "$shipped" ] || die "shipped default profile missing: $shipped"
+      [ -f "$local_main" ] && [ ! -L "$local_main" ] || die "local profile missing or symlinked: $local_main"
+      if cmp -s "$shipped" "$local_main"; then
+        say "rcstack profile diff: no drift (matches shipped default)"
+        return 0
+      fi
+      command -v diff >/dev/null 2>&1 || die "required command not found: diff"
+      diff -u "$shipped" "$local_main" || true
+      ;;
+    validate)
+      command -v node >/dev/null 2>&1 || die "required command not found: node"
+      local verify_script="$dist/scripts/verify.mjs"
+      local schema_file="$dist/defaults/profiles/schema.json"
+      [ -f "$verify_script" ] && [ ! -L "$verify_script" ] || die "installed script missing: $verify_script"
+      [ -f "$schema_file" ] && [ ! -L "$schema_file" ] || die "installed schema missing: $schema_file"
+      if [ -n "$target_file" ]; then
+        node "$verify_script" --profile "$target_file" --schema "$schema_file"
+        return $?
+      fi
+      local count=0 failed=0 pf
+      if [ -d "$rc_home/profiles" ]; then
+        for pf in "$rc_home"/profiles/*.yaml; do
+          [ -e "$pf" ] || [ -L "$pf" ] || continue
+          count=$((count + 1))
+          if ! node "$verify_script" --profile "$pf" --schema "$schema_file"; then
+            failed=$((failed + 1))
+          fi
+        done
+      fi
+      if [ "$count" -eq 0 ]; then
+        die "no machine-local *.yaml profiles found in $rc_home/profiles"
+      fi
+      [ "$failed" -eq 0 ]
+      ;;
+    *)
+      die "unknown profile subcommand: $sub (expected: list | diff | validate)"
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------- update
 cmd_update() {
   local check_only=0 dry_run=0 force=0
   local github_repo="$DEFAULT_GITHUB_REPO"
@@ -203,9 +744,7 @@ cmd_update() {
 
   [[ "$github_repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--repo must match owner/repo (got: $github_repo)"
   [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
-  case "$home_dir$rc_home$release_json" in
-    *$'\n'*) die "paths must not contain a newline" ;;
-  esac
+  check_no_newlines "$home_dir" "$rc_home" "$release_json"
   [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
 
   for tool in node mktemp chmod rm bash; do
@@ -218,8 +757,8 @@ cmd_update() {
     die "release JSON file does not exist: $release_json"
   fi
 
-  local installed_ver installed_commit installed_source
-  IFS=$'\t' read -r installed_ver installed_commit installed_source < <(read_installed_meta "$rc_home/install-meta.json")
+  local installed_ver installed_commit installed_source installed_dirty
+  IFS=$'\t' read -r installed_ver installed_commit installed_source installed_dirty < <(read_installed_meta "$rc_home/install-meta.json")
 
   WORKDIR=""
   cleanup() {
@@ -324,6 +863,277 @@ cmd_update() {
   bash "$installer_path" --sync-shipped-profiles --home "$home_dir" --rcstack-home "$rc_home"
 }
 
+# ---------------------------------------------------------------------------- rollback
+cmd_rollback() {
+  local list_only=0 use_latest=0 dry_run=0
+  local backup_name="" home_dir="${HOME:-}" rc_home=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --list) list_only=1 ;;
+      --latest) use_latest=1 ;;
+      --dry-run) dry_run=1 ;;
+      --profile)
+        [ "$#" -ge 2 ] || die "--profile needs a backup filename"
+        backup_name="$2"
+        shift
+        ;;
+      --profile=*) backup_name="${1#*=}" ;;
+      --home)
+        [ "$#" -ge 2 ] || die "--home needs a directory"
+        home_dir="$2"
+        shift
+        ;;
+      --home=*) home_dir="${1#*=}" ;;
+      --rcstack-home)
+        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        rc_home="$2"
+        shift
+        ;;
+      --rcstack-home=*) rc_home="${1#*=}" ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) die "unknown argument for rollback: $1" ;;
+    esac
+    shift
+  done
+
+  [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
+  check_no_newlines "$home_dir" "$rc_home" "$backup_name"
+  [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  require_installed_dist "$rc_home"
+  local dist="$rc_home/dist"
+  local profiles_dir="$rc_home/profiles"
+  if [ -L "$profiles_dir" ] || [ ! -d "$profiles_dir" ]; then
+    die "profiles directory missing or is a symbolic link: $profiles_dir"
+  fi
+
+  if [ "$list_only" -eq 1 ] || { [ "$use_latest" -eq 0 ] && [ -z "$backup_name" ]; }; then
+    say "rcstack rollback --list ($profiles_dir)"
+    local found=0 b
+    for b in "$profiles_dir"/.*.yaml.bak-*; do
+      [ -e "$b" ] || [ -L "$b" ] || continue
+      found=1
+      say "  - $(basename "$b")"
+    done
+    if [ "$found" -eq 0 ]; then
+      say "  (no profile backups found)"
+    fi
+    return 0
+  fi
+
+  if [ "$use_latest" -eq 1 ] && [ -n "$backup_name" ]; then
+    die "--latest and --profile cannot be combined"
+  fi
+
+  if [ "$use_latest" -eq 1 ]; then
+    local latest="" b base
+    for b in "$profiles_dir"/."$MAIN_PROFILE".bak-*; do
+      [ -f "$b" ] && [ ! -L "$b" ] || continue
+      base="$(basename "$b")"
+      [[ "$base" =~ ^\.[A-Za-z0-9._-]+\.yaml\.bak-[0-9T]+Z(-[0-9]+)?$ ]] || continue
+      latest="$base"
+    done
+    [ -n "$latest" ] || die "no $MAIN_PROFILE backups found in $profiles_dir"
+    backup_name="$latest"
+  fi
+
+  # Strict bare backup filename: rejects /, .., and arbitrary paths.
+  case "$backup_name" in
+    */* | *..*) die "invalid backup filename (must be a bare filename in $profiles_dir): $backup_name" ;;
+  esac
+  [[ "$backup_name" =~ ^\.[A-Za-z0-9._-]+\.yaml\.bak-[0-9T]+Z(-[0-9]+)?$ ]] ||
+    die "invalid backup filename format: $backup_name"
+
+  local backup_path="$profiles_dir/$backup_name"
+  [ ! -L "$backup_path" ] && [ -f "$backup_path" ] ||
+    die "backup file missing or is a symbolic link: $backup_path"
+
+  local target_name="${backup_name#.}"
+  target_name="${target_name%.bak-*}"
+  local target_path="$profiles_dir/$target_name"
+
+  if [ -L "$target_path" ] || [ -d "$target_path" ]; then
+    die "refusing to overwrite non-regular target: $target_path"
+  fi
+
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
+  local verify_script="$dist/scripts/verify.mjs"
+  local schema_file="$dist/defaults/profiles/schema.json"
+  [ ! -L "$verify_script" ] && [ -f "$verify_script" ] && [ ! -L "$schema_file" ] && [ -f "$schema_file" ] ||
+    die "installed verifier or schema missing in $dist"
+
+  if [ "$dry_run" -eq 1 ]; then
+    if ! node "$verify_script" --profile "$backup_path" --schema "$schema_file" --quiet >/dev/null 2>&1; then
+      die "backup $backup_name failed profile validation; refusing to restore"
+    fi
+    say "rcstack rollback (DRY RUN)"
+    say "  backup:  $backup_path"
+    say "  target:  $target_path"
+    say "[dry-run] would validate $backup_name (PASS) and atomically restore it to $target_path"
+    say "rcstack rollback: dry run complete; nothing changed"
+    return 0
+  fi
+
+  # Copy first, then validate the staged copy to prevent TOCTOU swaps before mv.
+  ROLLBACK_TMP=""
+  cleanup_rollback() {
+    if [ -n "$ROLLBACK_TMP" ] && [ -f "$ROLLBACK_TMP" ]; then
+      rm -f "$ROLLBACK_TMP" 2>/dev/null || true
+    fi
+  }
+  trap cleanup_rollback EXIT
+  ROLLBACK_TMP="$(mktemp "$profiles_dir/.rollback.XXXXXX")"
+  cp "$backup_path" "$ROLLBACK_TMP"
+  chmod u+w "$ROLLBACK_TMP"
+  if ! node "$verify_script" --profile "$ROLLBACK_TMP" --schema "$schema_file" --quiet >/dev/null 2>&1; then
+    die "backup $backup_name failed profile validation; refusing to restore"
+  fi
+
+  if [ -f "$target_path" ] && ! cmp -s "$ROLLBACK_TMP" "$target_path"; then
+    local pre_bak="$profiles_dir/.${target_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    cp -p "$target_path" "$pre_bak"
+    say "rcstack rollback: backed up current $target_name to $pre_bak"
+  fi
+
+  [ ! -L "$target_path" ] && [ ! -d "$target_path" ] ||
+    die "refusing to overwrite non-regular target: $target_path"
+  mv "$ROLLBACK_TMP" "$target_path"
+  ROLLBACK_TMP=""
+  say "rcstack rollback: restored $backup_name -> $target_path"
+}
+
+# ---------------------------------------------------------------------------- uninstall
+cmd_uninstall() {
+  local dry_run=0 purge_profiles=0 purge_runtime=0
+  local home_dir="${HOME:-}" rc_home="${RCSTACK_HOME:-}"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --dry-run) dry_run=1 ;;
+      --purge-profiles) purge_profiles=1 ;;
+      --purge-runtime) purge_runtime=1 ;;
+      --home)
+        [ "$#" -ge 2 ] || die "--home needs a directory"
+        home_dir="$2"
+        shift
+        ;;
+      --home=*) home_dir="${1#*=}" ;;
+      --rcstack-home)
+        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        rc_home="$2"
+        shift
+        ;;
+      --rcstack-home=*) rc_home="${1#*=}" ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) die "unknown argument for uninstall: $1" ;;
+    esac
+    shift
+  done
+
+  [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
+  check_no_newlines "$home_dir" "$rc_home"
+  [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  [ ! -L "$rc_home" ] || die "refusing to uninstall symlinked rcstack home: $rc_home"
+
+  local dist="$rc_home/dist"
+  local meta_file="$rc_home/install-meta.json"
+  local m_ver m_commit m_source m_dirty
+  IFS=$'\t' read -r m_ver m_commit m_source m_dirty < <(read_installed_meta "$meta_file")
+  if [ "$m_ver" = "none" ] || [ "$m_ver" = "symlink" ] || [ "$m_ver" = "invalid" ] || [ "$m_ver" = "unknown" ]; then
+    die "$rc_home does not appear to be an rcstack installation (invalid or missing $meta_file); refusing to delete anything"
+  fi
+  if [ -L "$dist" ] || [ ! -d "$dist" ] || [ ! -f "$dist/bin/rcstack" ] || [ ! -f "$dist/skills/rc-router/SKILL.md" ]; then
+    die "$dist does not appear to be an rcstack dist directory; refusing to delete anything"
+  fi
+  local DO="->"
+  if [ "$dry_run" -eq 1 ]; then DO="[dry-run] would"; fi
+
+  say "rcstack uninstall"
+  say "  rcstack home:  $rc_home"
+  say "  harness home:  $home_dir"
+
+  local removed_links=0 harness skill dest current
+  for harness in $HARNESSES; do
+    for skill in $SKILLS; do
+      dest="$home_dir/$harness/skills/$skill"
+      if [ -L "$dest" ]; then
+        current="$(readlink "$dest")"
+        case "$current" in
+          "$dist"/*)
+            say "$DO remove symlink $dest -> $current"
+            if [ "$dry_run" -eq 0 ]; then rm -f "$dest"; fi
+            removed_links=$((removed_links + 1))
+            ;;
+          *)
+            say "  skip $dest (points outside $dist: $current)"
+            ;;
+        esac
+      elif [ -e "$dest" ]; then
+        say "  skip $dest (not a symbolic link)"
+      fi
+    done
+  done
+
+  local cli_dest="$home_dir/.local/bin/rcstack"
+  if [ -L "$cli_dest" ]; then
+    current="$(readlink "$cli_dest")"
+    case "$current" in
+      "$dist"/*)
+        say "$DO remove symlink $cli_dest -> $current"
+        if [ "$dry_run" -eq 0 ]; then rm -f "$cli_dest"; fi
+        removed_links=$((removed_links + 1))
+        ;;
+      *)
+        say "  skip $cli_dest (points outside $dist: $current)"
+        ;;
+    esac
+  elif [ -e "$cli_dest" ]; then
+    say "  skip $cli_dest (not a symbolic link)"
+  fi
+
+  if [ -d "$dist" ] && [ ! -L "$dist" ]; then
+    say "$DO remove $dist"
+    if [ "$dry_run" -eq 0 ]; then
+      chmod -R u+w "$dist" 2>/dev/null || true
+      rm -rf "$dist"
+    fi
+  fi
+
+  local meta_file="$rc_home/install-meta.json"
+  if [ -f "$meta_file" ] && [ ! -L "$meta_file" ]; then
+    say "$DO remove $meta_file"
+    if [ "$dry_run" -eq 0 ]; then rm -f "$meta_file"; fi
+  fi
+
+  if [ -d "$rc_home/profiles" ] && [ ! -L "$rc_home/profiles" ]; then
+    if [ "$purge_profiles" -eq 1 ]; then
+      say "$DO purge $rc_home/profiles"
+      if [ "$dry_run" -eq 0 ]; then rm -rf "$rc_home/profiles"; fi
+    else
+      say "  preserve $rc_home/profiles (pass --purge-profiles to remove)"
+    fi
+  fi
+
+  if [ -d "$rc_home/runtime" ] && [ ! -L "$rc_home/runtime" ]; then
+    if [ "$purge_runtime" -eq 1 ]; then
+      say "$DO purge $rc_home/runtime"
+      if [ "$dry_run" -eq 0 ]; then rm -rf "$rc_home/runtime"; fi
+    else
+      say "  preserve $rc_home/runtime (pass --purge-runtime to remove)"
+    fi
+  fi
+
+  if [ "$dry_run" -eq 1 ]; then
+    say "rcstack uninstall: dry run complete ($removed_links symlink(s) planned); nothing changed"
+  else
+    say "rcstack uninstall: complete ($removed_links symlink(s) removed)"
+  fi
+}
+
 main() {
   if [ "$#" -eq 0 ]; then
     usage
@@ -332,6 +1142,16 @@ main() {
   local subcmd="$1"
   shift
   case "$subcmd" in
+    verify) cmd_wrapper verify.mjs "$@" ;;
+    state) cmd_wrapper rc-state.mjs "$@" ;;
+    receipt) cmd_wrapper rc-receipt.mjs "$@" ;;
+    log) cmd_wrapper rc-log.mjs "$@" ;;
+    status) cmd_status "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    profile) cmd_profile "$@" ;;
+    route | who-reviews | stats | gate) cmd_rc_cli "$subcmd" "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
     update) cmd_update "$@" ;;
     version | --version | -v) cmd_version "$@" ;;
     help | -h | --help) usage ;;

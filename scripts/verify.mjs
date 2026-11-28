@@ -45,6 +45,7 @@ export const PLAYBOOKS = Object.freeze([
   { domain: 'study', name: 'topic-deep-dive', tier: 2, assurance: 'A2' },
   { domain: 'study', name: 'recall-and-drill', tier: 1, assurance: 'A1' },
   { domain: 'study', name: 'socratic-session', tier: 1, assurance: 'A0' },
+  { domain: 'study', name: 'tldr-brief', tier: 0, assurance: 'A0' },
   { domain: 'research', name: 'viability-spike', tier: 2, assurance: 'A2' },
   { domain: 'research', name: 'research-report', tier: 2, assurance: 'A2' },
 ]);
@@ -103,12 +104,13 @@ export const CONTRACT_FILES = Object.freeze([
   'telemetry-event.schema.json',
 ]);
 export const RULE_FILES = Object.freeze(['engineering.md', 'study.md', 'research.md']);
-export const SCRIPT_FILES = Object.freeze(['verify.mjs', 'rc-state.mjs', 'rc-receipt.mjs', 'rc-log.mjs']);
+export const SCRIPT_FILES = Object.freeze(['verify.mjs', 'rc-state.mjs', 'rc-receipt.mjs', 'rc-log.mjs', 'rc-cli.mjs']);
 export const TEST_FILES = Object.freeze([
   'verify.test.mjs',
   'rc-state.test.mjs',
   'rc-receipt.test.mjs',
   'rc-log.test.mjs',
+  'rc-cli.test.mjs',
   'install.test.mjs',
 ]);
 
@@ -194,6 +196,7 @@ const CONTRACT_REQUIREMENTS = Object.freeze({
   ],
   'review-map.md': [
     'Header Bar',
+    'TLDR - Summary',
     'Executive Delta',
     'Risk-Ranked Reading Order',
     'Assumptions & Tradeoffs Checklist',
@@ -843,7 +846,7 @@ export function extractPathRefs(text) {
     for (const m of span.matchAll(/[A-Za-z0-9_.~<>*{}$\/-]+/g)) {
       let token = m[0].replace(/[.,;:]+$/, '');
       if (!token.includes('/')) {
-        if (/^(?:verify|rc-state|rc-receipt|rc-log)\.mjs$/.test(token)) refs.add(`scripts/${token}`);
+        if (/^(?:verify|rc-state|rc-receipt|rc-log|rc-cli)\.mjs$/.test(token)) refs.add(`scripts/${token}`);
         continue;
       }
       if (token.startsWith('~/.rcstack/dist/')) {
@@ -1650,7 +1653,7 @@ function checkSkill(root, name, slice, modelNames) {
       for (const file of CONTRACT_FILES.filter((f) => f.endsWith('.md'))) {
         if (!d.invokes_contracts.includes(`contracts/${file}`)) errors.push(`rc-router must invoke contracts/${file}`);
       }
-      for (const file of SCRIPT_FILES.filter((f) => f !== 'verify.mjs')) {
+      for (const file of SCRIPT_FILES.filter((f) => f !== 'verify.mjs' && f !== 'rc-cli.mjs')) {
         if (!d.invokes_scripts.includes(`scripts/${file}`)) errors.push(`rc-router must invoke scripts/${file}`);
       }
     }
@@ -1812,7 +1815,7 @@ function sliceThree(root, r, { profiles, modelNames }) {
     r.check(`S3 skill ${name} honours the skill contract, negative boundary, and names no model`, checkSkill(root, name, 3, modelNames));
   }
 
-  r.check('S3 scripts/ holds exactly the 4 deterministic tools', exactEntries(root, 'scripts', SCRIPT_FILES, 'file'));
+  r.check('S3 scripts/ holds exactly the 5 deterministic tools', exactEntries(root, 'scripts', SCRIPT_FILES, 'file'));
   for (const file of SCRIPT_FILES) {
     const rel = `scripts/${file}`;
     r.check(`S3 ${rel} passes node --check`, isFile(root, rel) ? run(process.execPath, ['--check', path.join(root, rel)]) : ['missing']);
@@ -1833,7 +1836,7 @@ function sliceThree(root, r, { profiles, modelNames }) {
       : ['missing']);
   }
 
-  r.check('S3 tests/ holds exactly the 5 hermetic suites', exactEntries(root, 'tests', TEST_FILES, 'file'));
+  r.check('S3 tests/ holds exactly the 6 hermetic suites', exactEntries(root, 'tests', TEST_FILES, 'file'));
 
   const tier3 = [];
   for (const [name, profile] of Object.entries(profiles)) {

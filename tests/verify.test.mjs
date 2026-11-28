@@ -1599,9 +1599,10 @@ describe('shipped profiles match the system spec, section 3.3', () => {
     for (const domain of Object.keys(profiles)) assert.deepEqual(profiles[domain].review_matrix, expected, domain);
   });
 
-  test('the canonical playbook table has 13 entries across 5 skills', () => {
-    assert.equal(PLAYBOOKS.length, 13);
+  test('the canonical playbook table has 14 entries across 5 skills', () => {
+    assert.equal(PLAYBOOKS.length, 14);
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'project-planning'), { domain: 'engineering', name: 'project-planning', tier: 0, assurance: 'A0' });
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tldr-brief'), { domain: 'study', name: 'tldr-brief', tier: 0, assurance: 'A0' });
     assert.equal(APPROVED_SKILLS.length, 5);
     for (const pb of PLAYBOOKS) {
       assert.match(spec, new RegExp(`\`${pb.name}\` \\(\`T${pb.tier}\`, \`${pb.assurance}\`\\)`), pb.name);
