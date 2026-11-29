@@ -109,6 +109,26 @@ rcstack update --check                # check GitHub Releases for a newer versio
 rcstack update                        # download, verify, and install the latest release
 ```
 
+## CLI (`rcstack`)
+
+Installed at `~/.local/bin/rcstack` → `~/.rcstack/dist/bin/rcstack` (source: `adapters/rcstack.sh`),
+providing a zero-token deterministic control plane over `~/.rcstack/`:
+
+| Command | Purpose |
+| :--- | :--- |
+| `rcstack verify\|state\|receipt\|log [args...]` | Direct passthrough wrappers for `scripts/*.mjs` (override runtime home with `RCSTACK_HOME`) |
+| `rcstack status [--repo <dir>] [--check-update]` | Offline-by-default dashboard: version, active profile, and repo task state/drift |
+| `rcstack doctor` | Read-only machine health check: `install-meta.json`, read-only `dist/`, all 25 harness links + CLI link, profiles, and `runtime/` shadow git |
+| `rcstack profile list\|diff\|validate [file]` | List local profiles and `.bak-*` backups, diff against shipped defaults, or validate profiles |
+| `rcstack route <playbook> [--tier <0-3>] [--json]` | Dry-run static capability chains, tier gates, and reviewer matrix for a playbook |
+| `rcstack who-reviews <builder> [--tier <0-3>]` | Resolve `primary`, `tier1_primary`, and effective `fallback` reviewer via model identity matching |
+| `rcstack stats [--since <Nd\|Nh\|YYYY-MM-DD>]` | Summarize `telemetry.jsonl` (tiers, assurance gaps, model counts; excludes degraded runs per `DEC-017`) |
+| `rcstack gate [--repo <dir>] [--receipt <file\|->]` | Non-interactive assurance gate for `pre-push` hooks or CI (checks shadow-git sync/floor or receipt) |
+| `rcstack rollback --list\|--latest\|--profile <bak>` | Validate and atomically restore a `.bak-*` profile backup created during sync |
+| `rcstack uninstall [--dry-run] [--purge-profiles] [--purge-runtime]` | Remove `$DIST`-targeted symlinks and `dist/`; preserves `profiles/` and `runtime/` by default |
+| `rcstack update [--check\|--dry-run\|--force]` | Check or install the latest verified GitHub Release and sync shipped profiles |
+| `rcstack version` | Print installed version, source, and commit |
+
 ## Skills
 
 | Skill | Job |
@@ -223,11 +243,14 @@ the assurance floor. These checks make malformed handoffs fail at the point they
 workflow.
 
 The [Review Map](contracts/review-map.md) is the human-readable record of those checks. The
-router prepares it at `AWAITING_REVIEW` with the required and achieved levels, changed files
-in risk order, assumptions, audit findings and their disposition, and verification commands
-and results. The verifier checks the required sections and fields in the Markdown contract.
-The scripts enforce the validated inputs and state gates, and the map shows the evidence
-behind the decision.
+router prepares it at `AWAITING_REVIEW` leading with a plain-English **TLDR - Summary** for quick
+layman comprehension, followed by the required and achieved levels, changed files in risk order,
+assumptions, audit findings and their disposition, and verification commands and results. The
+verifier checks the required sections and fields in the Markdown contract. The scripts enforce the
+validated inputs and state gates, and the map shows the evidence behind the decision.
+
+Engineering taste rules in `rules/engineering.md` are loaded automatically on every engineering run
+and backed by the deeper rationale in [docs/engineering-principles.md](docs/engineering-principles.md).
 
 ## Default model stack
 
@@ -267,6 +290,7 @@ audit counts and cap at `A1`.
 | `scripts/rc-state.mjs` | Locked, revision-checked task state with a shadow git commit per transition |
 | `scripts/rc-receipt.mjs` | 4-point Work Receipt admission gate; computes `A0`-`A3` |
 | `scripts/rc-log.mjs` | Schema-validated JSONL telemetry appender |
+| `scripts/rc-cli.mjs` | Structured CLI subcommands (`route`, `who-reviews`, `stats`, `gate`) |
 
 Every script takes explicit path flags (`--root`, `--runtime-dir`, `--repo`, `--file`), so the
 tests in `tests/` run entirely inside temporary directories.
@@ -302,3 +326,7 @@ bash adapters/install.sh --dry-run      # activation plan, no changes
 ```
 
 All three must pass before a change is done. Durable choices are recorded in `docs/decisions.md`.
+
+## License
+
+[MIT License](LICENSE).
