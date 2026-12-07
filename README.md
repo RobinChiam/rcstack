@@ -8,7 +8,7 @@ library of portable skills, and deterministic gates that decide when work is don
 `delegate_task`), and it degrades to honest single-harness execution in standalone CLIs
 (Claude Code, Codex CLI, Antigravity, Cursor).
 
-Version `0.3.3`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
+Version `0.3.5`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
 
 ## How it works
@@ -19,7 +19,7 @@ You ask `/rcstack` for something. `rc-router` then:
    `docs/decisions.md`, the feature's spec directory under `specs/`, and any task state
    (reconciled against git; git always wins).
 2. **Classifies** — picks a profile, a risk tier (`0`-`3`), the assurance floor that tier demands,
-   and one of 14 playbooks.
+   and one of 17 playbooks.
 3. **Resolves live models** — maps each abstract capability in the profile to a model that is
    actually reachable, and proves the reviewer is not the builder before dispatching anything.
 4. **Prints a 3-line routing plan**, then drives the playbook through its exit gate.
@@ -73,7 +73,9 @@ never installed, and it never holds task state or telemetry. Check any repositor
 
 The validator enforces the listed contents of closed directories such as `skills/`, `profiles/`,
 `contracts/`, and `scripts/`. The `docs/` directory can hold additional documentation alongside
-the required decisions log. The root allows custom entries such as `.archive/` and `LICENSE`.
+the required decisions log. The root allows custom entries such as `.archive/`, `LICENSE`, and
+local gitignored `/tools/` workspace space (root-anchored in `.gitignore`, excluded from owned
+validation, installation, and release archives, and never imposed on target repos by `rc-init`).
 The reserved root entries `playbooks`, `SPEC.md`, `spec.md`, and `node_modules` fail verification.
 
 Inside the owned directories, paths that git ignores and does not track (an editor's scratch
@@ -83,7 +85,7 @@ it that way, because it copies whole directories into `dist/`.
 
 ## Install
 
-Download `install.sh` from the [v0.3.3 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.3)
+Download `install.sh` from the [v0.3.5 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.5)
 and run `bash install.sh`. It downloads the matching release archive over HTTPS and installs
 it under `~/.rcstack`. Release installs also require `curl` and `tar`.
 
@@ -149,6 +151,8 @@ Router-only. Never invoked directly.
 | engineering | `feature-build` | 2 | A2 |
 | engineering | `bug-root-cause` | 2 | A2 |
 | engineering | `vibe-iterate` | 1 | A1 |
+| engineering | `tool-iterate` | 1 | A1 |
+| engineering | `tradeoff-review` | 2 | A2 |
 | engineering | `security-critical` | 3 | A3 |
 | engineering | `refactor-pinned` | 2 | A2 |
 | engineering | `ship-and-babysit` | 2 | A2 |
@@ -159,6 +163,7 @@ Router-only. Never invoked directly.
 | study | `tldr-brief` | 0 | A0 |
 | research | `viability-spike` | 2 | A2 |
 | research | `research-report` | 2 | A2 |
+| research | `behavior-to-spec` | 2 | A2 |
 
 `study/socratic-session` at default Tier 1/`A0` is the sole playbook exempt from `require_verify`.
 Escalating any active task to Tier 3 atomically persists the `rcstack-engineering` / `security-critical`
