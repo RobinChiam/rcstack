@@ -26,7 +26,7 @@ Binding rules for every agent or human changing this repository. The system spec
 - `docs/` permits more documentation and requires a valid `decisions.md`.
 - `scripts/`, `contracts/`, `profiles/`, `rules/`, `adapters/` and `tests/` are closed
   sets fixed by the system spec. Adding a skill, playbook, script, or contract changes that spec.
-  The root is open; local `/tools/` is gitignored outside owned trees. Installer checks ignored paths (DEC-015, DEC-029).
+  The root is open. Custom entries are never judged; local `/tools/` is gitignored. The installer alone checks ignored, untracked paths within owned inputs (DEC-015, DEC-029, DEC-032).
 - `specs/` holds every spec, the system spec included, and no spec lives anywhere else. Every
   directory under it contains a `spec.md`, so a sub-spec sits inside its parent spec's directory,
   with the feature's other documents (`requirements.md`, `planning.md`, ...) beside it.

@@ -544,3 +544,15 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   `tests/verify.test.mjs`, `tests/rc-cli.test.mjs`, `tests/rc-state.test.mjs`,
   `tests/rc-receipt.test.mjs`, and `tests/rc-log.test.mjs` test routing, state, receipt freshness,
   and telemetry.
+
+## DEC-032 — Clarify the source-only tools boundary after independent audit
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Decision:** Restore the explicit distinction that custom root entries are outside source
+  validation and that the installer alone checks ignored, untracked paths within its selected
+  owned inputs. The local root `/tools/` directory remains outside those inputs under DEC-029.
+- **Rejected Alternative:** Leaving the abbreviated repository-law sentence to imply that every
+  ignored path, including custom local workspace content, affects installation.
+- **Guardrail:** The canonical owned-tree rules and root-tools fixtures in `tests/verify.test.mjs`
+  and `tests/install.test.mjs` continue to enforce this boundary, including include-ignored mode.
