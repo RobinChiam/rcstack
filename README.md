@@ -169,6 +169,59 @@ Router-only. Never invoked directly.
 Escalating any active task to Tier 3 atomically persists the `rcstack-engineering` / `security-critical`
 (`T3`/`A3`) route.
 
+## Project-owned tools
+
+Use [tool-iterate](skills/rc-router/playbooks/engineering/tool-iterate.md) for small,
+reversible tools with a plausible second use. The agent checks existing commands first,
+identifies what changes between runs, and explains what future agents would otherwise
+rediscover, reimplement, or recheck. It follows the project's conventions for Python,
+JavaScript/Node.js, Bash, or PowerShell.
+
+For example, ask `/rcstack` to create a helper that compares two export files and can handle
+the next export by changing its inputs. The agent documents invocation, inputs, outputs and
+side effects, then verifies two meaningful input variations and one failure case. Work that
+others or CI rely on, persistent-data changes, and protected boundaries return to the router
+for a stronger delivery route.
+
+Tools belong to the target project and follow its layout and tracking policy. Where the
+project uses `tools/`, a short `tools/README.md` index records each tool's purpose, when to
+use it, and where invocation help lives. A pointer from the root `AGENTS.md` supports discovery.
+Directory-specific operating rules can live in a nested `tools/AGENTS.md` when needed. Update
+the index as tools are added, renamed or retired, and check callers and purpose before
+removing a tool for low usage.
+
+A narrow project-owned MCP tool can expose a concrete capability the agent cannot already
+reach. Its access and effects determine the risk tier, and connection and authorization use
+the harness's existing workflow. The default tool-iterate route is T1/A1.
+
+## From observed behavior to a build plan
+
+Use [behavior-to-spec](skills/rc-router/playbooks/research/behavior-to-spec.md) to analyze a
+product's observable outcomes and plan an independent implementation. For example, ask
+`/rcstack` to examine an import workflow using supplied documentation, logs and authorized
+traffic observations, then propose acceptance tests for the outcomes your project needs.
+
+The T2/A2 workflow records scenarios, preconditions, actions, outcomes and evidence anchors
+in a behavior matrix. It labels claims as observed, inferred or unknown, and traces essential
+outcomes into a feature-local implementation spec. Independent review checks the evidence and
+uncertainty before the human handoff. Building the proposed implementation is a separate task.
+
+## Advocate and adversarial review
+
+Use [tradeoff-review](skills/rc-router/playbooks/engineering/tradeoff-review.md) to assess a
+pinned engineering candidate and its alternatives. For example, ask `/rcstack` to evaluate a
+proposed cache design against latency, recovery and maintenance constraints.
+
+The advocate develops the evidence-backed case for the candidate. A separate adversarial
+reviewer challenges its assumptions, failure modes and costs and serves as the sole formal
+auditor. The router mediates in the Review Map, preserving agreements, disputes and the evidence
+that would change the recommendation. The human makes the final decision on the T2/A2 handoff.
+
+Perspective isolation, re-pinning after candidate changes, and mediator authority are workflow
+responsibilities. The deterministic scripts validate receipt fields, Git alignment, declared
+audit counts and state gates. The [executable walkthroughs](specs/release-v0-3-5/walkthroughs.md)
+identify which checks execute in fixtures and which responsibilities agents must carry out.
+
 ## Risk tiers and assurance
 
 The **risk tier** describes the work and selects the workflow. The **required assurance** is the
