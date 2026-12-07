@@ -92,8 +92,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | Tier | Use when | Floor |
      | :--- | :--- | :--- |
      | 0 | Read-only lookup, explanation, or initial project planning | `A0` |
-     | 1 | Fast, easily reverted iteration: prototypes, UI polish, practice sessions | `A1` |
-     | 2 | Anything that ships or that others rely on: features, fixes, refactors, reports | `A2` |
+     | 1 | Fast, easily reverted iteration: prototypes, UI polish, project helper tools, practice sessions | `A1` |
+     | 2 | Anything that ships or that others rely on: features, fixes, refactors, reports, trade-off reviews, behavior specs | `A2` |
      | 3 | Auth, sandboxing, containers, symlinks, infrastructure, schemas, installers | `A3` |
 
    - **Tier 3 auto-escalation:** if any path the task targets or touches matches the profile's
@@ -112,6 +112,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | New capability with acceptance criteria | `engineering/feature-build` |
      | Something is broken | `engineering/bug-root-cause` |
      | Prototype, UI tweak, exploratory sketch | `engineering/vibe-iterate` |
+     | Create or refine a reusable project helper tool or narrow MCP tool | `engineering/tool-iterate` |
+     | Evaluate a pinned candidate and alternatives via advocate and adversarial review | `engineering/tradeoff-review` |
      | Tier 3 path or security-sensitive change | `engineering/security-critical` |
      | Restructure without changing behavior | `engineering/refactor-pinned` |
      | Approved work needs a PR, CI, review triage | `engineering/ship-and-babysit` |
@@ -122,6 +124,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | Summarize a change, doc, or topic in plain English | `study/tldr-brief` |
      | "Could this approach work?" answered by building | `research/viability-spike` |
      | A decision answered by reading and synthesis | `research/research-report` |
+     | Derive a behavior matrix and implementation plan from observable product behavior | `research/behavior-to-spec` |
 
    - **Required assurance floor:** the playbook's `required_assurance`. After an escalation it is
      at least the new tier's floor.
@@ -202,7 +205,9 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      checks to reach the floor, never fake confidence: tell the human, pass
      `--ack-assurance-gap`, put the **`ASSURANCE GAP`** banner on the Review Map, and log it.
 
-6. **Close out.** At `AWAITING_REVIEW`, synthesize `contracts/review-map.md` and stop for the
+6. **Close out.** At `AWAITING_REVIEW`, synthesize `contracts/review-map.md` (for
+   `engineering/tradeoff-review`, mediate both perspectives in the Review Map after integrated
+   receipt admission without adding a source commit, auditor, or audit count) and stop for the
    human. After approval: `--to SHIPPED`, append one row with `rc-log.mjs --json '<event>'`
    (fields in `contracts/telemetry-event.schema.json`) when the tier sets `log_telemetry`, then
    `rc-state.mjs close --repo <repo> --expected-rev <rev>`.

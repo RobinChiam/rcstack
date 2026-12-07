@@ -472,3 +472,87 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   enforces the exact 14-playbook canonical set (including `study/tldr-brief` at `T0`/`A0`),
   `scripts/rc-state.mjs` refuses `init` for any `tier === 0` playbook, and `tests/verify.test.mjs`
   plus `tests/rc-state.test.mjs` pin both invariants.
+
+## DEC-029 — Add `engineering/tool-iterate` and root-anchored source-only `/tools/` workspace ignore
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Decision:** Register `engineering/tool-iterate` (`T1`, `A1`, `vibe_executor`) for project-owned
+  reusable helper tools (Python, JavaScript/Node.js, Bash, PowerShell, or narrow project-owned MCP
+  tools) with reuse-first inspection, a three-part reuse justification, two input variations plus
+  one failure check, documentation, mechanical verification, and risk reclassification for shared
+  interfaces, persistent data, team/CI reliance, or `tier3_path_patterns`. Add root-anchored
+  `/tools/` to this repository's `.gitignore` as ignored local workspace space outside the owned
+  source tree and release inputs, without adding bundled tools, catalogs, CLIs, MCP servers, usage
+  telemetry, automatic pruning, or `rc-init` target ignore rules. Also require
+  `contracts/telemetry-event.schema.json`'s `playbook.enum` to match every `tier >= 1` canonical
+  playbook (while `engineering/tool-iterate` skips task state, receipts, Review Maps, and telemetry
+  at its default Tier 1).
+- **Rejected Alternative:** Bundling retrieval tools, a tool catalog, or a `rcstack tools` CLI
+  inside rcstack, or propagating `/tools/` ignore rules into target repositories through `rc-init`.
+  Bundled tools couple rcstack to target runtimes and expand release surface, and imposing target
+  ignore conventions violates target-repository ownership.
+- **Guardrail:** `scripts/verify.mjs` pins `engineering/tool-iterate` at `T1`/`A1` within the
+  17-playbook canonical roster and checks `contracts/telemetry-event.schema.json` `playbook.enum`
+  alignment against `tier >= 1` playbooks. Root `.gitignore` anchors `/tools/` at root only;
+  `tests/verify.test.mjs`, `tests/rc-cli.test.mjs`, `tests/rc-log.test.mjs`, and
+  `tests/install.test.mjs` verify root anchoring, owned-tree and package exclusion, default T1
+  gates, and unchanged `rc-init` target behavior.
+
+## DEC-030 — Add `research/behavior-to-spec` for observable-behavior analysis
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Decision:** Register `research/behavior-to-spec` (`T2`, `A2`) under `rcstack-research` using
+  existing research, architecture, and independent review capabilities (`deep_grounding`,
+  `systems_research`, `architect_blueprint`, `independent_reviewer`) to analyze normal product
+  interaction, public or supplied documentation, authorized traffic observations, and supplied logs
+  into a feature-local behavior matrix (`observed`, `inferred`, or `unknown` with evidence anchors)
+  traced to testable acceptance criteria in an independent implementation plan beside `spec.md`,
+  without extracting product source or implementing the analyzed product in the same task.
+- **Rejected Alternative:** Reusing `research/research-report` without a required behavior matrix
+  or implementing the analyzed product inside `engineering/feature-build`. General reports do not
+  enforce scenario-level evidence traceability and explicit uncertainty labels, while direct
+  implementation mixes behavioral discovery with code delivery.
+- **Guardrail:** `scripts/verify.mjs` pins `research/behavior-to-spec` at `T2`/`A2` and enforces
+  all Tier 2 profile gates (`require_spec`, `require_state_file`, `require_verify`,
+  `require_receipt_gate`, `require_cross_model_audit`, `require_review_map`, `log_telemetry`);
+  `contracts/telemetry-event.schema.json`, `tests/rc-cli.test.mjs`, `tests/rc-state.test.mjs`, and
+  `tests/rc-log.test.mjs` verify static routing, state admission, and telemetry validation.
+
+## DEC-031 — Add `engineering/tradeoff-review` with separate advocate and formal adversarial auditor
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Decision:** Register `engineering/tradeoff-review` (`T2`, `A2`) under `rcstack-engineering`
+  pinning a candidate brief across separate advocate and adversarial contexts. `architect_blueprint`
+  serves as advocate and report author; the `independent_reviewer` resolved from that report
+  author's `review_matrix` (`reviewer != builder`) serves as the sole formal adversarial auditor.
+  Raw perspectives are preserved in feature-local documents beside `spec.md` before the integrated
+  receipt; `rc-router` mediates with a human-facing synthesis in `contracts/review-map.md` delivered
+  after integrated receipt admission without adding a new source commit, extra auditor, or extra
+  audit counts. Stale evidence after a candidate change is rejected, missing perspectives are
+  reported incomplete with an `ASSURANCE GAP`, and existing blocker disposition and human-decision
+  rules remain unchanged.
+- **Rejected Alternative:** Introducing a second formal auditor role, allowing router mediation to
+  clear unresolved blockers, or committing the Review Map after integrated receipt admission. A
+  second auditor breaks `contracts/audit-findings.md`, clearing blockers weakens audit independence,
+  and post-receipt commits reset achieved assurance to `A0`.
+- **Guardrail:** `scripts/verify.mjs` pins `engineering/tradeoff-review` at `T2`/`A2` with all
+  Tier 2 profile gates; `scripts/rc-receipt.mjs`, `scripts/rc-state.mjs`, and `scripts/rc-log.mjs`
+  preserve single-auditor independence, blocker gating, and stale-head assurance reset;
+  `tests/verify.test.mjs`, `tests/rc-cli.test.mjs`, `tests/rc-state.test.mjs`,
+  `tests/rc-receipt.test.mjs`, and `tests/rc-log.test.mjs` test routing, state, receipt freshness,
+  and telemetry.
+
+## DEC-032 — Clarify the source-only tools boundary after independent audit
+
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Decision:** Restore the explicit distinction that custom root entries are outside source
+  validation and that the installer alone checks ignored, untracked paths within its selected
+  owned inputs. The local root `/tools/` directory remains outside those inputs under DEC-029.
+- **Rejected Alternative:** Leaving the abbreviated repository-law sentence to imply that every
+  ignored path, including custom local workspace content, affects installation.
+- **Guardrail:** The canonical owned-tree rules and root-tools fixtures in `tests/verify.test.mjs`
+  and `tests/install.test.mjs` continue to enforce this boundary, including include-ignored mode.

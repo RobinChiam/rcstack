@@ -25,6 +25,10 @@ success criteria and a test plan.
 - Existing behavior needs a fix. Use `bug-root-cause`.
 - The user requests an experiment to resolve a feasibility question that discussion cannot settle.
   Use `viability-spike` as a separate task.
+- The user wants an implementation plan derived from an existing product's observable behavior.
+  Use `behavior-to-spec`.
+- The user wants an evidence-backed advocate-vs-adversarial evaluation of a pinned candidate and
+  alternatives. Use `tradeoff-review`.
 
 ## Workflow Phases
 

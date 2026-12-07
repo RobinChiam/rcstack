@@ -1,0 +1,52 @@
+---
+name: tradeoff-review
+profile: rcstack-engineering
+entry_mode: router_only
+default_tier: 2
+required_assurance: A2
+required_capabilities:
+  - systems_research
+  - architect_blueprint
+  - independent_reviewer
+contracts:
+  - contracts/research-brief.md
+  - contracts/spec.md
+  - contracts/work-receipt.md
+  - contracts/audit-findings.md
+  - contracts/review-map.md
+---
+
+# Tradeoff Review
+
+Evaluates a pinned engineering candidate and its alternatives through separate evidence-grounded advocate and adversarial perspectives, formal single-auditor review, and router mediation for a human decision.
+
+## Router-Only Invocation Boundary
+
+> **ROUTER-ONLY:** This playbook MUST ONLY be invoked by `rc-router` (`/rcstack`) after profile selection, risk-tier classification, and live model resolution. Never execute this playbook standalone or bypass `rc-router`.
+
+## Do NOT Use When
+
+- You are implementing an approved feature or fix — use `feature-build` or `bug-root-cause`.
+- You are shaping a brand-new project idea in chat before any pinned candidate exists — use `project-planning`.
+- You need a broad multi-source investigation without a pinned engineering candidate — use `research-report`.
+- You need a throwaway prototype to test whether an approach works at all — use `viability-spike`.
+- Any touched path matches `tier3_path_patterns` — escalate to `security-critical`.
+
+## Workflow Phases
+
+1. **TRIAGE** — `rc-router` has opened state with `rc-state.mjs init`. Pin the exact candidate identity (commit SHA, spec, or design artifact), constraints, alternatives, and supporting evidence scope. Any subsequent candidate change invalidates earlier perspectives and audit evidence.
+2. **RESEARCHING** — `systems_research` prepares the neutral candidate brief in `contracts/research-brief.md` beside the owning `spec.md`, recording the pinned candidate, constraints, alternatives, and supporting evidence anchors so both advocate and adversarial contexts receive the exact same brief.
+3. **PLANNING** — `architect_blueprint` writes `contracts/spec.md` to `specs/<feature>/spec.md` defining the evaluation criteria, required trade-off dimensions, acceptance criteria, and verification plan.
+4. **EXECUTING** — `architect_blueprint` serves as the **advocate and report author** (recorded as the report builder). In an isolated advocate context receiving the pinned candidate brief, it drafts the raw advocate perspective (grounding every claimed benefit in evidence and reporting weak or absent support honestly) and writes the candidate decision report in feature-local documents beside `spec.md`, commits them, and returns `contracts/work-receipt.md`.
+5. **VERIFYING** — run the repository's `verify` command (mechanical: spec layout and references; behavioral: both candidate pinning and evidence anchors are present, and required trade-off sections are populated). Admit the slice receipt through `rc-receipt.mjs` (`rc-state.mjs transition --admit-receipt`).
+6. **AUDITING** — resolve the adversarial reviewer (`independent_reviewer`) strictly through the actual report author's `review_matrix` and require a different model (`reviewer != builder`). In a fresh context receiving the same pinned candidate brief and the committed decision report, the adversarial reviewer acts as the **sole formal auditor**, producing the raw adversarial perspective and `contracts/audit-findings.md` covering acceptance criteria, failure modes, unsupported strengths, and material costs. Both raw perspectives are preserved in feature-local documents beside `spec.md` before the integrated receipt: the report author (`architect_blueprint`) integrates the raw adversarial perspective and any reviewed document changes in `EXECUTING`, which then receive fresh `verify` and formal re-audit before integrated receipt admission. Reject stale evidence after any candidate change and re-pin both perspectives to the updated candidate. Existing `Blocker` disposition rules apply: any unresolved `Blocker` returns to `EXECUTING` or remains open for explicit human disposition, and mediation never clears it. Admit the integrated receipt covering base-to-HEAD with the formal auditor's open finding counts (advocate recorded as report builder, adversarial reviewer as auditor).
+7. **AWAITING_REVIEW** — `rc-router` mediates with a human-facing synthesis in `contracts/review-map.md`, delivered **after** integrated receipt admission without adding a new source commit. The synthesis cites both perspectives, records agreements and unresolved disputes, preserves the formal Cross-Model Audit Ledger, and states what evidence or conditions would change the recommendation. Mediation adds no auditor and creates no audit counts. If either perspective is missing, report the review as incomplete and surface an `ASSURANCE GAP` (never imply completion of the missing review work). Stop for the human's decision.
+8. **SHIPPED** — after the human records the decision and approves closeout, append the telemetry row with `rc-log.mjs` (builders: the report author; reviewers: the sole formal adversarial auditor, or `[]` if degraded) and close state with `rc-state.mjs close`.
+
+## Exit Gate & Definition of Done
+
+- Candidate, constraints, alternatives, and supporting evidence were pinned identically across separate advocate and adversarial contexts, with no stale post-change evidence admitted.
+- Both raw perspectives are preserved in feature-local documents beside `spec.md` prior to the integrated receipt, and any integrated document edits were verified and audited before receipt admission.
+- `architect_blueprint` is recorded as report builder and the `independent_reviewer` from that author's `review_matrix` (`reviewer != builder`) is the sole formal auditor; router mediation added no auditor, no audit counts, and no post-receipt commit.
+- The `verify` command exits `0`, the integrated receipt was `ADMITTED` by `rc-receipt.mjs`, and `0` open `Blocker`s remain (or unresolved blockers and missing perspectives are explicitly surfaced for human disposition with an `ASSURANCE GAP`).
+- Achieved assurance is at least `A2`, or the Review Map carries an explicit `ASSURANCE GAP` banner; the human-facing mediated Review Map was delivered and the telemetry row was appended by `rc-log.mjs`.

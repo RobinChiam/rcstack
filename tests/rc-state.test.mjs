@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
+const VERIFY_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/verify.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-state-'));
 const FAKE_HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(FAKE_HOME);
@@ -1038,5 +1039,598 @@ describe('CLI', () => {
     assert.match(bad.stderr, /unknown command "destroy"/);
     const notRepo = spawnSync(process.execPath, [SCRIPT, 'show', '--repo', SANDBOX, '--runtime-dir', path.join(SANDBOX, 'rt')], { encoding: 'utf8', env: ENV });
     assert.match(notRepo.stderr, /NOT_A_REPO/);
+  });
+});
+
+// Test-only fixture validators for v0.3.5 walkthrough behavioral checks.
+// These validate playbook-procedural document invariants (evidence anchors, traceability,
+// perspective pinning) on temporary fixtures. They are NOT built-in rcstack scripts:
+// scripts/verify.mjs --specs checks feature-local spec layout mechanically, and
+// scripts/rc-state.mjs enforces only receipt/HEAD alignment and blocker assurance caps.
+function validateAnchor(repo, rawAnchor) {
+  const anchor = rawAnchor.trim().replace(/^`|`$/g, '');
+  if (!anchor) return ['empty evidence anchor'];
+  const hashIdx = anchor.indexOf('#');
+  const colonIdx = anchor.lastIndexOf(':');
+  let rel;
+  let mode;
+  let ref;
+  if (hashIdx !== -1) {
+    rel = anchor.slice(0, hashIdx);
+    mode = 'heading';
+    ref = anchor.slice(hashIdx + 1);
+  } else if (colonIdx !== -1) {
+    rel = anchor.slice(0, colonIdx);
+    mode = 'lines';
+    ref = anchor.slice(colonIdx + 1);
+  } else {
+    return [`invalid anchor format "${anchor}" (expected path:line, path:start-end, or path#heading)`];
+  }
+  if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..')) {
+    return [`invalid anchor path "${rel}"`];
+  }
+  const full = path.join(repo, rel);
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    return [`anchor target file not found: ${rel}`];
+  }
+  const text = fs.readFileSync(full, 'utf8');
+  if (mode === 'lines') {
+    const m = /^([1-9]\d*)(?:-([1-9]\d*))?$/.exec(ref);
+    if (!m) return [`invalid line range "${ref}" in anchor "${anchor}"`];
+    const start = Number(m[1]);
+    const end = m[2] ? Number(m[2]) : start;
+    const total = text.replace(/\n$/, '').split('\n').length;
+    if (start > end || end > total) {
+      return [`anchor "${anchor}" out of bounds (file has ${total} line(s))`];
+    }
+    return [];
+  }
+  const headings = [...text.matchAll(/^#+\s+(.+)$/gm)].map((h) =>
+    h[1].trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+  );
+  if (!headings.includes(ref.toLowerCase())) {
+    return [`anchor heading "#${ref}" not found in ${rel}`];
+  }
+  return [];
+}
+
+function validateBehaviorFixture(repo, featureDir) {
+  const errors = [];
+  const matrixPath = path.join(repo, featureDir, 'behavior-matrix.md');
+  const specPath = path.join(repo, featureDir, 'spec.md');
+  if (!fs.existsSync(matrixPath)) return [`missing ${featureDir}/behavior-matrix.md`];
+  if (!fs.existsSync(specPath)) return [`missing ${featureDir}/spec.md`];
+
+  const matrixLines = fs.readFileSync(matrixPath, 'utf8').split(/\r?\n/).filter((l) => l.trim().startsWith('|'));
+  if (matrixLines.length < 3) return ['behavior-matrix.md must contain a markdown table with data rows'];
+  const header = matrixLines[0].split('|').slice(1, -1).map((c) => c.trim());
+  const requiredCols = ['Scenario ID', 'Preconditions', 'Action', 'Observable Result', 'Evidence Anchor', 'Status'];
+  for (const col of requiredCols) {
+    if (!header.includes(col)) errors.push(`behavior-matrix.md missing column "${col}"`);
+  }
+
+  const scenarios = new Map();
+  for (const rowLine of matrixLines.slice(2)) {
+    const cells = rowLine.split('|').slice(1, -1).map((c) => c.trim());
+    if (cells.length !== 6) {
+      errors.push(`malformed matrix row: ${rowLine}`);
+      continue;
+    }
+    const [id, , , , anchorCell, rawStatus] = cells;
+    const status = rawStatus.replace(/^`|`$/g, '');
+    if (!['observed', 'inferred', 'unknown'].includes(status)) {
+      errors.push(`scenario ${id}: invalid status "${status}"`);
+      continue;
+    }
+    scenarios.set(id, { status, anchorCell });
+    const anchors = [...anchorCell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+    if (status === 'observed') {
+      if (anchors.length === 0) errors.push(`scenario ${id} (observed) is missing an evidence anchor`);
+      for (const a of anchors) errors.push(...validateAnchor(repo, a));
+    } else if (status === 'inferred') {
+      const hasScopeDecision = /scope-decision/i.test(anchorCell);
+      if (anchors.length === 0 && !hasScopeDecision) {
+        errors.push(`scenario ${id} (inferred) needs an evidence anchor or explicit scope-decision`);
+      }
+      for (const a of anchors) errors.push(...validateAnchor(repo, a));
+    }
+  }
+
+  const specText = fs.readFileSync(specPath, 'utf8');
+  for (const section of ['## Alternatives', '## Failure Handling', '## Milestones']) {
+    if (!specText.includes(section)) errors.push(`spec.md missing "${section}"`);
+  }
+  const acLines = specText.split(/\r?\n/).filter((l) => /^- AC-\d+/.test(l.trim()));
+  if (acLines.length === 0) errors.push('spec.md has no acceptance criteria lines');
+  for (const ac of acLines) {
+    const refs = [...ac.matchAll(/\bB2S-\d+\b/g)].map((m) => m[0]);
+    if (refs.length === 0) {
+      errors.push(`AC missing scenario traceability: ${ac}`);
+      continue;
+    }
+    for (const ref of refs) {
+      const sc = scenarios.get(ref);
+      if (!sc) {
+        errors.push(`AC references unknown scenario "${ref}"`);
+      } else if (sc.status === 'inferred' && !/scope decision/i.test(ac)) {
+        errors.push(`AC tracing inferred scenario "${ref}" must state an explicit scope decision`);
+      }
+    }
+  }
+  return errors;
+}
+
+function validateTradeoffFixture(repo, featureDir, expectedCandidateSha, { requireBlocker = true } = {}) {
+  const errors = [];
+  const requiredFiles = ['research-brief.md', 'spec.md', 'advocate-perspective.md', 'adversarial-perspective.md', 'decision-report.md'];
+  const contents = {};
+  for (const name of requiredFiles) {
+    const p = path.join(repo, featureDir, name);
+    if (!fs.existsSync(p)) {
+      errors.push(`missing ${featureDir}/${name}`);
+    } else {
+      contents[name] = fs.readFileSync(p, 'utf8');
+    }
+  }
+  if (errors.length > 0) return errors;
+
+  // Procedural invariant validated on the fixture: brief and both perspectives pin the same candidate SHA.
+  for (const name of ['research-brief.md', 'advocate-perspective.md', 'adversarial-perspective.md']) {
+    const m = /^candidate_sha:\s*([0-9a-f]{7,64})\s*$/m.exec(contents[name]);
+    if (!m) errors.push(`${name} missing candidate_sha pin`);
+    else if (m[1] !== expectedCandidateSha) {
+      errors.push(`${name} candidate_sha ${m[1]} does not match pinned candidate ${expectedCandidateSha}`);
+    }
+  }
+  if (!contents['advocate-perspective.md'].includes('## Supported Benefit')) errors.push('advocate-perspective.md missing Supported Benefit');
+  if (!contents['advocate-perspective.md'].includes('## Real Trade-Off')) errors.push('advocate-perspective.md missing Real Trade-Off');
+  if (!contents['adversarial-perspective.md'].includes('## Real Trade-Off')) errors.push('adversarial-perspective.md missing Real Trade-Off');
+  if (!contents['adversarial-perspective.md'].includes('## Disputed Claim')) errors.push('adversarial-perspective.md missing Disputed Claim');
+  if (requireBlocker && !contents['adversarial-perspective.md'].includes('## Blocker')) {
+    errors.push('adversarial-perspective.md missing Blocker');
+  }
+
+  for (const name of ['advocate-perspective.md', 'adversarial-perspective.md', 'decision-report.md']) {
+    const anchors = [...contents[name].matchAll(/^anchor:\s*(.+)$/gm)].map((m) => m[1].trim());
+    if (anchors.length === 0) errors.push(`${name} has no evidence anchor`);
+    for (const a of anchors) errors.push(...validateAnchor(repo, a));
+  }
+  return errors;
+}
+
+function validateMediatedReport(text) {
+  const errors = [];
+  for (const required of [
+    'advocate-perspective.md',
+    'adversarial-perspective.md',
+    'Supported Benefit',
+    'Real Trade-Off',
+    'Disputed Claim',
+    'Condition to Change Recommendation',
+    'Cross-Model Audit Ledger',
+    'Mediation adds no auditor',
+  ]) {
+    if (!text.includes(required)) errors.push(`mediated report missing "${required}"`);
+  }
+  return errors;
+}
+
+function runVerifySpecs(repo) {
+  return spawnSync(process.execPath, [VERIFY_SCRIPT, '--specs', path.join(repo, 'specs')], { encoding: 'utf8', env: ENV });
+}
+
+describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) walkthrough fixtures, freshness, blockers, and escalation', () => {
+  test('behavior-to-spec fixture exercises observation->matrix->spec traceability, anchor validation failures, blocker cap, and A2 closeout', () => {
+    const f = fixture();
+    const started = ok(f, 'init', '--profile', 'rcstack-research', '--playbook', 'behavior-to-spec', '--tier', '2', '--goal', 'derive spec from observed sync-client behavior');
+    const shown = ok(f, 'show', '--json');
+    assert.equal(shown.profile, 'rcstack-research');
+    assert.equal(shown.playbook, 'behavior-to-spec');
+    assert.equal(started.required_assurance, 'A2');
+
+    let rev = move(f, 'RESEARCHING', started.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+
+    // Create actual feature-local observation artifacts beside specs/sync-client/spec.md.
+    const featureDir = 'specs/sync-client';
+    const writeFeature = (rel, content) => {
+      const full = path.join(f.repo, featureDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+    writeFeature(
+      'sync-trace.log',
+      [
+        '2026-12-01T09:00:01Z PUT /v2/notes/N1 If-Match="rev-3" -> 200 rev=4',
+        '2026-12-01T09:01:10Z PUT /v2/notes/N1 If-Match="rev-3" -> 409 Conflict; created "N1 (conflict copy)"',
+        '2026-12-01T09:05:00Z OFFLINE_FLUSH count=3 order=FIFO retry_503=exponential_backoff',
+        '',
+      ].join('\n'),
+    );
+    writeFeature(
+      'docs-limits.md',
+      ['# Sync Client Docs', '', '## Limits', '', 'Attachments up to 25 MB are supported.', ''].join('\n'),
+    );
+    const validMatrix = [
+      '# Behavior Matrix: sync-client',
+      '',
+      '| Scenario ID | Preconditions | Action | Observable Result | Evidence Anchor | Status |',
+      '| --- | --- | --- | --- | --- | --- |',
+      '| B2S-01 | Online client with note N1 at rev 3 | Save edit to N1 | Server returns 200 and rev 4 via If-Match | `specs/sync-client/sync-trace.log:1` | `observed` |',
+      '| B2S-02 | Concurrent edit advances remote rev to 4 | Push stale rev 3 edit | Server returns 409; client keeps conflict copy | `specs/sync-client/sync-trace.log:2` | `observed` |',
+      '| B2S-03 | Attachment larger than documented cap | Trigger sync | Exact byte cap inferred as 25 MiB from docs | `specs/sync-client/docs-limits.md#limits` | `inferred` |',
+      '| B2S-04 | Refresh token rotated while edits queued | Reconnect client | Queued edit survival unverified | No authorized rotation probe | `unknown` |',
+      '',
+    ].join('\n');
+    const specV1 = [
+      '# Spec: sync-client',
+      '',
+      '## Acceptance Criteria',
+      '- AC-1 (B2S-01, observed): Optimistic concurrency sends If-Match and updates local revision.',
+      '- AC-2 (B2S-02, observed): HTTP 409 preserves local draft as a non-destructive conflict copy.',
+      '- AC-3 (B2S-03, inferred): Explicit scope decision to enforce a 25 MiB (26214400-byte) attachment cap.',
+      '',
+      '## Alternatives',
+      '- REST ETag/If-Match vs. CRDT sync engine.',
+      '',
+      '## Failure Handling',
+      '- Handle 409 conflict copies and 503 exponential backoff (B2S-04 re-auth queue behavior not yet addressed).',
+      '',
+      '## Milestones',
+      '- M1 local store, M2 sync queue, M3 conflict UI.',
+      '',
+    ].join('\n');
+    writeFeature('behavior-matrix.md', validMatrix);
+    writeFeature('spec.md', specV1);
+
+    // Positive traceability check (fixture behavioral helper) + mechanical rcstack spec-layout check.
+    assert.deepEqual(validateBehaviorFixture(f.repo, featureDir), []);
+    assert.equal(runVerifySpecs(f.repo).status, 0, 'verify.mjs --specs must pass on valid feature-local spec layout');
+
+    // Negative fixture checks: missing/invalid evidence anchors, invalid status, broken AC traceability must fail.
+    const checkMutated = (rel, mutatedText, pattern, label) => {
+      const target = path.join(f.repo, featureDir, rel);
+      const saved = fs.readFileSync(target, 'utf8');
+      try {
+        fs.writeFileSync(target, mutatedText);
+        const errs = validateBehaviorFixture(f.repo, featureDir);
+        assert.ok(errs.some((e) => pattern.test(e)), `${label}: expected ${pattern}, got ${JSON.stringify(errs)}`);
+      } finally {
+        fs.writeFileSync(target, saved);
+      }
+    };
+    checkMutated(
+      'behavior-matrix.md',
+      validMatrix.replace('`specs/sync-client/sync-trace.log:1`', 'none'),
+      /missing an evidence anchor/,
+      'missing observed anchor',
+    );
+    checkMutated(
+      'behavior-matrix.md',
+      validMatrix.replace('sync-trace.log:1', 'missing.log:1'),
+      /anchor target file not found/,
+      'nonexistent anchor file',
+    );
+    checkMutated(
+      'behavior-matrix.md',
+      validMatrix.replace('sync-trace.log:1', 'sync-trace.log:99'),
+      /out of bounds/,
+      'out-of-bounds line anchor',
+    );
+    checkMutated(
+      'behavior-matrix.md',
+      validMatrix.replace('docs-limits.md#limits', 'docs-limits.md#no-such-heading'),
+      /anchor heading .* not found/,
+      'missing heading anchor',
+    );
+    checkMutated(
+      'behavior-matrix.md',
+      validMatrix.replace('`inferred`', '`assumed`'),
+      /invalid status "assumed"/,
+      'invalid matrix status',
+    );
+    checkMutated(
+      'spec.md',
+      specV1.replace('B2S-02', 'B2S-99'),
+      /unknown scenario "B2S-99"/,
+      'dangling AC scenario reference',
+    );
+
+    // Commit v1 artifacts and admit receipt with SIMULATED audit_blockers: 1 (modeling open blocker on B2S-04 unknown).
+    // Note: audit_blockers/audit_majors are simulated test inputs; this test does NOT execute an AI audit.
+    const v1Files = [
+      'specs/sync-client/behavior-matrix.md',
+      'specs/sync-client/docs-limits.md',
+      'specs/sync-client/spec.md',
+      'specs/sync-client/sync-trace.log',
+    ];
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'add behavior-to-spec fixture v1');
+    const head1 = git(f.repo, 'rev-parse', 'HEAD');
+    const blockedReceipt = writeReceipt(f, f.base, head1, v1Files, {
+      slice: 'behavior-to-spec v1 (simulated blocker on unresolved unknown)',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 1,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const afterBlocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    assert.equal(afterBlocked.achieved_assurance, 'A1', 'simulated open Blocker caps achieved assurance at A1');
+    assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(afterBlocked.rev)).stderr, /ASSURANCE_GAP/);
+
+    // Return to EXECUTING, surface B2S-04 unknown explicitly as a pre-implementation gate, commit v2.
+    rev = move(f, 'EXECUTING', afterBlocked.rev).rev;
+    writeFeature(
+      'spec.md',
+      specV1.replace(
+        '(B2S-04 re-auth queue behavior not yet addressed).',
+        '(B2S-04 unknown surfaced as explicit pre-implementation verification gate before coding).',
+      ),
+    );
+    assert.deepEqual(validateBehaviorFixture(f.repo, featureDir), []);
+    assert.equal(runVerifySpecs(f.repo).status, 0);
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'surface B2S-04 unknown in failure handling');
+    const head2 = git(f.repo, 'rev-parse', 'HEAD');
+
+    // Admit integrated receipt with SIMULATED clean audit counts (0 blockers, 0 majors) -> A2 -> close.
+    const cleanReceipt = writeReceipt(f, f.base, head2, v1Files, {
+      slice: 'behavior-to-spec v2 integrated (simulated clean audit input)',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    assert.equal(audited.achieved_assurance, 'A2');
+    rev = move(f, 'AWAITING_REVIEW', audited.rev).rev;
+    rev = move(f, 'SHIPPED', rev).rev;
+    assert.equal(ok(f, 'close', '--expected-rev', String(rev)).phase, 'CLOSED');
+  });
+
+  test('tradeoff-review fixture exercises separate perspectives, anchor checks, blocker cap, zero-commit mediation, stale HEAD gate, and Tier 3 escalation', () => {
+    const f = fixture();
+    // Commit pinned candidate files first so candidate_sha is a real commit in this fixture repo.
+    fs.mkdirSync(path.join(f.repo, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(f.repo, 'bench'), { recursive: true });
+    fs.writeFileSync(
+      path.join(f.repo, 'src/cache-store.mjs'),
+      [
+        'export function openCache(state) {',
+        '  if (state.corrupt) {',
+        '    throw new Error("SQLITE_CORRUPT");',
+        '  }',
+        '  return { ready: true };',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(f.repo, 'bench/metrics.log'),
+      [
+        'cold_start_ms_before=4800',
+        'cold_start_ms_after=190 runs=10',
+        'disk_footprint_mb_per_replica=180',
+        'wal_read_only_64_workers_p99_ms=9.2 write_load_pct=0',
+        '',
+      ].join('\n'),
+    );
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'pin candidate v1');
+    const candidateSha1 = git(f.repo, 'rev-parse', 'HEAD');
+
+    const started = ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'tradeoff-review', '--tier', '2', '--goal', 'evaluate local cache candidate');
+    assert.equal(ok(f, 'show', '--json').base_sha, candidateSha1);
+    let rev = move(f, 'RESEARCHING', started.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+
+    const featureDir = 'specs/cache-tradeoff';
+    const writeFeature = (rel, content) => {
+      const full = path.join(f.repo, featureDir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+    const writePerspectives = (pinnedSha, { blockerOpen }) => {
+      writeFeature(
+        'research-brief.md',
+        `# Candidate Brief\n\ncandidate_sha: ${pinnedSha}\nConstraints: crash-safe startup, p99 <= 15ms.\n`,
+      );
+      writeFeature(
+        'spec.md',
+        '# Spec: cache-tradeoff\n\nEvaluate local cache candidate against in-memory LRU baseline.\n',
+      );
+      writeFeature(
+        'advocate-perspective.md',
+        [
+          '# Advocate Perspective',
+          `candidate_sha: ${pinnedSha}`,
+          '',
+          '## Supported Benefit',
+          'Cold-start warmup drops from 4800ms to 190ms across 10 runs.',
+          'anchor: bench/metrics.log:1-2',
+          '',
+          '## Real Trade-Off',
+          'Adds 180 MB disk footprint per replica.',
+          'anchor: bench/metrics.log:3',
+          '',
+          '## Concurrency Claim',
+          'WAL read benchmark reaches 9.2ms p99 under 64 workers.',
+          'anchor: bench/metrics.log:4',
+          '',
+        ].join('\n'),
+      );
+      const blockerSection = blockerOpen
+        ? [
+            '## Blocker',
+            'Corrupt cache file throws unhandled SQLITE_CORRUPT on startup.',
+            'anchor: src/cache-store.mjs:3',
+          ]
+        : [
+            '## Resolved Blocker',
+            'Corrupt cache startup now rebuilds cleanly instead of throwing.',
+            'anchor: src/cache-store.mjs:3',
+          ];
+      writeFeature(
+        'adversarial-perspective.md',
+        [
+          '# Adversarial Perspective',
+          `candidate_sha: ${pinnedSha}`,
+          '',
+          '## Real Trade-Off',
+          'Confirms 180 MB disk overhead per replica.',
+          'anchor: bench/metrics.log:3',
+          '',
+          '## Disputed Claim',
+          'Benchmark ran at 0% write load; mixed 80/20 checkpoint tail latency is unmeasured.',
+          'anchor: bench/metrics.log:4',
+          '',
+          ...blockerSection,
+          '',
+        ].join('\n'),
+      );
+      writeFeature(
+        'decision-report.md',
+        [
+          '# Decision Report',
+          `candidate_sha: ${pinnedSha}`,
+          'Preserves raw advocate-perspective.md and adversarial-perspective.md.',
+          'anchor: bench/metrics.log:1-4',
+          'anchor: src/cache-store.mjs:1-6',
+          '',
+        ].join('\n'),
+      );
+    };
+
+    writePerspectives(candidateSha1, { blockerOpen: true });
+
+    // Positive fixture validation + real mechanical verify.mjs --specs check.
+    assert.deepEqual(validateTradeoffFixture(f.repo, featureDir, candidateSha1, { requireBlocker: true }), []);
+    assert.equal(runVerifySpecs(f.repo).status, 0);
+
+    // Negative fixture checks: missing anchor, out-of-bounds anchor, stale candidate_sha, missing perspective fail validation.
+    const advPath = path.join(f.repo, featureDir, 'advocate-perspective.md');
+    const advSaved = fs.readFileSync(advPath, 'utf8');
+    fs.writeFileSync(advPath, advSaved.replace(/^anchor:.*$/gm, ''));
+    assert.ok(validateTradeoffFixture(f.repo, featureDir, candidateSha1).some((e) => /no evidence anchor/.test(e)));
+    fs.writeFileSync(advPath, advSaved.replace('bench/metrics.log:1-2', 'bench/metrics.log:99'));
+    assert.ok(validateTradeoffFixture(f.repo, featureDir, candidateSha1).some((e) => /out of bounds/.test(e)));
+    fs.writeFileSync(advPath, advSaved);
+
+    const negPath = path.join(f.repo, featureDir, 'adversarial-perspective.md');
+    const negSaved = fs.readFileSync(negPath, 'utf8');
+    fs.writeFileSync(negPath, negSaved.replace(candidateSha1, '0000000'));
+    assert.ok(validateTradeoffFixture(f.repo, featureDir, candidateSha1).some((e) => /does not match pinned candidate/.test(e)));
+    fs.rmSync(negPath);
+    assert.ok(validateTradeoffFixture(f.repo, featureDir, candidateSha1).some((e) => /missing .*adversarial-perspective\.md/.test(e)));
+    fs.writeFileSync(negPath, negSaved);
+
+    // Commit v1 with open Blocker -> SIMULATED audit_blockers: 1 caps achieved assurance at A1 and blocks AWAITING_REVIEW.
+    const v1Files = [
+      'specs/cache-tradeoff/adversarial-perspective.md',
+      'specs/cache-tradeoff/advocate-perspective.md',
+      'specs/cache-tradeoff/decision-report.md',
+      'specs/cache-tradeoff/research-brief.md',
+      'specs/cache-tradeoff/spec.md',
+    ];
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'add tradeoff review artifacts v1');
+    const head1 = git(f.repo, 'rev-parse', 'HEAD');
+    const blockedReceipt = writeReceipt(f, candidateSha1, head1, v1Files, {
+      slice: 'tradeoff v1 (simulated open blocker)',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 1,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const afterBlocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    assert.equal(afterBlocked.achieved_assurance, 'A1', 'simulated open Blocker caps achieved assurance at A1');
+    assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(afterBlocked.rev)).stderr, /ASSURANCE_GAP/);
+
+    // Resolve blocker in candidate, re-pin perspectives to new candidate SHA, and admit integrated receipt at A2.
+    rev = move(f, 'EXECUTING', afterBlocked.rev).rev;
+    const candidateSha2 = commitFile(
+      f.repo,
+      'src/cache-store.mjs',
+      [
+        'export function openCache(state) {',
+        '  if (state.corrupt) {',
+        '    return { ready: true, rebuilt: true };',
+        '  }',
+        '  return { ready: true, rebuilt: false };',
+        '}',
+        '',
+      ].join('\n'),
+      'rebuild cache on corrupt startup',
+    );
+    writePerspectives(candidateSha2, { blockerOpen: false });
+    assert.deepEqual(validateTradeoffFixture(f.repo, featureDir, candidateSha2, { requireBlocker: false }), []);
+    assert.equal(runVerifySpecs(f.repo).status, 0);
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 're-pin perspectives and resolve blocker');
+    const head2 = git(f.repo, 'rev-parse', 'HEAD');
+
+    const v2Files = [...v1Files, 'src/cache-store.mjs'];
+    const cleanReceipt = writeReceipt(f, candidateSha1, head2, v2Files, {
+      slice: 'tradeoff v2 integrated (simulated clean audit input)',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    assert.equal(audited.achieved_assurance, 'A2');
+
+    // Deliver mediated Review Map outside the git working tree after receipt admission: zero new commits, tree stays clean.
+    const reviewMap = [
+      '# Review Map: cache-tradeoff',
+      '- Sources: advocate-perspective.md, adversarial-perspective.md',
+      '- Supported Benefit: cold-start 4800ms -> 190ms (bench/metrics.log:1-2)',
+      '- Real Trade-Off: +180 MB disk per replica (bench/metrics.log:3)',
+      '- Disputed Claim: read-only WAL benchmark leaves mixed 80/20 checkpoint tail latency unmeasured (bench/metrics.log:4)',
+      '- Condition to Change Recommendation: 10-minute mixed 80/20 load test measuring p99 latency under checkpoints',
+      '- Cross-Model Audit Ledger: sole formal auditor simulated counts 0 blockers / 0 majors (Mediation adds no auditor or audit count)',
+      '',
+    ].join('\n');
+    assert.deepEqual(validateMediatedReport(reviewMap), []);
+    const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
+    assert.equal(awaiting.achieved_assurance, 'A2');
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD'), head2, 'post-receipt mediation adds no source commit');
+    assert.equal(git(f.repo, 'status', '--porcelain'), '');
+    assert.equal(run(f, 'reconcile').status, 0);
+
+    // Post-audit candidate commit: rc-state.mjs detects HEAD_MOVED and refuses SHIPPED / AWAITING_REVIEW with ASSURANCE_GAP.
+    // Note: rc-state.mjs enforces receipt/HEAD alignment only; re-pinning both perspectives is a playbook-procedural check.
+    commitFile(f.repo, 'src/cache-store.mjs', 'export function openCache() { return { ready: true, v: 3 }; }\n', 'post-audit candidate edit');
+    const drift = run(f, 'reconcile');
+    assert.equal(drift.status, 2);
+    assert.deepEqual(drift.json.drift.map((d) => d.code), ['HEAD_MOVED']);
+    const staleShip = run(f, 'transition', '--to', 'SHIPPED', '--expected-rev', String(awaiting.rev));
+    assert.equal(staleShip.status, 1);
+    assert.match(staleShip.stderr, /ASSURANCE_GAP/);
+
+    // Returning through EXECUTING -> VERIFYING -> AUDITING without a fresh integrated receipt keeps achieved at A0 and blocks AWAITING_REVIEW.
+    rev = move(f, 'EXECUTING', awaiting.rev).rev;
+    rev = move(f, 'VERIFYING', rev).rev;
+    const staleAuditing = move(f, 'AUDITING', rev);
+    assert.equal(staleAuditing.achieved_assurance, 'A0');
+    const staleAwaiting = run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(staleAuditing.rev));
+    assert.equal(staleAwaiting.status, 1);
+    assert.match(staleAwaiting.stderr, /ASSURANCE_GAP/);
+
+    // Escalation to Tier 3 atomically persists rcstack-engineering / security-critical (DEC-016).
+    const escalated = move(f, 'EXECUTING', staleAuditing.rev, '--escalate-tier', '3');
+    const escShown = ok(f, 'show', '--json');
+    assert.equal(escShown.profile, 'rcstack-engineering');
+    assert.equal(escShown.playbook, 'security-critical');
+    assert.equal(escalated.risk_tier, 3);
+    assert.equal(escalated.required_assurance, 'A3');
+    assert.equal(escalated.achieved_assurance, 'A0');
+    assert.equal(escShown.escalated_from_tier, 2);
   });
 });

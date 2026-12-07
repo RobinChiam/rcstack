@@ -30,6 +30,7 @@ Answers "could this approach work?" with prior art, a time-boxed throwaway proto
 - The answer needs reading, not building — use `research-report`.
 - The prototype is meant to be kept — use `feature-build`.
 - You are exploring look and feel with no written verdict needed — use `vibe-iterate`.
+- You are mapping an existing product's observable behavior into a traced spec without implementing it — use `behavior-to-spec`.
 
 ## Workflow Phases
 

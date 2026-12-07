@@ -8,7 +8,7 @@ library of portable skills, and deterministic gates that decide when work is don
 `delegate_task`), and it degrades to honest single-harness execution in standalone CLIs
 (Claude Code, Codex CLI, Antigravity, Cursor).
 
-Version `0.3.3`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
+Version `0.3.5`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
 
 ## How it works
@@ -19,7 +19,7 @@ You ask `/rcstack` for something. `rc-router` then:
    `docs/decisions.md`, the feature's spec directory under `specs/`, and any task state
    (reconciled against git; git always wins).
 2. **Classifies** — picks a profile, a risk tier (`0`-`3`), the assurance floor that tier demands,
-   and one of 14 playbooks.
+   and one of 17 playbooks.
 3. **Resolves live models** — maps each abstract capability in the profile to a model that is
    actually reachable, and proves the reviewer is not the builder before dispatching anything.
 4. **Prints a 3-line routing plan**, then drives the playbook through its exit gate.
@@ -73,7 +73,9 @@ never installed, and it never holds task state or telemetry. Check any repositor
 
 The validator enforces the listed contents of closed directories such as `skills/`, `profiles/`,
 `contracts/`, and `scripts/`. The `docs/` directory can hold additional documentation alongside
-the required decisions log. The root allows custom entries such as `.archive/` and `LICENSE`.
+the required decisions log. The root allows custom entries such as `.archive/`, `LICENSE`, and
+local gitignored `/tools/` workspace space (root-anchored in `.gitignore`, excluded from owned
+validation, installation, and release archives, and never imposed on target repos by `rc-init`).
 The reserved root entries `playbooks`, `SPEC.md`, `spec.md`, and `node_modules` fail verification.
 
 Inside the owned directories, paths that git ignores and does not track (an editor's scratch
@@ -83,7 +85,7 @@ it that way, because it copies whole directories into `dist/`.
 
 ## Install
 
-Download `install.sh` from the [v0.3.3 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.3)
+Download `install.sh` from the [v0.3.5 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.5)
 and run `bash install.sh`. It downloads the matching release archive over HTTPS and installs
 it under `~/.rcstack`. Release installs also require `curl` and `tar`.
 
@@ -149,6 +151,8 @@ Router-only. Never invoked directly.
 | engineering | `feature-build` | 2 | A2 |
 | engineering | `bug-root-cause` | 2 | A2 |
 | engineering | `vibe-iterate` | 1 | A1 |
+| engineering | `tool-iterate` | 1 | A1 |
+| engineering | `tradeoff-review` | 2 | A2 |
 | engineering | `security-critical` | 3 | A3 |
 | engineering | `refactor-pinned` | 2 | A2 |
 | engineering | `ship-and-babysit` | 2 | A2 |
@@ -159,10 +163,64 @@ Router-only. Never invoked directly.
 | study | `tldr-brief` | 0 | A0 |
 | research | `viability-spike` | 2 | A2 |
 | research | `research-report` | 2 | A2 |
+| research | `behavior-to-spec` | 2 | A2 |
 
 `study/socratic-session` at default Tier 1/`A0` is the sole playbook exempt from `require_verify`.
 Escalating any active task to Tier 3 atomically persists the `rcstack-engineering` / `security-critical`
 (`T3`/`A3`) route.
+
+## Project-owned tools
+
+Use [tool-iterate](skills/rc-router/playbooks/engineering/tool-iterate.md) for small,
+reversible tools with a plausible second use. The agent checks existing commands first,
+identifies what changes between runs, and explains what future agents would otherwise
+rediscover, reimplement, or recheck. It follows the project's conventions for Python,
+JavaScript/Node.js, Bash, or PowerShell.
+
+For example, ask `/rcstack` to create a helper that compares two export files and can handle
+the next export by changing its inputs. The agent documents invocation, inputs, outputs and
+side effects, then verifies two meaningful input variations and one failure case. Work that
+others or CI rely on, persistent-data changes, and protected boundaries return to the router
+for a stronger delivery route.
+
+Tools belong to the target project and follow its layout and tracking policy. Where the
+project uses `tools/`, a short `tools/README.md` index records each tool's purpose, when to
+use it, and where invocation help lives. A pointer from the root `AGENTS.md` supports discovery.
+Directory-specific operating rules can live in a nested `tools/AGENTS.md` when needed. Update
+the index as tools are added, renamed or retired, and check callers and purpose before
+removing a tool for low usage.
+
+A narrow project-owned MCP tool can expose a concrete capability the agent cannot already
+reach. Its access and effects determine the risk tier, and connection and authorization use
+the harness's existing workflow. The default tool-iterate route is T1/A1.
+
+## From observed behavior to a build plan
+
+Use [behavior-to-spec](skills/rc-router/playbooks/research/behavior-to-spec.md) to analyze a
+product's observable outcomes and plan an independent implementation. For example, ask
+`/rcstack` to examine an import workflow using supplied documentation, logs and authorized
+traffic observations, then propose acceptance tests for the outcomes your project needs.
+
+The T2/A2 workflow records scenarios, preconditions, actions, outcomes and evidence anchors
+in a behavior matrix. It labels claims as observed, inferred or unknown, and traces essential
+outcomes into a feature-local implementation spec. Independent review checks the evidence and
+uncertainty before the human handoff. Building the proposed implementation is a separate task.
+
+## Advocate and adversarial review
+
+Use [tradeoff-review](skills/rc-router/playbooks/engineering/tradeoff-review.md) to assess a
+pinned engineering candidate and its alternatives. For example, ask `/rcstack` to evaluate a
+proposed cache design against latency, recovery and maintenance constraints.
+
+The advocate develops the evidence-backed case for the candidate. A separate adversarial
+reviewer challenges its assumptions, failure modes and costs and serves as the sole formal
+auditor. The router mediates in the Review Map, preserving agreements, disputes and the evidence
+that would change the recommendation. The human makes the final decision on the T2/A2 handoff.
+
+Perspective isolation, re-pinning after candidate changes, and mediator authority are workflow
+responsibilities. The deterministic scripts validate receipt fields, Git alignment, declared
+audit counts and state gates. The [executable walkthroughs](specs/release-v0-3-5/walkthroughs.md)
+identify which checks execute in fixtures and which responsibilities agents must carry out.
 
 ## Risk tiers and assurance
 

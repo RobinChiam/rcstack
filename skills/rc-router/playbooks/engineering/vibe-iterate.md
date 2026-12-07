@@ -24,6 +24,8 @@ Runs a fast, low-ceremony loop for prototypes, UI polish, and exploratory sketch
 - You are chasing a defect in real code — use `bug-root-cause`.
 - The question is whether an approach is viable at all and needs a written verdict — use
   `viability-spike`.
+- You are creating or refining a reusable project-owned helper tool or narrow MCP tool — use
+  `tool-iterate`.
 
 ## Workflow Phases
 

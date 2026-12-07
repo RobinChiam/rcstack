@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.5 — 2026-12-07
+
+- Add `engineering/tool-iterate` (`T1`, `A1`) for project-owned reusable helper tools (Python, JavaScript/Node.js, Bash, PowerShell, or narrow project-owned MCP tools) with reuse-first inspection, three-part reuse justification, two input variations plus one failure verification, project-owned discovery conventions, and risk reclassification (`DEC-029`).
+- Add root-anchored `/tools/` to this repository's `.gitignore` as local workspace space excluded from owned validation, installation, and release archives without imposing target-project ignore rules via `rc-init` (`DEC-029`).
+- Add `research/behavior-to-spec` (`T2`, `A2`) for deriving evidence-anchored behavior matrices (`observed`, `inferred`, `unknown`) and independent implementation specs from observable product behavior (`DEC-030`).
+- Add `engineering/tradeoff-review` (`T2`, `A2`) with separate advocate (`architect_blueprint`) and sole formal adversarial auditor (`independent_reviewer`) contexts pinned to a shared candidate brief and router-mediated Review Map synthesis delivered post-receipt (`DEC-031`).
+- Expand the canonical playbook roster from 14 to 17 (`engineering`: 10, `study`: 4, `research`: 3), enforce telemetry enum alignment in `scripts/verify.mjs`, and add behavioral and hardened regression tests across all suites.
+
 ## 0.3.3 — 2026-11-29
 
 - Add a plain-English `TLDR - Summary` section to `contracts/review-map.md` while keeping the full existing Review Map layout (`DEC-028`).
