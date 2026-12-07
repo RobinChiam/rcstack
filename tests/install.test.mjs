@@ -16,7 +16,7 @@ const SKILLS = ['rc-router', 'rc-setup', 'rc-init', 'rc-doctor', 'rc-retro'];
 const HARNESSES = ['.agents', '.claude', '.codex', '.gemini', '.cursor'];
 const MAIN_PROFILE = 'rcstack-main.yaml';
 const LEGACY_PROFILES = ['rcstack-engineering.yaml', 'rcstack-study.yaml', 'rcstack-research.yaml'];
-const VERSION = '0.3.3';
+const VERSION = '0.3.5';
 const TAG = `v${VERSION}`;
 
 /** dist is installed read-only, so make everything writable again before deleting. */
@@ -245,8 +245,19 @@ describe('--from-local promote', () => {
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['bin', 'contracts', 'defaults', 'rules', 'scripts', 'skills'], 'specs/, docs/ and tests/ are source-only');
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist', 'skills')).sort(), [...SKILLS].sort());
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist', 'defaults', 'profiles')).sort(), [MAIN_PROFILE, 'schema.json'].sort());
-    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'engineering')).length, 8);
-    for (const rel of ['rules/study.md', 'contracts/work-receipt.md', 'scripts/rc-state.mjs', 'skills/rc-router/SKILL.md', 'skills/rc-router/playbooks/engineering/project-planning.md']) {
+    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'engineering')).length, 10);
+    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'study')).length, 4);
+    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'research')).length, 3);
+    for (const rel of [
+      'rules/study.md',
+      'contracts/work-receipt.md',
+      'scripts/rc-state.mjs',
+      'skills/rc-router/SKILL.md',
+      'skills/rc-router/playbooks/engineering/project-planning.md',
+      'skills/rc-router/playbooks/engineering/tool-iterate.md',
+      'skills/rc-router/playbooks/engineering/tradeoff-review.md',
+      'skills/rc-router/playbooks/research/behavior-to-spec.md',
+    ]) {
       assert.equal(fs.readFileSync(path.join(rc, 'dist', rel), 'utf8'), fs.readFileSync(path.join(ROOT, rel), 'utf8'), rel);
     }
 
@@ -1350,5 +1361,57 @@ esac
     assert.equal(refuseRes.status, 1);
     assert.match(refuseRes.stderr, /does not appear to be an rcstack installation/);
     assert.equal(fs.existsSync(path.join(fakeApp, 'dist/bundle.js')), true, 'non-rcstack dist/ was NOT deleted');
+  });
+});
+
+describe('source-only root /tools/ exclusion in install and release packaging (DEC-029)', () => {
+  test('adversarial local root tools/ has no effect on install --dry-run, promotion, or release archive contents', () => {
+    const { repo } = createTaggedRepo(TAG, (dir) => {
+      // Ensure local root tools/ is gitignored by the shipped .gitignore and never committed.
+      assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^\/tools\/$/m);
+    });
+
+    // Populate adversarial local root tools/ after committing and tagging the fixture repo.
+    const toolsDir = path.join(repo, 'tools');
+    fs.mkdirSync(path.join(toolsDir, 'playbooks/engineering'), { recursive: true });
+    fs.writeFileSync(path.join(toolsDir, 'local-helper.py'), 'print("local")\n');
+    fs.writeFileSync(path.join(toolsDir, 'playbooks/engineering/bad.md'), 'not a playbook\n');
+    fs.writeFileSync(path.join(toolsDir, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+    fs.symlinkSync(SANDBOX, path.join(toolsDir, 'escape-link'));
+
+    // 1. install.sh --dry-run and real local promotion both succeed cleanly and exclude tools/.
+    const home = freshHome();
+    const dry = install(home, ['--dry-run'], { script: path.join(repo, 'adapters/install.sh') });
+    assert.equal(dry.status, 0, dry.out);
+    assert.match(dry.stdout, /uncommitted changes: false/, 'gitignored root /tools/ does not dirty repo status');
+
+    const promoted = install(home, ['--from-local'], { script: path.join(repo, 'adapters/install.sh') });
+    assert.equal(promoted.status, 0, promoted.out);
+    const rc = path.join(home, '.rcstack');
+    const meta = JSON.parse(fs.readFileSync(path.join(rc, 'install-meta.json'), 'utf8'));
+    assert.equal(meta.version, VERSION);
+    assert.equal(meta.dirty, false);
+    assert.equal(
+      snapshot(rc).some((entry) => /local-helper\.py|escape-link|^dist\/tools/.test(entry)),
+      false,
+      'nothing from local root tools/ reached dist/',
+    );
+
+    // 2. build-release.sh packages the temporary tagged fixture cleanly and excludes root tools/.
+    const outDir = freshDir('release-v035-out');
+    const buildRes = spawnSync(
+      'bash',
+      [path.join(repo, 'adapters/build-release.sh'), '--tag', TAG, '--out-dir', outDir, '--source-repo', repo],
+      { encoding: 'utf8', env: gitEnv() },
+    );
+    assert.equal(buildRes.status, 0, `${buildRes.stdout}\n${buildRes.stderr}`);
+    const archive = path.join(outDir, `rcstack-${VERSION}.tar.gz`);
+    assert.equal(fs.existsSync(archive), true);
+    const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+    assert.equal(listing.status, 0, listing.stderr);
+    assert.doesNotMatch(listing.stdout, /\/tools\//, 'release archive excludes root tools/');
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/tool-iterate\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/tradeoff-review\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/behavior-to-spec\.md/);
   });
 });

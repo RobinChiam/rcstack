@@ -307,6 +307,14 @@ describe('other cross-field rules', () => {
   test('a playbook must belong to its profile', () => {
     assert.match(errorsOf({ profile: 'rcstack-study' }), /playbook "feature-build" belongs to rcstack-engineering, not rcstack-study/);
     assert.equal(errorsOf({ profile: 'rcstack-study', playbook: 'topic-deep-dive' }), '');
+    assert.equal(errorsOf({ profile: 'rcstack-research', playbook: 'behavior-to-spec' }), '');
+    assert.match(errorsOf({ profile: 'rcstack-engineering', playbook: 'behavior-to-spec' }), /belongs to rcstack-research/);
+    assert.equal(errorsOf({ profile: 'rcstack-engineering', playbook: 'tradeoff-review' }), '');
+    assert.match(errorsOf({ profile: 'rcstack-research', playbook: 'tradeoff-review' }), /belongs to rcstack-engineering/);
+    assert.match(
+      errorsOf({ profile: 'rcstack-engineering', playbook: 'tradeoff-review', builders: ['Claude Fable 5.2'], reviewers: ['Claude Fable 5.2'], audit_accepted: {}, audit_dismissed: {} }),
+      /self-review/,
+    );
   });
   test('audit counts may only name listed reviewers', () => {
     assert.match(errorsOf({ audit_dismissed: { Stranger: 2 } }), /audit_dismissed counts findings for "Stranger", which is not listed in reviewers/);

@@ -1599,13 +1599,118 @@ describe('shipped profiles match the system spec, section 3.3', () => {
     for (const domain of Object.keys(profiles)) assert.deepEqual(profiles[domain].review_matrix, expected, domain);
   });
 
-  test('the canonical playbook table has 14 entries across 5 skills', () => {
-    assert.equal(PLAYBOOKS.length, 14);
+  test('the canonical playbook table has 17 entries across 5 skills', () => {
+    assert.equal(PLAYBOOKS.length, 17);
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'project-planning'), { domain: 'engineering', name: 'project-planning', tier: 0, assurance: 'A0' });
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tldr-brief'), { domain: 'study', name: 'tldr-brief', tier: 0, assurance: 'A0' });
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tool-iterate'), { domain: 'engineering', name: 'tool-iterate', tier: 1, assurance: 'A1' });
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tradeoff-review'), { domain: 'engineering', name: 'tradeoff-review', tier: 2, assurance: 'A2' });
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'behavior-to-spec'), { domain: 'research', name: 'behavior-to-spec', tier: 2, assurance: 'A2' });
+    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'engineering').length, 10);
+    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'study').length, 4);
+    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'research').length, 3);
     assert.equal(APPROVED_SKILLS.length, 5);
     for (const pb of PLAYBOOKS) {
       assert.match(spec, new RegExp(`\`${pb.name}\` \\(\`T${pb.tier}\`, \`${pb.assurance}\`\\)`), pb.name);
     }
+  });
+});
+
+describe('v0.3.5 playbooks, telemetry alignment, and root-anchored /tools/ boundary', () => {
+  test('fails on missing new playbooks, wrong tiers/floors, or missing T1 verify on tool-iterate', () => {
+    expectFailure((root) => fs.rmSync(path.join(root, 'skills/rc-router/playbooks/engineering/tool-iterate.md')), /tool-iterate\.md is missing/, 2);
+    expectFailure((root) => fs.rmSync(path.join(root, 'skills/rc-router/playbooks/engineering/tradeoff-review.md')), /tradeoff-review\.md is missing/, 2);
+    expectFailure((root) => fs.rmSync(path.join(root, 'skills/rc-router/playbooks/research/behavior-to-spec.md')), /behavior-to-spec\.md is missing/, 2);
+
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/engineering/tool-iterate.md', (t) => t.replace('default_tier: 1', 'default_tier: 2')),
+      /default_tier must be 1/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/research/behavior-to-spec.md', (t) => t.replace('default_tier: 2', 'default_tier: 1')),
+      /default_tier must be 2/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/engineering/tradeoff-review.md', (t) => t.replace('required_assurance: A2', 'required_assurance: A1')),
+      /required_assurance must be "A2"/,
+      2,
+    );
+    // tool-iterate is Tier 1 and must honour require_verify (socratic-session remains the sole exception, DEC-018).
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/engineering/tool-iterate.md', (t) => t.replaceAll('verify', 'check').replaceAll('Verify', 'Check')),
+      /profile gate require_verify \(Tier 1\)/,
+      2,
+    );
+  });
+
+  test('enforces telemetry-event.schema.json playbook.enum alignment with all tier >= 1 playbooks', () => {
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('        "behavior-to-spec"\n', '').replace(',\n      ]', '\n      ]')),
+      /playbook\.enum is missing "behavior-to-spec"/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('        "tradeoff-review",\n', '')),
+      /playbook\.enum is missing "tradeoff-review"/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('"behavior-to-spec"', '"behavior-to-spec",\n        "project-planning"')),
+      /playbook\.enum lists unexpected playbook "project-planning"/,
+      2,
+    );
+  });
+
+  test('root .gitignore anchors /tools/ at root only; adversarial root tools/ never affects verify and nested tools/ is not ignored', () => {
+    const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+    assert.match(gitignore, /^\/tools\/$/m, 'root .gitignore must contain root-anchored /tools/');
+
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    const root = copyRepo();
+    const runGit = (...args) => {
+      const res = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env });
+      return res;
+    };
+    assert.equal(runGit('init', '-q').status, 0);
+    assert.equal(runGit('add', '-A').status, 0);
+
+    // Populate adversarial local root tools/ directory (symlinks, stray playbooks, package.json with deps, broken refs).
+    const write = (rel, text = 'x\n') => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    };
+    write('tools/helper.py', 'print("local")\n');
+    write('tools/playbooks/engineering/bad.md', 'not a playbook\n');
+    write('tools/SPEC.md', '# not canonical\n');
+    write('tools/package.json', '{"dependencies":{"left-pad":"1"}}\n');
+    write('tools/broken.md', 'See `scripts/does-not-exist.mjs`.\n');
+    fs.symlinkSync(os.tmpdir(), path.join(root, 'tools', 'escape-link'));
+
+    assert.equal(runGit('check-ignore', '-q', 'tools/helper.py').status, 0, 'root tools/ is ignored by git');
+    assert.ok(gitIgnoredPaths(root).has('tools/'), 'gitIgnoredPaths sees tools/');
+    assert.equal(failures(root), '', 'adversarial root tools/ passes default verify');
+    assert.equal(runVerify({ root, includeIgnored: true }).ok, true, 'adversarial root tools/ passes --include-ignored verify');
+    assert.equal(cli(root, ['--include-ignored', '--quiet']).status, 0, 'CLI --include-ignored passes with adversarial root tools/');
+
+    // Root anchoring: nested tools/ directories are NOT ignored by /tools/ and stay judged inside owned subtrees.
+    write('docs/tools/guide.md', '# nested docs tools guide\n');
+    assert.equal(runGit('check-ignore', '-q', 'docs/tools/guide.md').status, 1, 'nested docs/tools/ is NOT ignored by /tools/');
+    assert.equal(failures(root), '', 'docs/tools/ is allowed under open docs/ (DEC-021)');
+
+    write('skills/rc-setup/tools/rogue.md', 'rogue\n');
+    assert.equal(runGit('check-ignore', '-q', 'skills/rc-setup/tools/rogue.md').status, 1, 'nested skills/.../tools/ is NOT ignored by /tools/');
+    assert.match(failures(root), /skills\/rc-setup\/tools is not part of the system spec's tree/);
+    fs.rmSync(path.join(root, 'skills/rc-setup/tools'), { recursive: true });
+
+    write('specs/feature-local-specs/tools/draft.txt', 'missing spec.md\n');
+    assert.equal(runGit('check-ignore', '-q', 'specs/feature-local-specs/tools/draft.txt').status, 1, 'nested specs/.../tools/ is NOT ignored by /tools/');
+    assert.match(failures(root), /specs\/feature-local-specs\/tools\/ has no spec\.md/);
+  });
+
+  test('rc-init does not impose /tools/ or .gitignore rules on target repositories', () => {
+    const rcInit = fs.readFileSync(path.join(ROOT, 'skills/rc-init/SKILL.md'), 'utf8');
+    assert.doesNotMatch(rcInit, /\/tools\/|\.gitignore/i, 'rc-init must not propagate source-only /tools/ ignore rules');
   });
 });

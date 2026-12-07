@@ -42,12 +42,15 @@ export const PLAYBOOKS = Object.freeze([
   { domain: 'engineering', name: 'ship-and-babysit', tier: 2, assurance: 'A2' },
   { domain: 'engineering', name: 'garden-maintenance', tier: 2, assurance: 'A2' },
   { domain: 'engineering', name: 'project-planning', tier: 0, assurance: 'A0' },
+  { domain: 'engineering', name: 'tool-iterate', tier: 1, assurance: 'A1' },
+  { domain: 'engineering', name: 'tradeoff-review', tier: 2, assurance: 'A2' },
   { domain: 'study', name: 'topic-deep-dive', tier: 2, assurance: 'A2' },
   { domain: 'study', name: 'recall-and-drill', tier: 1, assurance: 'A1' },
   { domain: 'study', name: 'socratic-session', tier: 1, assurance: 'A0' },
   { domain: 'study', name: 'tldr-brief', tier: 0, assurance: 'A0' },
   { domain: 'research', name: 'viability-spike', tier: 2, assurance: 'A2' },
   { domain: 'research', name: 'research-report', tier: 2, assurance: 'A2' },
+  { domain: 'research', name: 'behavior-to-spec', tier: 2, assurance: 'A2' },
 ]);
 
 /**
@@ -1559,6 +1562,18 @@ function checkContracts(root, r) {
       }
       if (s.properties?.schema_version?.const !== 1) telemetry.errors.push('schema_version must be const 1');
       if (s.additionalProperties !== false) telemetry.errors.push('additionalProperties must be false');
+      const expectedPlaybooks = PLAYBOOKS.filter((p) => p.tier >= 1).map((p) => p.name);
+      const actualPlaybooks = s.properties?.playbook?.enum;
+      if (!Array.isArray(actualPlaybooks)) {
+        telemetry.errors.push('playbook.enum must be an array');
+      } else {
+        for (const name of expectedPlaybooks) {
+          if (!actualPlaybooks.includes(name)) telemetry.errors.push(`playbook.enum is missing "${name}"`);
+        }
+        for (const name of actualPlaybooks) {
+          if (!expectedPlaybooks.includes(name)) telemetry.errors.push(`playbook.enum lists unexpected playbook "${name}"`);
+        }
+      }
     } catch (err) {
       telemetry.errors.push(err.message);
     }

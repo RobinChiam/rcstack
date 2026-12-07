@@ -29,6 +29,8 @@ Produces a cited decision report from a multi-source investigation, a structured
 
 - The question can only be answered by building something — use `viability-spike`.
 - The aim is to learn a topic rather than decide something — use `topic-deep-dive`.
+- You are deriving a scenario-level behavior matrix and implementation plan from observable product behavior — use `behavior-to-spec`.
+- You need an advocate-vs-adversarial trade-off review pinned to a specific engineering candidate — use `tradeoff-review`.
 - A single fact is needed — ask `rc-router` for a Tier 0 lookup.
 
 ## Workflow Phases

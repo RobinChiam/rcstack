@@ -54,11 +54,14 @@
         "refactor-pinned",
         "ship-and-babysit",
         "garden-maintenance",
+        "tool-iterate",
+        "tradeoff-review",
         "topic-deep-dive",
         "recall-and-drill",
         "socratic-session",
         "viability-spike",
-        "research-report"
+        "research-report",
+        "behavior-to-spec"
       ]
     },
     "risk_tier": { "type": "integer", "minimum": 0, "maximum": 3 },

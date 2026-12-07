@@ -78,6 +78,61 @@ describe('rcstack route & who-reviews (scripts/rc-cli.mjs)', () => {
     assert.equal(unknown.status, 1);
   });
 
+  test('route resolves all three v0.3.5 playbooks with expected domains, tiers, floors, gates, and reviewers', () => {
+    const { home, cli } = installSandbox();
+
+    // 1. engineering/tool-iterate (T1/A1, default T1 gates only)
+    const toolRes = runCli(cli, home, ['route', 'tool-iterate', '--home', home, '--json']);
+    assert.equal(toolRes.status, 0, `${toolRes.stdout}\n${toolRes.stderr}`);
+    const toolData = JSON.parse(toolRes.stdout);
+    assert.equal(toolData.profile, 'rcstack-engineering');
+    assert.equal(toolData.playbook, 'engineering/tool-iterate');
+    assert.equal(toolData.tier, 1);
+    assert.equal(toolData.required_assurance, 'A1');
+    assert.equal(toolData.gates.require_verify, true);
+    assert.equal(toolData.gates.require_spec, false);
+    assert.equal(toolData.gates.require_state_file, false);
+    assert.equal(toolData.gates.require_receipt_gate, false);
+    assert.equal(toolData.gates.require_cross_model_audit, false);
+    assert.equal(toolData.gates.require_review_map, false);
+    assert.equal(toolData.gates.log_telemetry, false);
+    assert.equal(toolData.capabilities.vibe_executor.primary, 'Claude Fable 5.2');
+    assert.equal(runCli(cli, home, ['route', 'tool-iterate', '--tier', '0', '--home', home]).status, 1);
+
+    // 2. research/behavior-to-spec (T2/A2, all T2 gates true)
+    const b2sRes = runCli(cli, home, ['route', 'behavior-to-spec', '--home', home, '--json']);
+    assert.equal(b2sRes.status, 0, `${b2sRes.stdout}\n${b2sRes.stderr}`);
+    const b2sData = JSON.parse(b2sRes.stdout);
+    assert.equal(b2sData.profile, 'rcstack-research');
+    assert.equal(b2sData.playbook, 'research/behavior-to-spec');
+    assert.equal(b2sData.tier, 2);
+    assert.equal(b2sData.required_assurance, 'A2');
+    for (const gate of ['require_spec', 'require_state_file', 'require_verify', 'require_receipt_gate', 'require_cross_model_audit', 'require_review_map', 'log_telemetry']) {
+      assert.equal(b2sData.gates[gate], true, `behavior-to-spec gate ${gate}`);
+    }
+    assert.ok(b2sData.capabilities.deep_grounding);
+    assert.ok(b2sData.capabilities.systems_research);
+    assert.ok(b2sData.capabilities.architect_blueprint);
+    assert.equal(b2sData.reviewers['Claude Fable 5.2'].primary, 'Gemini 4 Neon');
+    assert.equal(runCli(cli, home, ['route', 'behavior-to-spec', '--tier', '1', '--home', home]).status, 1);
+
+    // 3. engineering/tradeoff-review (T2/A2, architect_blueprint as advocate/report author, distinct adversarial reviewer)
+    const toRes = runCli(cli, home, ['route', 'tradeoff-review', '--home', home, '--json']);
+    assert.equal(toRes.status, 0, `${toRes.stdout}\n${toRes.stderr}`);
+    const toData = JSON.parse(toRes.stdout);
+    assert.equal(toData.profile, 'rcstack-engineering');
+    assert.equal(toData.playbook, 'engineering/tradeoff-review');
+    assert.equal(toData.tier, 2);
+    assert.equal(toData.required_assurance, 'A2');
+    for (const gate of ['require_spec', 'require_state_file', 'require_verify', 'require_receipt_gate', 'require_cross_model_audit', 'require_review_map', 'log_telemetry']) {
+      assert.equal(toData.gates[gate], true, `tradeoff-review gate ${gate}`);
+    }
+    assert.equal(toData.capabilities.architect_blueprint.primary, 'Claude Fable 5.2');
+    assert.equal(toData.reviewers['Claude Fable 5.2'].primary, 'Gemini 4 Neon');
+    assert.equal(toData.reviewers['Claude Fable 5.2'].fallback, 'GPT 6.2 Sol');
+    assert.equal(runCli(cli, home, ['route', 'tradeoff-review', '--tier', '1', '--home', home]).status, 1);
+  });
+
   test('who-reviews matches catalog spellings via sameModel, respects tier1_primary, and rejects exclusive models', () => {
     const { home, cli } = installSandbox();
     const sol = runCli(cli, home, ['who-reviews', 'gpt-6.2-sol', '--tier', '1', '--home', home, '--json']);

@@ -1040,3 +1040,81 @@ describe('CLI', () => {
     assert.match(notRepo.stderr, /NOT_A_REPO/);
   });
 });
+
+describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) state, freshness, blockers, and escalation', () => {
+  test('behavior-to-spec completes T2 state admission, reaches A2, and closes cleanly', () => {
+    const f = fixture();
+    const started = ok(f, 'init', '--profile', 'rcstack-research', '--playbook', 'behavior-to-spec', '--tier', '2', '--goal', 'derive spec from observed behavior');
+    const shown = ok(f, 'show', '--json');
+    assert.equal(shown.profile, 'rcstack-research');
+    assert.equal(shown.playbook, 'behavior-to-spec');
+    assert.equal(started.required_assurance, 'A2');
+
+    let rev = move(f, 'RESEARCHING', started.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+    const head = commitFile(f.repo, 'specs/demo-app/spec.md', '# Spec: demo-app\n', 'add behavior matrix and spec');
+    const rFile = writeReceipt(f, f.base, head, ['specs/demo-app/spec.md'], {
+      slice: 'behavior-to-spec report',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', rFile);
+    assert.equal(audited.achieved_assurance, 'A2');
+    rev = move(f, 'AWAITING_REVIEW', audited.rev).rev;
+    rev = move(f, 'SHIPPED', rev).rev;
+    assert.equal(ok(f, 'close', '--expected-rev', String(rev)).phase, 'CLOSED');
+  });
+
+  test('tradeoff-review rejects stale evidence after candidate change, preserves blocker gates, and escalates cleanly to Tier 3', () => {
+    const f = fixture();
+    const started = ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'tradeoff-review', '--tier', '2', '--goal', 'evaluate candidate architecture');
+    let rev = move(f, 'RESEARCHING', started.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+
+    // Commit v1 decision report with an open Blocker -> caps at A1 and blocks AWAITING_REVIEW.
+    const head1 = commitFile(f.repo, 'specs/cache-choice/spec.md', '# Tradeoff v1\n', 'draft tradeoff report');
+    const blockedReceipt = writeReceipt(f, f.base, head1, ['specs/cache-choice/spec.md'], {
+      slice: 'tradeoff v1 with open blocker',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 1,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const afterBlocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    assert.equal(afterBlocked.achieved_assurance, 'A1', 'open Blocker caps achieved assurance at A1');
+    assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(afterBlocked.rev)).stderr, /ASSURANCE_GAP/);
+
+    // Resolve blocker and admit integrated receipt at A2.
+    rev = move(f, 'EXECUTING', afterBlocked.rev).rev;
+    const head2 = commitFile(f.repo, 'specs/cache-choice/spec.md', '# Tradeoff v2 (resolved)\n', 'resolve blocker');
+    const cleanReceipt = writeReceipt(f, f.base, head2, ['specs/cache-choice/spec.md'], {
+      slice: 'tradeoff v2 integrated',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    assert.equal(audited.achieved_assurance, 'A2');
+
+    // Candidate changes after audit -> stale integrated evidence resets to A0 and blocks AWAITING_REVIEW.
+    commitFile(f.repo, 'specs/cache-choice/spec.md', '# Tradeoff v3 (post-audit edit)\n', 'post-audit candidate edit');
+    const staleTry = run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(audited.rev));
+    assert.equal(staleTry.status, 1);
+    assert.match(staleTry.stderr, /ASSURANCE_GAP/);
+
+    // Escalation to Tier 3 atomically persists rcstack-engineering / security-critical (DEC-016).
+    const escalated = move(f, 'EXECUTING', audited.rev, '--escalate-tier', '3');
+    const escShown = ok(f, 'show', '--json');
+    assert.equal(escShown.profile, 'rcstack-engineering');
+    assert.equal(escShown.playbook, 'security-critical');
+    assert.equal(escalated.risk_tier, 3);
+    assert.equal(escalated.required_assurance, 'A3');
+    assert.equal(escalated.achieved_assurance, 'A0');
+    assert.equal(escShown.escalated_from_tier, 2);
+  });
+});
