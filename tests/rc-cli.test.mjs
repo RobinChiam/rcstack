@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { globToRegExp, parseYaml } from '../scripts/verify.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-rc-cli-'));
@@ -289,5 +290,257 @@ describe('rcstack gate (scripts/rc-cli.mjs)', () => {
     });
     assert.equal(stdinOk.status, 0, `${stdinOk.stdout}\n${stdinOk.stderr}`);
     assert.equal(JSON.parse(stdinOk.stdout).achieved_assurance, 'A1');
+  });
+});
+
+// Test-only fixture helper for Walkthrough 1 documentation checks.
+// Procedural conventions in engineering/tool-iterate.md are verified here on the fixture;
+// rcstack itself enforces only T1 route/gate rules mechanically.
+function validateToolFixtureDocs(repo, toolRel, helpText) {
+  const errors = [];
+  const agentsPath = path.join(repo, 'AGENTS.md');
+  const readmePath = path.join(repo, 'tools/README.md');
+  if (!fs.existsSync(agentsPath) || !fs.readFileSync(agentsPath, 'utf8').includes('tools/README.md')) {
+    errors.push('root AGENTS.md must point to tools/README.md');
+  }
+  if (fs.existsSync(path.join(repo, 'tools/AGENTS.md'))) {
+    errors.push('tools/AGENTS.md should not be added when tools/ needs no distinct rules');
+  }
+  if (!fs.existsSync(readmePath)) {
+    errors.push('missing tools/README.md index');
+  } else {
+    const readme = fs.readFileSync(readmePath, 'utf8');
+    for (const token of [toolRel, 'Purpose:', 'When to use:', 'Invocation help:']) {
+      if (!readme.includes(token)) errors.push(`tools/README.md missing "${token}"`);
+    }
+  }
+  for (const section of ['Usage:', 'Inputs:', 'Outputs:', 'Side effects:', 'Prerequisites:', 'Verify:']) {
+    if (!helpText.includes(section)) errors.push(`--help output missing "${section}"`);
+  }
+  return errors;
+}
+
+const SAMPLE_TOOL_SOURCE = [
+  "import fs from 'node:fs';",
+  "import process from 'node:process';",
+  '',
+  'const HELP = [',
+  "  'Usage: node tools/summarize-csv.mjs --left <a.csv> --right <b.csv> [--key <col>] [--format table|json]',",
+  "  'Inputs: --left, --right CSV paths; --key (default id); --format (table|json, default table)',",
+  "  'Outputs: diff summary to stdout (table text or JSON object)',",
+  "  'Side effects: read-only; writes only to stdout/stderr',",
+  "  'Prerequisites: Node.js >= 20',",
+  "  'Verify: node --check tools/summarize-csv.mjs',",
+  "].join('\\n');",
+  '',
+  'function parseCsv(filePath, keyCol) {',
+  '  if (!fs.existsSync(filePath)) {',
+  '    console.error(`input file not found: ${filePath}`);',
+  '    process.exit(1);',
+  '  }',
+  "  const lines = fs.readFileSync(filePath, 'utf8').trim().split(/\\r?\\n/);",
+  "  const headers = lines[0].split(',');",
+  '  const keyIdx = headers.indexOf(keyCol);',
+  '  if (keyIdx === -1) {',
+  '    console.error(`missing key column: ${keyCol}`);',
+  '    process.exit(1);',
+  '  }',
+  '  const map = new Map();',
+  '  for (const line of lines.slice(1)) {',
+  "    const cols = line.split(',');",
+  '    const row = Object.fromEntries(headers.map((h, i) => [h, cols[i] ?? ""]));',
+  '    map.set(cols[keyIdx], row);',
+  '  }',
+  '  return map;',
+  '}',
+  '',
+  'const args = process.argv.slice(2);',
+  "if (args.includes('--help') || args.includes('-h')) {",
+  '  console.log(HELP);',
+  '  process.exit(0);',
+  '}',
+  "const opts = { key: 'id', format: 'table' };",
+  'for (let i = 0; i < args.length; i += 2) {',
+  '  const flag = args[i];',
+  '  const val = args[i + 1];',
+  "  if (flag === '--left') opts.left = val;",
+  "  else if (flag === '--right') opts.right = val;",
+  "  else if (flag === '--key') opts.key = val;",
+  "  else if (flag === '--format') opts.format = val;",
+  '  else {',
+  '    console.error(`unknown argument: ${flag}`);',
+  '    process.exit(1);',
+  '  }',
+  '}',
+  'if (!opts.left || !opts.right) {',
+  "  console.error('both --left and --right are required');",
+  '  process.exit(1);',
+  '}',
+  "if (!['table', 'json'].includes(opts.format)) {",
+  '  console.error(`unsupported format: ${opts.format}`);',
+  '  process.exit(1);',
+  '}',
+  'const left = parseCsv(opts.left, opts.key);',
+  'const right = parseCsv(opts.right, opts.key);',
+  'const changed = [];',
+  'for (const [key, lRow] of left) {',
+  '  const rRow = right.get(key);',
+  '  if (!rRow || JSON.stringify(lRow) !== JSON.stringify(rRow)) {',
+  '    changed.push({ key, left: lRow, right: rRow ?? null });',
+  '  }',
+  '}',
+  "if (opts.format === 'json') {",
+  '  console.log(JSON.stringify({ key: opts.key, differences: changed.length, changed }));',
+  '} else {',
+  '  console.log(`${changed.length} difference(s)`);',
+  '}',
+  '',
+].join('\n');
+
+describe('v0.3.5 tool-iterate fixture walkthrough (AC2, AC3)', () => {
+  test('executes a small project-owned tool with two input variations, a failure case, mechanical check, and zero T1 state/telemetry', () => {
+    const { home, rc, cli } = installSandbox();
+    const repo = freshDir('tool-iterate-project');
+    const runGit = (args) => assert.equal(spawnSync('git', ['-C', repo, ...args], { env: gitEnv() }).status, 0);
+    runGit(['init', '-q', '-b', 'main']);
+
+    // Default T1 route gates: mechanical verify only; no spec, state, receipt, audit, review map, or telemetry.
+    const routeRes = runCli(cli, home, ['route', 'tool-iterate', '--home', home, '--json']);
+    assert.equal(routeRes.status, 0, `${routeRes.stdout}\n${routeRes.stderr}`);
+    const route = JSON.parse(routeRes.stdout);
+    assert.equal(route.profile, 'rcstack-engineering');
+    assert.equal(route.playbook, 'engineering/tool-iterate');
+    assert.equal(route.tier, 1);
+    assert.equal(route.required_assurance, 'A1');
+    assert.equal(route.gates.require_verify, true);
+    for (const offGate of ['require_spec', 'require_state_file', 'require_receipt_gate', 'require_cross_model_audit', 'require_review_map', 'log_telemetry']) {
+      assert.equal(route.gates[offGate], false, `tool-iterate T1 gate ${offGate} must stay false`);
+    }
+
+    // Build target project layout: root AGENTS.md pointer, tools/README.md index, and executable tool.
+    fs.mkdirSync(path.join(repo, 'tools'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'fixtures'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'AGENTS.md'), '# Sample Project\n\nSee `tools/README.md` for project helper tools.\n');
+    fs.writeFileSync(
+      path.join(repo, 'tools/README.md'),
+      [
+        '# Project Tools',
+        '',
+        '## `tools/summarize-csv.mjs`',
+        '- Purpose: Compare two CSV exports by key column in table or JSON format.',
+        '- When to use: Comparing staging vs. production exports across releases.',
+        '- Invocation help: `node tools/summarize-csv.mjs --help`',
+        '',
+      ].join('\n'),
+    );
+    const toolPath = path.join(repo, 'tools/summarize-csv.mjs');
+    fs.writeFileSync(toolPath, SAMPLE_TOOL_SOURCE);
+    fs.writeFileSync(path.join(repo, 'fixtures/left.csv'), 'id,line_id,amount\n1,42,10.00\n2,43,25.00\n');
+    fs.writeFileSync(path.join(repo, 'fixtures/right-same.csv'), 'id,line_id,amount\n1,42,10.00\n2,43,25.00\n');
+    fs.writeFileSync(path.join(repo, 'fixtures/right-diff.csv'), 'id,line_id,amount\n1,42,11.50\n2,43,25.00\n');
+
+    // Help output and fixture documentation contract (positive + negative checks).
+    const help = spawnSync(process.execPath, [toolPath, '--help'], { encoding: 'utf8', cwd: repo, env: gitEnv() });
+    assert.equal(help.status, 0, help.stderr);
+    assert.deepEqual(validateToolFixtureDocs(repo, 'tools/summarize-csv.mjs', help.stdout), []);
+    assert.ok(
+      validateToolFixtureDocs(repo, 'tools/summarize-csv.mjs', 'Usage: minimal').some((e) => /Side effects:/.test(e)),
+      'missing required help metadata must fail fixture doc validation',
+    );
+    const brokenRepo = freshDir('tool-iterate-missing-index');
+    fs.writeFileSync(path.join(brokenRepo, 'AGENTS.md'), '# Missing pointer\n');
+    assert.ok(
+      validateToolFixtureDocs(brokenRepo, 'tools/summarize-csv.mjs', help.stdout).length >= 2,
+      'missing root pointer and tools/README.md index must fail fixture doc validation',
+    );
+
+    // Input variation 1: table summary on matching CSVs.
+    const var1 = spawnSync(
+      process.execPath,
+      [toolPath, '--left', 'fixtures/left.csv', '--right', 'fixtures/right-same.csv', '--format', 'table'],
+      { encoding: 'utf8', cwd: repo, env: gitEnv() },
+    );
+    assert.equal(var1.status, 0, var1.stderr);
+    assert.equal(var1.stdout.trim(), '0 difference(s)');
+
+    // Input variation 2: JSON diff keyed by line_id on modified CSVs.
+    const var2 = spawnSync(
+      process.execPath,
+      [toolPath, '--left', 'fixtures/left.csv', '--right', 'fixtures/right-diff.csv', '--key', 'line_id', '--format', 'json'],
+      { encoding: 'utf8', cwd: repo, env: gitEnv() },
+    );
+    assert.equal(var2.status, 0, var2.stderr);
+    const diff = JSON.parse(var2.stdout);
+    assert.equal(diff.key, 'line_id');
+    assert.equal(diff.differences, 1);
+    assert.equal(diff.changed[0].key, '42');
+    assert.equal(diff.changed[0].left.amount, '10.00');
+    assert.equal(diff.changed[0].right.amount, '11.50');
+
+    // Failing case: missing input file exits non-zero with actionable stderr (does not swallow failure).
+    const failMissing = spawnSync(
+      process.execPath,
+      [toolPath, '--left', 'fixtures/left.csv', '--right', 'fixtures/missing.csv'],
+      { encoding: 'utf8', cwd: repo, env: gitEnv() },
+    );
+    assert.equal(failMissing.status, 1);
+    assert.match(failMissing.stderr, /input file not found: fixtures\/missing\.csv/);
+
+    // Second failing case: unsupported format exits non-zero.
+    const failFormat = spawnSync(
+      process.execPath,
+      [toolPath, '--left', 'fixtures/left.csv', '--right', 'fixtures/right-same.csv', '--format', 'xml'],
+      { encoding: 'utf8', cwd: repo, env: gitEnv() },
+    );
+    assert.equal(failFormat.status, 1);
+    assert.match(failFormat.stderr, /unsupported format: xml/);
+
+    // Mechanical verify command on the fixture tool.
+    const syntax = spawnSync(process.execPath, ['--check', toolPath], { encoding: 'utf8', cwd: repo, env: gitEnv() });
+    assert.equal(syntax.status, 0, syntax.stderr);
+
+    // T1 boundary: rcstack gate passes idle and no state file or telemetry log was created.
+    runGit(['add', '-A']);
+    runGit(['commit', '-q', '-m', 'add project csv summary tool']);
+    const gate = runCli(cli, home, ['gate', '--repo', repo, '--home', home, '--json']);
+    assert.equal(gate.status, 0, `${gate.stdout}\n${gate.stderr}`);
+    assert.equal(JSON.parse(gate.stdout).status, 'PASS');
+    const stateEntries = fs.existsSync(path.join(rc, 'runtime/state')) ? fs.readdirSync(path.join(rc, 'runtime/state')) : [];
+    assert.deepEqual(stateEntries, [], 'default T1 tool-iterate creates no task state file');
+    assert.equal(fs.existsSync(path.join(rc, 'runtime/telemetry.jsonl')), false, 'default T1 tool-iterate creates no telemetry log');
+  });
+
+  test('reclassifies persistent writes and CI reliance to feature-build (T2) and auth/** paths to security-critical (T3)', () => {
+    const { home, rc, cli } = installSandbox();
+
+    // Persistent data writes / CI reliance -> T2 feature-build.
+    const t2Res = runCli(cli, home, ['route', 'feature-build', '--home', home, '--json']);
+    assert.equal(t2Res.status, 0, `${t2Res.stdout}\n${t2Res.stderr}`);
+    const t2 = JSON.parse(t2Res.stdout);
+    assert.equal(t2.profile, 'rcstack-engineering');
+    assert.equal(t2.playbook, 'engineering/feature-build');
+    assert.equal(t2.tier, 2);
+    assert.equal(t2.required_assurance, 'A2');
+    assert.equal(t2.gates.require_spec, true);
+    assert.equal(t2.gates.require_cross_model_audit, true);
+
+    // Protected paths matching tier3_path_patterns (e.g. auth/**) -> T3 security-critical.
+    const t3Res = runCli(cli, home, ['route', 'security-critical', '--home', home, '--json']);
+    assert.equal(t3Res.status, 0, `${t3Res.stdout}\n${t3Res.stderr}`);
+    const t3 = JSON.parse(t3Res.stdout);
+    assert.equal(t3.profile, 'rcstack-engineering');
+    assert.equal(t3.playbook, 'engineering/security-critical');
+    assert.equal(t3.tier, 3);
+    assert.equal(t3.required_assurance, 'A3');
+    assert.equal(t3.gates.require_spec, true);
+    assert.equal(t3.gates.require_cross_model_audit, true);
+
+    // Verify shipped profile tier3_path_patterns distinguish auth/** (T3) from persistent ledger writes (T2).
+    const profileDoc = parseYaml(fs.readFileSync(path.join(rc, 'dist/defaults/profiles/rcstack-main.yaml'), 'utf8'));
+    const patterns = profileDoc.tier3_path_patterns;
+    assert.ok(patterns.includes('auth/**'), 'auth/** must be in tier3_path_patterns');
+    const matchesTier3 = (rel) => patterns.some((pat) => globToRegExp(pat).test(rel));
+    assert.equal(matchesTier3('auth/token-store.mjs'), true, 'auth/** path triggers Tier 3');
+    assert.equal(matchesTier3('db/billing-ledger.mjs'), false, 'persistent ledger path stays Tier 2 unless a protected path is touched');
   });
 });

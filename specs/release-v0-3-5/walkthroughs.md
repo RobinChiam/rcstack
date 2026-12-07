@@ -1,120 +1,132 @@
-# Reviewed Fixture Walkthrough Evidence: rcstack v0.3.5
+# Executable Fixture Walkthroughs: rcstack v0.3.5
 
-This document records reviewed walkthrough evidence for the three playbooks added in `rcstack` v0.3.5.
-It is distinct from the automated mechanical, behavioral, and hardened contract tests in
-`tests/*.test.mjs` and `scripts/verify.mjs`, which execute deterministically in temporary fixtures
-under `os.tmpdir()`.
+This document indexes the three hermetic, executable fixture walkthroughs implemented in the repository's unit test suites under `os.tmpdir()` for the playbooks added in `rcstack` v0.3.5 (`engineering/tool-iterate`, `research/behavior-to-spec`, and `engineering/tradeoff-review`).
+
+## Evidence Boundaries and Enforcement Layers
+
+To keep automated test evidence distinct from live cross-model review and procedural guidance (`specs/release-v0-3-5/spec.md:104`), every claim below explicitly identifies which layer provides it:
+
+1. **Mechanical enforcement (`rcstack` scripts):** Behavior enforced deterministically by `scripts/rc-cli.mjs`, `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-log.mjs`, and `scripts/verify.mjs`.
+2. **Executable fixture validation (test-only helpers):** Small fixture validators inside `tests/rc-cli.test.mjs` and `tests/rc-state.test.mjs` (`validateToolFixtureDocs`, `validateAnchor`, `validateBehaviorFixture`, `validateTradeoffFixture`, `validateMediatedReport`) that verify temporary fixture artifacts and assert that missing or invalid anchors/metadata fail validation. These helpers are test code, not production `rcstack` scripts.
+3. **Playbook-procedural requirements:** Prose rules in `skills/rc-router/playbooks/**/*.md` verified by live agents, independent auditors, and humans during real runs—not mechanically enforced by scripts.
+4. **Simulated audit inputs:** Every `audit_blockers`, `audit_majors`, `audit_accepted`, and `audit_dismissed` value passed in these tests is a **simulated fixture input** to test receipt assurance capping, state transitions, and telemetry validation. None of the unit tests execute a live AI independent audit.
+
+### Commands Executing These Fixtures
+
+```bash
+node --test --test-name-pattern="v0.3.5" tests/rc-cli.test.mjs tests/rc-state.test.mjs tests/rc-log.test.mjs
+node --test tests/rc-cli.test.mjs tests/rc-state.test.mjs tests/rc-log.test.mjs
+```
+
+Related automated contract checks (separate from the three walkthrough fixtures):
+- Route resolution and wrong-tier rejection for all three playbooks: `tests/rc-cli.test.mjs:82-135`
+- Root `/tools/` `.gitignore` boundary, `--include-ignored`, and release exclusion: `tests/verify.test.mjs:1622-1715`, `tests/install.test.mjs:1367-1416`
+- Profile-playbook ownership and self-review unit checks: `tests/rc-log.test.mjs:310-317`
 
 ---
 
 ## Walkthrough 1 — `engineering/tool-iterate` (AC2, AC3)
 
-### Scope and Classification
+- **Suite & tests:** `describe('v0.3.5 tool-iterate fixture walkthrough (AC2, AC3)')` in `tests/rc-cli.test.mjs:400-546`
+  - Test 1: `executes a small project-owned tool with two input variations, a failure case, mechanical check, and zero T1 state/telemetry` (`tests/rc-cli.test.mjs:401-511`)
+  - Test 2: `reclassifies persistent writes and CI reliance to feature-build (T2) and auth/** paths to security-critical (T3)` (`tests/rc-cli.test.mjs:513-545`)
+- **Helpers & fixture source:** `validateToolFixtureDocs` (`tests/rc-cli.test.mjs:299-321`), `SAMPLE_TOOL_SOURCE` (`tests/rc-cli.test.mjs:323-398`)
 
-- **Fixture repository:** temporary target project `billing-cli` (Node.js project with existing `scripts/` and `tools/`).
-- **Route:** `rcstack-engineering` | Tier `T1` (Floor `A1`) | Playbook `engineering/tool-iterate` | Capability `vibe_executor`.
-- **Default T1 gates:** `require_verify: true`; `require_spec`, `require_state_file`, `require_receipt_gate`, `require_cross_model_audit`, `require_review_map`, `log_telemetry` are all `false`.
+### What Test 1 Executes and Demonstrates
 
-### Scenario A — Complete Default T1 Cycle
+1. **Default T1 route and gate flags (mechanical — `rc-cli.mjs`):**
+   - Runs `rcstack route tool-iterate --home <sandbox> --json` (`tests/rc-cli.test.mjs:408-418`).
+   - Verifies `profile: "rcstack-engineering"`, `playbook: "engineering/tool-iterate"`, `tier: 1`, `required_assurance: "A1"`, `require_verify: true`, and `false` for `require_spec`, `require_state_file`, `require_receipt_gate`, `require_cross_model_audit`, `require_review_map`, and `log_telemetry`.
+2. **Target-project fixture layout and documentation checks (test-fixture helper):**
+   - Builds a temporary git repository under `os.tmpdir()` containing `AGENTS.md` (single pointer to `tools/README.md`, no `tools/AGENTS.md`), `tools/README.md`, executable `tools/summarize-csv.mjs`, and three CSV fixtures (`fixtures/left.csv`, `fixtures/right-same.csv`, `fixtures/right-diff.csv`) (`tests/rc-cli.test.mjs:421-440`).
+   - Runs `node tools/summarize-csv.mjs --help` (`tests/rc-cli.test.mjs:443-445`) and verifies `validateToolFixtureDocs` passes (`[]`).
+   - Negative fixture checks (`tests/rc-cli.test.mjs:446-455`) verify that missing `--help` metadata (e.g., `Side effects:`) or a repository missing the `AGENTS.md` pointer and `tools/README.md` index fails `validateToolFixtureDocs`.
+3. **Executable tool variations, failure cases, and mechanical syntax check:**
+   - **Variation 1 (`--format table` on matching CSVs):** `node tools/summarize-csv.mjs --left fixtures/left.csv --right fixtures/right-same.csv --format table` exits `0` with stdout `0 difference(s)` (`tests/rc-cli.test.mjs:458-464`).
+   - **Variation 2 (`--format json --key line_id` on differing CSVs):** exits `0` and prints JSON with `key: "line_id"`, `differences: 1`, and changed row `key: "42"` (`10.00` -> `11.50`) (`tests/rc-cli.test.mjs:467-478`).
+   - **Failure case 1 (missing file):** `--right fixtures/missing.csv` exits `1` with stderr matching `/input file not found: fixtures\/missing\.csv/` (`tests/rc-cli.test.mjs:481-487`).
+   - **Failure case 2 (invalid format):** `--format xml` exits `1` with stderr matching `/unsupported format: xml/` (`tests/rc-cli.test.mjs:490-496`).
+   - **Mechanical check:** `node --check tools/summarize-csv.mjs` exits `0` (`tests/rc-cli.test.mjs:499-500`).
+4. **T1 no-state / no-telemetry boundary (mechanical — `rc-cli.mjs`):**
+   - Commits the fixture tool, runs `rcstack gate --repo <repo> --home <sandbox> --json` (`status: "PASS"`, exit `0`), and verifies `<rc>/runtime/state` has zero state files (`[]`) and `<rc>/runtime/telemetry.jsonl` does not exist (`tests/rc-cli.test.mjs:503-510`).
 
-1. **Inspect & Reuse First:**
-   - Surveyed existing `package.json` scripts and `tools/` directory. Found `tools/check-fixtures.mjs`, which validates fixture JSON schemas only, and no helper for summarizing invoice export diffs.
-   - Confirmed a one-off typo check for a single invoice stays task-local (run directly in shell, not turned into a tool).
-2. **Three-Part Reuse Justification (for `tools/summarize-export.mjs`):**
-   - **Plausible second use:** Comparing staging vs. production invoice export CSVs on every billing format or tax-rate release.
-   - **Variable inputs / conditions:** Input file paths (`--left`, `--right`), key column (`--key`, default `invoice_id`), and output format (`--format table|json`).
-   - **Future savings:** Prevents future agents from rediscovering CSV quoting rules, reimplementing column-aligned diff logic, and rechecking floating-point rounding tolerances.
-   - **Runtime choice:** JavaScript/Node.js chosen to match the target project's existing runtime conventions (Python, Bash, PowerShell, or a narrow project-owned MCP tool remain available for projects whose conventions or capability gaps call for them).
-3. **Narrow MCP Assessment:**
-   - Checked whether an MCP tool was needed: no missing agent capability exists because local Node.js CLI execution already reaches local export files. If a future task needed authenticated read-only access to an internal billing sandbox API unreachable via local CLI, a narrow project-owned MCP tool would document that exact missing capability, classify its read-only network access and side effects, and use the harness's existing connection and authorization workflow (no automatic registration, no bundled server).
-4. **Documentation & Project Ownership:**
-   - Documented invocation (`node tools/summarize-export.mjs --left a.csv --right b.csv [--key id] [--format json]`), inputs, outputs, side effects (read-only, stdout only), prerequisites (Node.js >= 20), and verification command inside the tool's `--help` output and `tools/README.md`.
-   - Updated target project's `tools/README.md` index (purpose, when to use, invocation help location) and verified the target repo's root `AGENTS.md` contains a single pointer to `tools/README.md` (no `tools/AGENTS.md` added because `tools/` needs no distinct operating rules).
-   - Target repository keeps full ownership of whether `tools/` is git-tracked (`rc-init` does not impose `/tools/` ignore rules); no usage telemetry or automatic pruning is added. Low-use retirement checks callers and purpose before removal.
-5. **Verification (2 Input Variations + 1 Failure + Mechanical Verify):**
-   - Variation 1 (`--format table` with matching CSVs): exited `0`, printed `0 differences`.
-   - Variation 2 (`--format json --key line_id` with changed tax amounts): exited `0`, printed structured delta for `line_id=42`.
-   - Failure case (missing `--right` file path): exited `1` with actionable error `input file not found: missing.csv` (does not swallow failure).
-   - Target project mechanical verify (`node --check tools/summarize-export.mjs && npm run lint`): exited `0`.
-   - **Outcome:** Achieved `A1` from mechanical verify (the usage examples establish supported reuse without inflating achieved assurance beyond the T1 route). Emitted zero task state file, zero Work Receipt, zero Review Map, and zero telemetry row.
+### What Test 2 Executes and Demonstrates (Reclassification / Escalation)
 
-### Scenario B — Risk Reclassification / Escalation Example
+- **Persistent data writes / CI reliance -> T2 (`engineering/feature-build`):** `rcstack route feature-build --home <sandbox> --json` resolves `tier: 2`, `required_assurance: "A2"`, `require_spec: true`, and `require_cross_model_audit: true` (`tests/rc-cli.test.mjs:517-525`).
+- **Protected `auth/**` path -> T3 (`engineering/security-critical`):** `rcstack route security-critical --home <sandbox> --json` resolves `tier: 3`, `required_assurance: "A3"`, `require_spec: true`, and `require_cross_model_audit: true` (`tests/rc-cli.test.mjs:528-536`).
+- **Profile pattern boundary (mechanical glob check against shipped profile):** Reads `tier3_path_patterns` from the sandbox's shipped `profiles/rcstack-main.yaml` (`profiles/rcstack-main.yaml:33-42`) and confirms via `globToRegExp` that `auth/token-store.mjs` matches `auth/**` (Tier 3), whereas a persistent ledger write path such as `db/billing-ledger.mjs` does not match `tier3_path_patterns` and therefore triggers Tier 2 (`feature-build`) unless a protected path is also touched (`tests/rc-cli.test.mjs:539-544`).
 
-- **Trigger:** During iteration, a request asks to extend `tools/summarize-export.mjs` so CI blocks releases on its exit code and it writes reconciliation rows into the shared PostgreSQL billing ledger (`migrations/` / `auth/`).
-- **Action:** Even though the script is under 120 lines (and even if wrapped as a small MCP tool), its actual effects now involve CI/team reliance, persistent shared data, and a protected boundary.
-- **Outcome:** `tool-iterate` stops immediately and returns to `rc-router` for reclassification:
-  - CI/team reliance and persistent data reclassify to `engineering/feature-build` (`T2`/`A2`).
-  - Touching `auth/**` or any path matching `tier3_path_patterns` auto-escalates to `engineering/security-critical` (`T3`/`A3`) with mandatory human spec sign-off before implementation.
+### Illustrative / Procedural Only (Not Executed in Unit Tests)
+
+- **Reuse-first inspection, three-part reuse justification, language choice across Python/Node/Bash/PowerShell, and narrow MCP creation (AC2, AC3):** These decision rules live in `skills/rc-router/playbooks/engineering/tool-iterate.md:29-38`. In a live run, a narrow project-owned MCP tool is only appropriate when it exposes a concrete capability unreachable by local CLI, documents access/side effects, and uses the harness's existing connection and authorization workflow; no MCP server is executed in this test suite.
 
 ---
 
-## Walkthrough 2 — `research/behavior-to-spec` (AC5)
+## Walkthrough 2 — `research/behavior-to-spec` (AC5, AC7)
 
-### Scope and Classification
+- **Suites & tests:**
+  - State, artifacts, traceability, and receipt lifecycle: `behavior-to-spec fixture exercises observation->matrix->spec traceability, anchor validation failures, blocker cap, and A2 closeout` (`tests/rc-state.test.mjs:1223-1392`)
+  - Telemetry CLI validation: `appends behavior-to-spec and single-auditor tradeoff-review rows through CLI, and enforces degraded/missing-perspective caps` (`tests/rc-log.test.mjs:349-428`)
+- **Helpers:** `validateAnchor` (`tests/rc-state.test.mjs:1050-1095`), `validateBehaviorFixture` (`tests/rc-state.test.mjs:1097-1161`), `runVerifySpecs` (`tests/rc-state.test.mjs:1218-1220`)
 
-- **Fixture subject:** `SyncNotes Desktop v2.4` — offline-first markdown sync client (version pinned `v2.4.1`).
-- **Route:** `rcstack-research` | Tier `T2` (Floor `A2`) | Playbook `research/behavior-to-spec`.
-- **Authorized sources only:** Normal interactive UI use, public help documentation (`docs-v2.4.md`), authorized loopback traffic logs (`sync-capture.har`), and supplied client debug logs (`sync-debug.log`). No product source extraction and no implementation of the analyzed product.
+### What the Tests Execute and Demonstrate
 
-### Behavior Matrix (Feature-Local Artifact Beside `spec.md`)
+1. **T2 state initialization (mechanical — `rc-state.mjs`):**
+   - Initializes task state with `--profile rcstack-research --playbook behavior-to-spec --tier 2` and confirms `required_assurance: "A2"` (`tests/rc-state.test.mjs:1224-1233`).
+2. **Observation artifacts -> behavior matrix -> spec traceability (test-fixture helper + mechanical `--specs`):**
+   - Creates feature-local files directly beside `specs/sync-client/spec.md`: `sync-trace.log` (3 timestamped observation lines), `docs-limits.md` (`## Limits` heading), `behavior-matrix.md` (all 6 required columns with `B2S-01` `observed`, `B2S-02` `observed`, `B2S-03` `inferred`, `B2S-04` `unknown`), and `spec.md` (Acceptance Criteria `AC-1`..`AC-3` tracing to `B2S-01`..`B2S-03`, explicit scope decision for `B2S-03`, plus `## Alternatives`, `## Failure Handling`, `## Milestones`) (`tests/rc-state.test.mjs:1236-1285`).
+   - Positive checks: `validateBehaviorFixture` returns `[]` and `node scripts/verify.mjs --specs <repo>/specs` exits `0` (`tests/rc-state.test.mjs:1287-1289`).
+   - **Negative anchor & traceability checks (`tests/rc-state.test.mjs:1291-1338`):** Mutating the fixture confirms `validateBehaviorFixture` rejects:
+     - missing evidence anchor on an `observed` row;
+     - nonexistent anchor file (`missing.log:1`);
+     - out-of-bounds line number (`sync-trace.log:99`);
+     - nonexistent heading anchor (`docs-limits.md#no-such-heading`);
+     - invalid matrix status (`assumed`);
+     - dangling AC reference to an unknown scenario ID (`B2S-99`).
+3. **Blocker cap and resolution with simulated audit inputs (mechanical — `rc-receipt.mjs` + `rc-state.mjs`):**
+   - Commits v1 fixture artifacts and admits a Work Receipt with **simulated** `audit_blockers: 1, audit_majors: 0` (modeling an unresolved blocker on `B2S-04` `unknown`). `rc-state.mjs` caps `achieved_assurance` at `A1` and refuses `AWAITING_REVIEW` with `ASSURANCE_GAP` (`tests/rc-state.test.mjs:1340-1361`).
+   - Returns to `EXECUTING`, updates `specs/sync-client/spec.md` to surface `B2S-04` as an explicit pre-implementation verification gate, re-runs `validateBehaviorFixture` and `verify.mjs --specs`, commits v2, and admits a full-range integrated receipt with **simulated** `audit_blockers: 0, audit_majors: 0`. `rc-state.mjs` computes `achieved_assurance: "A2"` and completes `AWAITING_REVIEW -> SHIPPED -> close` (`CLOSED`) (`tests/rc-state.test.mjs:1363-1391`).
+4. **Telemetry validation (mechanical — `rc-log.mjs`):**
+   - Appends a `behavior-to-spec` row under `rcstack-research` with distinct builder and reviewer (`builders: ["Claude Fable 5.2"]`, `reviewers: ["Gemini 4 Neon"]`, simulated `audit_accepted`) to a temporary JSONL file (`status: "APPENDED"`) and rejects cross-profile (`rcstack-engineering`) misuse without altering the log file (`tests/rc-log.test.mjs:352-369`, `:411-422`).
 
-| Scenario ID | Preconditions | Action | Observable Result | Evidence Anchor | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `B2S-01` | Authenticated client, online, note `N1` synced at rev 3 | Edit `N1` body and wait 2s | `PUT /v2/notes/N1` with `If-Match: "rev-3"` returns `200`, local rev updates to `4` | `sync-capture.har#entry-14`, `sync-debug.log:88` | `observed` |
-| `B2S-02` | Client A and B both hold `N1` at rev 3; B pushes rev 4 | Client A edits `N1` and syncs | Server returns `409 Conflict`; client creates sibling `N1 (conflict copy)` and preserves both edits | `sync-capture.har#entry-29`, UI screenshot log `obs-04` | `observed` |
-| `B2S-03` | Client offline for 30m with 5 local edits | Restore network connectivity | Edits flush sequentially in local timestamp order with exponential backoff on `503` | `sync-debug.log:140-175` | `observed` |
-| `B2S-04` | Attachment > 25 MB added to note | Trigger sync | Upload fails with client toast "File exceeds limit"; exact byte cutoff inferred as `26214400` bytes from docs wording "25 MB" | `docs-v2.4.md#limits` (no binary boundary probe run) | `inferred` |
-| `B2S-05` | Account password rotated on another device while offline edits are queued | Reconnect client with stale refresh token | Unverified whether queued offline edits survive forced re-login without data loss | No authorized test account rotation performed | `unknown` |
+### Procedural Only (Not Enforced by Scripts)
 
-### Traceability to Independent Implementation Plan
-
-- **AC-1 (Optimistic concurrency):** Traces to `B2S-01` (`observed`, `sync-capture.har#entry-14`) — implementation uses `ETag`/`If-Match` version tokens.
-- **AC-2 (Non-destructive conflict copy):** Traces to `B2S-02` (`observed`, `sync-capture.har#entry-29`) — on `409`, preserve local draft as conflict copy and pull remote revision.
-- **AC-3 (Ordered offline queue & retry):** Traces to `B2S-03` (`observed`, `sync-debug.log:140-175`) — durable FIFO queue with bounded exponential backoff.
-- **AC-4 (Attachment size cap):** Traces to `B2S-04` (`inferred`) — recorded with an explicit **scope decision** to enforce `25 MiB` (`26,214,400` bytes) in our independent implementation rather than claiming certainty about the analyzed product's exact cutoff.
-- **Alternatives, failure handling, milestones:** Documented in the feature-local plan (REST ETag vs. CRDT sync; disk-full and `409`/`503` failure paths; M1 local store, M2 sync loop, M3 conflict UI).
-- **Tool creation handoff check:** A reusable HAR-redaction helper needed during analysis was routed separately through `rc-router` (`engineering/tool-iterate`) without mixing tool code into the research diff.
-
-### Independent Audit Outcome (`AUDITING`)
-
-- **Author:** `architect_blueprint` | **Auditor:** `independent_reviewer` (different model, fresh context).
-- **Initial finding (`Blocker`):** `B2S-05` (`unknown` token-rotation data-loss behavior) prevents a credible failure-handling plan for re-authentication, and an early draft of AC-4 presented the `25 MiB` limit as `observed` instead of `inferred`.
-- **Resolution:** Author labeled AC-4 as `inferred` with an explicit scope decision and surfaced `B2S-05` as an explicit pre-implementation verification requirement / open decision in the plan; independent reviewer re-audited (`APPROVE`, `0` open Blockers).
-- **Closure:** Integrated receipt admitted at `A2`, Review Map delivered at `AWAITING_REVIEW`, telemetry row validated by `rc-log.mjs` (profile `rcstack-research`, playbook `behavior-to-spec`). Actual product implementation remains a separate future `engineering/feature-build` task.
+- Authoring observations without product source extraction, verifying whether an inferred claim is overstated in prose, and conducting an actual fresh-context cross-model audit are playbook-procedural requirements (`skills/rc-router/playbooks/research/behavior-to-spec.md:37-50`). `scripts/verify.mjs --specs` mechanically validates feature-local spec layout only; anchor and matrix-to-AC checks above are test-fixture helpers.
 
 ---
 
-## Walkthrough 3 — `engineering/tradeoff-review` (AC6)
+## Walkthrough 3 — `engineering/tradeoff-review` (AC6, AC7)
 
-### Pinned Candidate and Separate Contexts
+- **Suites & tests:**
+  - Candidate pinning, perspectives, anchor checks, blocker cap, zero-commit mediation, stale HEAD gate, and Tier 3 escalation: `tradeoff-review fixture exercises separate perspectives, anchor checks, blocker cap, zero-commit mediation, stale HEAD gate, and Tier 3 escalation` (`tests/rc-state.test.mjs:1394-1635`)
+  - Telemetry single-auditor and degraded/missing-perspective checks: `appends behavior-to-spec and single-auditor tradeoff-review rows through CLI, and enforces degraded/missing-perspective caps` (`tests/rc-log.test.mjs:349-428`)
+- **Helpers:** `validateAnchor` (`tests/rc-state.test.mjs:1050-1095`), `validateTradeoffFixture` (`tests/rc-state.test.mjs:1163-1199`), `validateMediatedReport` (`tests/rc-state.test.mjs:1201-1216`), `runVerifySpecs` (`tests/rc-state.test.mjs:1218-1220`)
 
-- **Pinned candidate:** Commit `a1b2c3d` proposing SQLite WAL local cache (`LocalCache v2`) replacing the current in-memory LRU cache (`MemoryCache v1`) in service `catalog-reader`.
-- **Constraints:** Zero external daemon dependencies, p99 read latency <= 15 ms, crash-safe startup under 500 ms, strict single-writer migration safety.
-- **Shared candidate brief:** `specs/local-cache-v2/research-brief.md` supplied identically to both contexts.
-- **Roles & Independence:**
-  - **Advocate & Report Author (Report Builder):** `architect_blueprint` (resolved model `Builder-A`).
-  - **Adversarial Reviewer (Sole Formal Auditor):** `independent_reviewer` resolved from `review_matrix[Builder-A]` (`Auditor-B`, distinct model family, fresh context).
-  - **Mediator:** `rc-router` (synthesizes Review Map after integrated receipt admission; adds zero auditors, zero audit counts, and zero commits).
+### What the Tests Execute and Demonstrate
 
-### Fixture Review Content (Four Required Elements)
-
-1. **Supported Benefit (Advocate, evidence-grounded):**
-   - Cold-start warmup drops from 4.8 s to 190 ms because catalog entries persist across process restarts (`bench/cold-start.log:12-18`, 10 runs, median 190 ms).
-   - Adversarial auditor confirms benchmark methodology and reproducibility.
-2. **Real Trade-Off (Both perspectives agree):**
-   - Local disk footprint grows by ~180 MB per replica and requires an explicit schema-versioned invalidation path on format upgrades (`specs/local-cache-v2/spec.md#storage-budget`). Both perspectives agree the trade-off is real and quantifiable.
-3. **Disputed Claim (Unresolved dispute preserved for human):**
-   - **Advocate claim:** WAL mode eliminates read contention under 64 concurrent workers (`bench/wal-read.log:4`).
-   - **Adversarial critique:** Benchmark tested read-only traffic; periodic writer checkpoints under 20% write load were never measured and risk tail-latency spikes above the 15 ms p99 constraint.
-   - **Router mediation:** Records the dispute verbatim without fabricating consensus and states what evidence would change the recommendation: a 10-minute mixed 80/20 read/write load test measuring p99 latency during forced WAL checkpoints.
-4. **Formal Audit Blocker (`contracts/audit-findings.md`):**
-   - **Blocker (`src/cache/sqlite-store.mjs:74`):** Corrupt cache file on unclean shutdown throws an unhandled `SQLITE_CORRUPT` exception during startup instead of deleting and rebuilding the cache, violating the crash-safe startup constraint.
-   - **Verdict:** `CHANGES_REQUESTED` (`audit_blockers: 1`, `audit_majors: 0`).
-
-### Governance Invariants Demonstrated
-
-- **Raw perspectives preserved before integrated receipt:** Both `advocate-perspective.md` and `adversarial-perspective.md` were committed beside `specs/local-cache-v2/spec.md` by the report author, verified (`verify`), and formally audited before integrated receipt admission.
-- **Mediation cannot clear an unresolved Blocker:** While `audit_blockers: 1` remained open, `rc-receipt.mjs` capped achieved assurance at `A1` and `rc-state.mjs` refused `AWAITING_REVIEW` (`ASSURANCE_GAP`). Router mediation preserved the Blocker in the Cross-Model Audit Ledger; the report author updated the candidate/decision report in `EXECUTING`, re-verified, and obtained a fresh `APPROVE` (`audit_blockers: 0`) from the sole formal auditor before reaching `A2`.
-- **Post-receipt Review Map adds no commit:** `rc-router` delivered the mediated `contracts/review-map.md` at `AWAITING_REVIEW` after integrated receipt admission with zero additional commits, keeping achieved assurance at `A2` and preserving single-auditor telemetry (`builders: [Builder-A]`, `reviewers: [Auditor-B]`).
-- **Evidence freshness on candidate change:** Verified by automated regression in `tests/rc-state.test.mjs` — when a post-audit commit modifies the candidate/report, `rc-state.mjs` resets achieved assurance to `A0` and blocks `AWAITING_REVIEW` until both perspectives are re-pinned to the new commit and re-audited.
-- **Missing perspective handling:** If the adversarial context is unreachable (`degraded_single_harness: true`), the review is reported incomplete (`audit_blockers: null`, `audit_majors: null`, achieved assurance capped at `A1`), the Review Map carries an explicit `ASSURANCE GAP` banner naming the missing adversarial perspective, and the gap never implies completion of the missing review work. Final adoption decision belongs to the human.
+1. **Pinned candidate and separate perspective artifacts (test-fixture helper + mechanical `--specs`):**
+   - Commits real candidate files (`src/cache-store.mjs` with an unhandled `SQLITE_CORRUPT` throw on line 3, and `bench/metrics.log` with 4 metric lines) to obtain a real git commit SHA (`candidateSha1`), then initializes `rc-state.mjs` with `--profile rcstack-engineering --playbook tradeoff-review --tier 2` (`base_sha === candidateSha1`) (`tests/rc-state.test.mjs:1396-1431`).
+   - Writes five feature-local documents beside `specs/cache-tradeoff/spec.md`: `research-brief.md`, `spec.md`, `advocate-perspective.md`, `adversarial-perspective.md`, and `decision-report.md` (`tests/rc-state.test.mjs:1433-1508`).
+   - The fixture artifacts include all four AC6 elements anchored to real files/lines:
+     - **Supported Benefit:** cold-start latency drop (`anchor: bench/metrics.log:1-2`);
+     - **Real Trade-Off:** `+180 MB` disk footprint per replica (`anchor: bench/metrics.log:3`), confirmed in both perspectives;
+     - **Disputed Claim:** read-only WAL concurrency benchmark vs. unmeasured mixed 80/20 checkpoint tail latency (`anchor: bench/metrics.log:4`);
+     - **Blocker:** unhandled `SQLITE_CORRUPT` startup exception (`anchor: src/cache-store.mjs:3`).
+   - Positive checks: `validateTradeoffFixture` returns `[]` and `node scripts/verify.mjs --specs <repo>/specs` exits `0` (`tests/rc-state.test.mjs:1510-1512`).
+   - **Negative fixture checks (`tests/rc-state.test.mjs:1514-1529`):** Confirms `validateTradeoffFixture` rejects missing anchors, out-of-bounds line anchors (`bench/metrics.log:99`), a mismatched `candidate_sha` in `adversarial-perspective.md`, and a missing `adversarial-perspective.md` file.
+2. **Blocker cap and resolution with simulated audit inputs (mechanical — `rc-receipt.mjs` + `rc-state.mjs`):**
+   - Commits v1 artifacts (`head1`) and admits a Work Receipt with **simulated** `audit_blockers: 1, audit_majors: 0`: `rc-state.mjs` caps `achieved_assurance` at `A1` and refuses `AWAITING_REVIEW` with `ASSURANCE_GAP` (`tests/rc-state.test.mjs:1531-1552`).
+   - Returns to `EXECUTING`, updates `src/cache-store.mjs` to rebuild on corrupt cache (`candidateSha2`), updates and re-pins `research-brief.md`, both perspectives, and `decision-report.md` to `candidateSha2`, re-validates with `validateTradeoffFixture` and `verify.mjs --specs`, commits `head2`, and admits a full-range integrated receipt (`candidateSha1..head2`) with **simulated** `audit_blockers: 0, audit_majors: 0` -> `achieved_assurance: "A2"` (`tests/rc-state.test.mjs:1554-1587`).
+3. **Post-receipt mediated report adds zero commits (test-fixture helper + mechanical `rc-state.mjs`):**
+   - Builds a mediated Review Map text citing `advocate-perspective.md` and `adversarial-perspective.md`, preserving Supported Benefit, Real Trade-Off, Disputed Claim, Condition to Change Recommendation, and Cross-Model Audit Ledger, and passes `validateMediatedReport` (`tests/rc-state.test.mjs:1589-1600`).
+   - Advances to `AWAITING_REVIEW` at `A2` without adding a commit: `git rev-parse HEAD === head2`, `git status --porcelain === ""`, and `rc-state.mjs reconcile` exits `0` (`tests/rc-state.test.mjs:1601-1605`).
+4. **Stale HEAD gate vs. procedural perspective pinning (mechanical vs. procedural distinction):**
+   - Commits a post-audit edit to `src/cache-store.mjs` (`tests/rc-state.test.mjs:1609`).
+   - `rc-state.mjs reconcile` exits `2` with `HEAD_MOVED`, `transition --to SHIPPED` fails with `ASSURANCE_GAP`, and returning through `EXECUTING -> VERIFYING -> AUDITING` without a fresh integrated receipt resets `achieved_assurance` to `A0` and refuses `AWAITING_REVIEW` with `ASSURANCE_GAP` (`tests/rc-state.test.mjs:1610-1624`).
+   - **Enforcement boundary:** `scripts/rc-state.mjs` enforces receipt/HEAD alignment only; it knows nothing about perspectives or `candidate_sha` headers. Re-pinning both perspectives to the new candidate is a **playbook-procedural requirement** (`skills/rc-router/playbooks/engineering/tradeoff-review.md:37`, `:42`) verified by the formal auditor in live runs (and checked on the fixture only by the test helper `validateTradeoffFixture`).
+5. **Tier 3 escalation (mechanical — `rc-state.mjs`):**
+   - `transition --to EXECUTING --escalate-tier 3` atomically persists `profile: "rcstack-engineering"`, `playbook: "security-critical"`, `risk_tier: 3`, `required_assurance: "A3"`, `achieved_assurance: "A0"`, and `escalated_from_tier: 2` (`tests/rc-state.test.mjs:1626-1634`).
+6. **Single-auditor and missing-perspective telemetry rules (mechanical — `rc-log.mjs`):**
+   - Appends a `tradeoff-review` row naming the report builder (`["Claude Fable 5.2"]`) and sole formal adversarial auditor (`["Gemini 4 Neon"]`) (`tests/rc-log.test.mjs:371-388`).
+   - Appends an honest degraded/missing-perspective row (`degraded_single_harness: true`, `reviewers: []`, `audit_accepted: {}`, `audit_dismissed: {}`, `achieved_assurance: "A1"`) (`tests/rc-log.test.mjs:390-409`).
+   - Rejects a degraded row claiming `A2`, a self-review row, and a row adding an unlisted `"Mediator"` key under `audit_accepted`, leaving existing log bytes untouched (`tests/rc-log.test.mjs:411-422`).

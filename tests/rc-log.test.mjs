@@ -344,3 +344,88 @@ describe('CLI', () => {
     assert.equal(cli(['--schema', path.join(SANDBOX, 'missing.json'), '--json', '{}']).status, 1);
   });
 });
+
+describe('v0.3.5 walkthrough telemetry fixtures (behavior-to-spec, tradeoff-review)', () => {
+  test('appends behavior-to-spec and single-auditor tradeoff-review rows through CLI, and enforces degraded/missing-perspective caps', () => {
+    const file = tmpFile();
+
+    // Walkthrough 2: behavior-to-spec under rcstack-research with simulated audit counts and distinct reviewer.
+    const b2sRow = event({
+      repo: 'sync-client',
+      branch: 'main',
+      profile: 'rcstack-research',
+      playbook: 'behavior-to-spec',
+      risk_tier: 2,
+      required_assurance: 'A2',
+      achieved_assurance: 'A2',
+      builders: ['Claude Fable 5.2'],
+      reviewers: ['Gemini 4 Neon'],
+      verify_attempts: 2,
+      audit_accepted: { 'Gemini 4 Neon': 1 },
+      audit_dismissed: {},
+    });
+    const b2sRes = cli(['--file', file, '--json', JSON.stringify(b2sRow)]);
+    assert.equal(b2sRes.status, 0, b2sRes.stdout + b2sRes.stderr);
+    assert.equal(b2sRes.json.status, 'APPENDED');
+
+    // Walkthrough 3: tradeoff-review records report builder and sole formal adversarial auditor (mediation adds no auditor).
+    const toRow = event({
+      repo: 'cache-tradeoff',
+      branch: 'main',
+      profile: 'rcstack-engineering',
+      playbook: 'tradeoff-review',
+      risk_tier: 2,
+      required_assurance: 'A2',
+      achieved_assurance: 'A2',
+      builders: ['Claude Fable 5.2'],
+      reviewers: ['Gemini 4 Neon'],
+      verify_attempts: 2,
+      audit_accepted: { 'Gemini 4 Neon': 1 },
+      audit_dismissed: {},
+    });
+    const toRes = cli(['--file', file, '--json', JSON.stringify(toRow)]);
+    assert.equal(toRes.status, 0, toRes.stdout + toRes.stderr);
+    assert.equal(toRes.json.status, 'APPENDED');
+
+    // Missing adversarial perspective / degraded single-harness run: honest A1 gap with empty reviewers is accepted.
+    const degradedToRow = event({
+      repo: 'cache-tradeoff',
+      branch: 'degraded-check',
+      profile: 'rcstack-engineering',
+      playbook: 'tradeoff-review',
+      risk_tier: 2,
+      required_assurance: 'A2',
+      achieved_assurance: 'A1',
+      builders: ['Claude Fable 5.2'],
+      reviewers: [],
+      degraded_single_harness: true,
+      verify_attempts: 1,
+      audit_accepted: {},
+      audit_dismissed: {},
+      overridden: true,
+    });
+    const degradedRes = cli(['--file', file, '--json', JSON.stringify(degradedToRow)]);
+    assert.equal(degradedRes.status, 0, degradedRes.stdout + degradedRes.stderr);
+    assert.equal(degradedRes.json.status, 'APPENDED');
+
+    // Rejects invalid degraded A2 claim, self-review, and cross-profile misuse without modifying existing log bytes.
+    const beforeBytes = fs.readFileSync(file);
+    for (const badRow of [
+      { ...degradedToRow, achieved_assurance: 'A2' },
+      { ...toRow, reviewers: ['Claude Fable 5.2'], audit_accepted: { 'Claude Fable 5.2': 1 } },
+      { ...b2sRow, profile: 'rcstack-engineering' },
+      { ...toRow, audit_accepted: { 'Gemini 4 Neon': 1, Mediator: 1 } },
+    ]) {
+      const rej = cli(['--file', file, '--json', JSON.stringify(badRow)]);
+      assert.equal(rej.status, 1);
+      assert.equal(rej.json.status, 'REJECTED');
+    }
+    assert.deepEqual(fs.readFileSync(file), beforeBytes, 'rejected rows must not alter telemetry log');
+
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map((r) => r.playbook), ['behavior-to-spec', 'tradeoff-review', 'tradeoff-review']);
+    assert.deepEqual(rows[1].reviewers, ['Gemini 4 Neon']);
+    assert.deepEqual(rows[2].reviewers, []);
+  });
+});
