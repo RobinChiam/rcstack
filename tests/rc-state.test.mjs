@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
+import { sameModel } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
 const VERIFY_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/verify.mjs');
@@ -1632,5 +1633,554 @@ describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) walkthrough fi
     assert.equal(escalated.required_assurance, 'A3');
     assert.equal(escalated.achieved_assurance, 'A0');
     assert.equal(escShown.escalated_from_tier, 2);
+  });
+});
+
+// ------------------------------------------------------------------------------------------
+// Test-only fixture validators for v0.3.6 walkthrough behavioral checks (AC5, AC6, AC7, AC8, AC9).
+// IMPORTANT: These helpers live in tests/ only and are NOT production enforcement scripts.
+// Scripts enforce state/HEAD alignment, receipt gates, and consensus telemetry identities;
+// document structure, taste-evidence limits, blind rounds, and renderer checks remain
+// playbook-procedural and independent-audit responsibilities.
+// ------------------------------------------------------------------------------------------
+
+function validateTasteFixture(repo, featureDir) {
+  const errors = [];
+  const guidePath = path.join(repo, featureDir, 'taste-guide.md');
+  const appPath = path.join(repo, featureDir, 'application-check.md');
+  if (!fs.existsSync(guidePath)) return [`missing ${featureDir}/taste-guide.md`];
+  if (!fs.existsSync(appPath)) return [`missing ${featureDir}/application-check.md`];
+
+  const guide = fs.readFileSync(guidePath, 'utf8');
+  const blocks = guide.split(/(?=^### T-\d{3}\b)/m).filter((b) => /^### T-\d{3}\b/.test(b));
+  if (blocks.length === 0) errors.push('taste-guide.md contains no T-NNN principle sections');
+
+  const ids = new Set();
+  const extractedScreens = new Set();
+  const extractMatch = /^Extraction Scope:\s*(.+)$/m.exec(guide);
+  if (extractMatch) {
+    for (const s of extractMatch[1].split(',').map((x) => x.trim()).filter(Boolean)) extractedScreens.add(s);
+  }
+
+  for (const block of blocks) {
+    const id = /^### (T-\d{3})\b/.exec(block)[1];
+    if (ids.has(id)) errors.push(`duplicate principle id ${id}`);
+    ids.add(id);
+
+    const anchorMatch = /^- Reference Anchor:\s*(.+)$/m.exec(block);
+    if (!anchorMatch) errors.push(`${id}: missing Reference Anchor`);
+    else errors.push(...validateAnchor(repo, anchorMatch[1]).map((e) => `${id}: ${e}`));
+
+    const scopeMatch = /^- Evidence Scope:\s*(.+)$/m.exec(block);
+    const scope = scopeMatch ? scopeMatch[1].trim().toLowerCase() : '';
+    if (!scope) errors.push(`${id}: missing Evidence Scope`);
+
+    const rationaleMatch = /^- Rationale Label:\s*(observed|documented|inferred)\b/mi.exec(block);
+    if (!rationaleMatch) errors.push(`${id}: missing Rationale Label (observed|documented|inferred)`);
+
+    // Static screenshot evidence cannot establish observed motion, keyboard, or responsive behavior (AC6).
+    if (scope.includes('static-screenshot') && /^- Observation:.*\b(animation|motion|transition|keyboard|responsive)\b/im.test(block)) {
+      if (!/unknown|not established/i.test(block)) {
+        errors.push(`${id}: static-screenshot evidence cannot claim observed motion/keyboard/responsive behavior`);
+      }
+    }
+
+    for (const field of ['Benefit:', 'Cost / Trade-Off:', 'Applicable Context:', 'Do Not Apply When:', 'Example:', 'Counterexample:', 'Target Adaptation:']) {
+      if (!block.includes(`- ${field}`)) errors.push(`${id}: missing "- ${field}"`);
+    }
+  }
+
+  const app = fs.readFileSync(appPath, 'utf8');
+  const caseMatch = /^Application Case:\s*(.+)$/m.exec(app);
+  if (!caseMatch) {
+    errors.push('application-check.md missing Application Case');
+  } else if (extractedScreens.has(caseMatch[1].trim())) {
+    errors.push(`application-check.md must use a case excluded from extraction (got "${caseMatch[1].trim()}")`);
+  }
+  const citedIds = [...app.matchAll(/\b(T-\d{3})\b/g)].map((m) => m[1]);
+  if (citedIds.length === 0) errors.push('application-check.md cites no T-NNN principles');
+  for (const cid of citedIds) {
+    if (!ids.has(cid)) errors.push(`application-check.md references unknown principle ${cid}`);
+  }
+  return errors;
+}
+
+/**
+ * Test-only model of the consensus playbook's non-greedy panel preflight search (AC7, AC8):
+ * finds a complete eligible assignment for 3 seats + 1 sole formal auditor from the report
+ * author's review_matrix, preferring provider diversity only among eligible assignments.
+ */
+function preflightConsensusPanel({ seatChains, reviewMatrix, availableModels, providerOf = {} }) {
+  const isAvailable = (m) => availableModels.some((live) => sameModel(live, m));
+  const seats = ['deep_grounding', 'systems_research', 'architect_blueprint'];
+  const eligible = [];
+
+  function search(idx, chosen) {
+    if (idx === seats.length) {
+      const reportAuthor = chosen.architect_blueprint;
+      const entry = Object.entries(reviewMatrix).find(([k]) => sameModel(k, reportAuthor))?.[1];
+      if (!entry) return;
+      const auditorChain = [entry.primary, entry.fallback].filter(Boolean);
+      for (const auditor of auditorChain) {
+        if (!isAvailable(auditor)) continue;
+        if (Object.values(chosen).some((p) => sameModel(p, auditor))) continue;
+        const providers = new Set(Object.values(chosen).map((m) => providerOf[m]).filter(Boolean));
+        eligible.push({ panel: { ...chosen }, auditor, providerCount: providers.size });
+        break;
+      }
+      return;
+    }
+    const seat = seats[idx];
+    for (const candidate of seatChains[seat] ?? []) {
+      if (!isAvailable(candidate)) continue;
+      if (Object.values(chosen).some((p) => sameModel(p, candidate))) continue;
+      chosen[seat] = candidate;
+      search(idx + 1, chosen);
+      delete chosen[seat];
+    }
+  }
+  search(0, {});
+  if (eligible.length === 0) return null;
+  eligible.sort((a, b) => b.providerCount - a.providerCount);
+  return eligible[0];
+}
+
+const CONSENSUS_OUTCOMES = new Set(['unanimous', 'conditional', 'majority-with-dissent', 'unresolved']);
+const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+
+function validateConsensusFixture(repo, featureDir, { expectedBriefDigest }) {
+  const errors = [];
+  const positionsPath = path.join(repo, featureDir, 'consensus-positions.md');
+  const reportPath = path.join(repo, featureDir, 'consensus-report.md');
+  if (!fs.existsSync(positionsPath)) return [`missing ${featureDir}/consensus-positions.md`];
+  if (!fs.existsSync(reportPath)) return [`missing ${featureDir}/consensus-report.md`];
+
+  const posText = fs.readFileSync(positionsPath, 'utf8');
+  const repText = fs.readFileSync(reportPath, 'utf8');
+  if (UUID_RE.test(posText) || UUID_RE.test(repText)) {
+    errors.push('machine-specific UUID/connection ID persisted in consensus documents');
+  }
+  for (const [label, txt] of [['consensus-positions.md', posText], ['consensus-report.md', repText]]) {
+    const m = /^brief_digest:\s*(\S+)$/m.exec(txt);
+    if (!m || m[1] !== expectedBriefDigest) {
+      errors.push(`${label}: brief_digest mismatch (expected ${expectedBriefDigest}, got ${m?.[1] ?? 'missing'})`);
+    }
+  }
+  for (const heading of ['## Round 1: Blind Initial Positions', '## Round 2: Challenge Round', '## Final Positions']) {
+    if (!posText.includes(heading)) errors.push(`consensus-positions.md missing "${heading}"`);
+  }
+
+  const members = [...posText.matchAll(/^- (M\d+)\s*\|\s*seat=([a-z_]+)\s*\|\s*actual_model=([^|\n]+)\s*\|\s*final_stance=([^\n]+)$/gm)].map((m) => ({
+    id: m[1],
+    seat: m[2],
+    model: m[3].trim(),
+    stance: m[4].trim(),
+  }));
+  const distinct = [];
+  for (const m of members) {
+    if (!distinct.some((seen) => sameModel(seen, m.model))) distinct.push(m.model);
+  }
+  if (distinct.length < 3) errors.push(`fewer than 3 identity-distinct participants (got ${distinct.length})`);
+
+  const outcomeMatch = /^outcome:\s*(\S+)$/m.exec(repText);
+  const outcome = outcomeMatch ? outcomeMatch[1] : '';
+  if (!CONSENSUS_OUTCOMES.has(outcome)) {
+    errors.push(`invalid consensus outcome "${outcome}"`);
+  } else if (outcome === 'unanimous') {
+    const stances = new Set(members.map((m) => m.stance));
+    if (stances.size > 1) errors.push('outcome "unanimous" claimed while participants hold differing final stances');
+  } else if (outcome === 'majority-with-dissent' && !/## Minority Dissent/i.test(repText)) {
+    errors.push('majority-with-dissent report must preserve "## Minority Dissent"');
+  } else if (outcome === 'conditional' && !/## Conditions/i.test(repText)) {
+    errors.push('conditional report must state "## Conditions"');
+  }
+  return errors;
+}
+
+function writeRepoFile(repo, rel, content) {
+  const full = path.join(repo, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+}
+
+describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthrough fixtures, freshness, blockers, and escalation', () => {
+  test('artifact-build T2 state enforces blocker caps, stale HEAD reset, and Tier 3 escalation (AC2, AC5, AC9)', () => {
+    const f = fixture();
+    const baseSha = f.base;
+    const initRes = ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'artifact-build', '--tier', '2', '--goal', 'Deliver verified retry-delay HTML/SVG explainer');
+    const shown = ok(f, 'show', '--json');
+    assert.equal(shown.profile, 'rcstack-engineering');
+    assert.equal(shown.playbook, 'artifact-build');
+    assert.equal(initRes.required_assurance, 'A2');
+
+    const html = '<!doctype html><title>Retry</title><svg></svg>\n';
+    const sha = crypto.createHash('sha256').update(html).digest('hex');
+    writeRepoFile(f.repo, 'artifacts/README.md', '# Artifacts\n- `artifacts/retry/index.html`\n');
+    writeRepoFile(f.repo, 'artifacts/retry/index.html', html);
+    writeRepoFile(f.repo, 'specs/retry-explainer/spec.md', '# Spec: Retry Explainer\n');
+    writeRepoFile(f.repo, 'specs/retry-explainer/artifact-verification.md', `output_sha256: ${sha}\nrenderer_evidence: recorded\nindependent_review: completed\n`);
+    assert.equal(runVerifySpecs(f.repo).status, 0);
+
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'artifact candidate v1');
+    const head1 = git(f.repo, 'rev-parse', 'HEAD');
+
+    let rev = move(f, 'RESEARCHING', initRes.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+    rev = move(f, 'VERIFYING', rev).rev;
+
+    // Simulated auditor Blocker caps achieved assurance at A1 and blocks AWAITING_REVIEW.
+    const artFiles = [
+      'artifacts/README.md',
+      'artifacts/retry/index.html',
+      'specs/retry-explainer/artifact-verification.md',
+      'specs/retry-explainer/spec.md',
+    ];
+    const blockedReceipt = writeReceipt(f, baseSha, head1, artFiles, {
+      slice: 'artifact-build candidate v1',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 1,
+      audit_majors: 0,
+    });
+    const capped = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    assert.equal(capped.achieved_assurance, 'A1');
+    const refused = run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(capped.rev));
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /ASSURANCE_GAP/);
+
+    // Repair artifact + verification digest, re-admit clean integrated receipt (simulated 0 blockers) -> A2.
+    rev = move(f, 'EXECUTING', capped.rev).rev;
+    const htmlV2 = '<!doctype html><title>Retry v2</title><svg></svg>\n';
+    const shaV2 = crypto.createHash('sha256').update(htmlV2).digest('hex');
+    writeRepoFile(f.repo, 'artifacts/retry/index.html', htmlV2);
+    writeRepoFile(f.repo, 'specs/retry-explainer/artifact-verification.md', `output_sha256: ${shaV2}\nrenderer_evidence: recorded\nindependent_review: completed\n`);
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'artifact candidate v2');
+    const head2 = git(f.repo, 'rev-parse', 'HEAD');
+
+    const cleanReceipt = writeReceipt(f, baseSha, head2, artFiles, {
+      slice: 'artifact-build integrated v2',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    assert.equal(audited.achieved_assurance, 'A2');
+    const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
+    assert.equal(awaiting.achieved_assurance, 'A2');
+
+    // Post-audit commit moves HEAD -> reconcile reports drift and assurance resets to A0; Tier 3 escalation persists security-critical.
+    commitFile(f.repo, 'artifacts/retry/index.html', '<!doctype html><title>Unverified edit</title>\n', 'post-audit edit');
+    const drift = run(f, 'reconcile');
+    assert.equal(drift.status, 2);
+    assert.deepEqual(drift.json.drift.map((d) => d.code), ['HEAD_MOVED']);
+    const escalated = move(f, 'EXECUTING', awaiting.rev, '--escalate-tier', '3');
+    const escShown = ok(f, 'show', '--json');
+    assert.equal(escShown.profile, 'rcstack-engineering');
+    assert.equal(escShown.playbook, 'security-critical');
+    assert.equal(escalated.risk_tier, 3);
+    assert.equal(escalated.required_assurance, 'A3');
+    assert.equal(escalated.achieved_assurance, 'A0');
+  });
+
+  test('acquire-taste T2 fixture validates anchored T-NNN principles, static-screenshot motion limits, and excluded application check (AC6)', () => {
+    const f = fixture();
+    const baseSha = f.base;
+    const initRes = ok(f, 'init', '--profile', 'rcstack-research', '--playbook', 'acquire-taste', '--tier', '2', '--goal', 'Extract design principles from admired workspace UI');
+    const shown = ok(f, 'show', '--json');
+    assert.equal(shown.profile, 'rcstack-research');
+    assert.equal(shown.playbook, 'acquire-taste');
+    assert.equal(initRes.required_assurance, 'A2');
+
+    writeRepoFile(
+      f.repo,
+      'specs/dashboard-taste/reference-notes.md',
+      [
+        '# Reference Notes (Pinned Capture 2026-12-08)',
+        'Line 2: Static screenshot of Workspace Overview shows a single high-contrast primary action and muted secondary badges.',
+        'Line 3: Public style guide documents an 8px spacing rhythm and explicit tabular numerals in metric cards.',
+        'Line 4: Motion, focus order, and narrow-viewport reflow are NOT observable from the static screenshot (status: unknown).',
+        '',
+      ].join('\n'),
+    );
+    writeRepoFile(f.repo, 'specs/dashboard-taste/spec.md', '# Spec: Dashboard Taste Analysis\n');
+    const validGuide = [
+      '# Taste Guide',
+      'Extraction Scope: workspace-overview, project-list',
+      '',
+      '### T-001 — Single Primary Action Per Surface',
+      '- Reference Anchor: specs/dashboard-taste/reference-notes.md:2',
+      '- Evidence Scope: static-screenshot',
+      '- Observation: One filled accent button appears in the top header while sibling controls stay neutral.',
+      '- Rationale Label: inferred',
+      '- Benefit: Clarifies the default next step for scanning users.',
+      '- Cost / Trade-Off: Slows expert users who frequently trigger two equally weighted actions.',
+      '- Applicable Context: Primary task headers with one dominant workflow.',
+      '- Do Not Apply When: Split decision toolbars where approve and reject carry equal urgency.',
+      '- Example: Keep "Create Release" solid accent and "Export JSON" subtle neutral.',
+      '- Counterexample: (Hypothetical) Styling Save, Export, and Delete with identical solid accent fills.',
+      '- Target Adaptation: Apply to Settings header and verify via visual review of action contrast.',
+      '',
+      '### T-002 — Tabular Numerals on Aligned Metrics',
+      '- Reference Anchor: specs/dashboard-taste/reference-notes.md:3',
+      '- Evidence Scope: documented-style-guide',
+      '- Observation: Metric summaries specify tabular numerals on an 8px spacing grid.',
+      '- Rationale Label: documented',
+      '- Benefit: Keeps multi-row numbers vertically aligned for rapid comparison.',
+      '- Cost / Trade-Off: Slightly wider horizontal footprint in narrow badges.',
+      '- Applicable Context: Numeric tables and KPI cards.',
+      '- Do Not Apply When: Running prose paragraphs.',
+      '- Example: Use tabular numerals in billing usage tables.',
+      '- Counterexample: (Hypothetical) Proportional digits jittering across stacked latency rows.',
+      '- Target Adaptation: Enable tabular-nums on numeric columns in Billing Usage and inspect alignment.',
+      '',
+    ].join('\n');
+    const validApp = [
+      '# Application Check',
+      'Application Case: settings-billing',
+      '',
+      '- Decision 1 (T-001): Keep "Update Plan" as the sole primary accent button; demote "Download Invoice" to neutral.',
+      '- Decision 2 (T-002): Render invoice amounts with tabular numerals for vertical scanning.',
+      '- Exception: Cancellation confirmation dialog retains a distinct destructive control outside T-001.',
+      '',
+    ].join('\n');
+    writeRepoFile(f.repo, 'specs/dashboard-taste/taste-guide.md', validGuide);
+    writeRepoFile(f.repo, 'specs/dashboard-taste/application-check.md', validApp);
+
+    assert.equal(runVerifySpecs(f.repo).status, 0);
+    assert.deepEqual(validateTasteFixture(f.repo, 'specs/dashboard-taste'), []);
+
+    // Negative checks (AC6): broken anchor, unsupported observed motion from static screenshot, reused extraction screen, unknown T-NNN.
+    writeRepoFile(f.repo, 'specs/dashboard-taste/taste-guide.md', validGuide.replace('reference-notes.md:2', 'reference-notes.md:99'));
+    assert.match(validateTasteFixture(f.repo, 'specs/dashboard-taste').join('\n'), /T-001: anchor.*out of bounds/);
+
+    writeRepoFile(
+      f.repo,
+      'specs/dashboard-taste/taste-guide.md',
+      validGuide.replace(
+        'One filled accent button appears in the top header while sibling controls stay neutral.',
+        'Smooth 180ms spring animation transitions the header button on hover.',
+      ),
+    );
+    assert.match(
+      validateTasteFixture(f.repo, 'specs/dashboard-taste').join('\n'),
+      /static-screenshot evidence cannot claim observed motion/,
+    );
+
+    writeRepoFile(f.repo, 'specs/dashboard-taste/taste-guide.md', validGuide);
+    writeRepoFile(f.repo, 'specs/dashboard-taste/application-check.md', validApp.replace('settings-billing', 'workspace-overview'));
+    assert.match(validateTasteFixture(f.repo, 'specs/dashboard-taste').join('\n'), /excluded from extraction/);
+
+    writeRepoFile(f.repo, 'specs/dashboard-taste/application-check.md', validApp.replace('T-002', 'T-999'));
+    assert.match(validateTasteFixture(f.repo, 'specs/dashboard-taste').join('\n'), /unknown principle T-999/);
+
+    // Restore valid docs, commit, admit simulated A2 integrated receipt, and close.
+    writeRepoFile(f.repo, 'specs/dashboard-taste/application-check.md', validApp);
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'acquire-taste guide and application check');
+    const head = git(f.repo, 'rev-parse', 'HEAD');
+
+    let rev = move(f, 'RESEARCHING', initRes.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+    rev = move(f, 'VERIFYING', rev).rev;
+    const tasteFiles = [
+      'specs/dashboard-taste/application-check.md',
+      'specs/dashboard-taste/reference-notes.md',
+      'specs/dashboard-taste/spec.md',
+      'specs/dashboard-taste/taste-guide.md',
+    ];
+    const receipt = writeReceipt(f, baseSha, head, tasteFiles, {
+      slice: 'acquire-taste integrated',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', receipt);
+    assert.equal(audited.achieved_assurance, 'A2');
+    const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
+    const shipped = move(f, 'SHIPPED', awaiting.rev);
+    const closeRes = ok(f, 'close', '--expected-rev', String(shipped.rev));
+    assert.equal(closeRes.status, 'OK');
+    assert.equal(closeRes.phase, 'CLOSED');
+  });
+
+  test('consensus T2 fixture validates non-greedy panel preflight, 4 outcome labels, brief-change invalidation, blocker gate, and zero-commit Review Map (AC7, AC8, AC9)', () => {
+    // 1. Non-greedy panel preflight (test-only model of playbook rule):
+    const seatChains = {
+      deep_grounding: ['Model-A', 'Model-B'],
+      systems_research: ['Model-A'],
+      architect_blueprint: ['Model-C'],
+    };
+    const reviewMatrix = {
+      'Model-C': { primary: 'Model-A', fallback: 'Model-D' },
+    };
+    const solved = preflightConsensusPanel({
+      seatChains,
+      reviewMatrix,
+      availableModels: ['Model-A', 'Model-B', 'Model-C', 'Model-D'],
+      providerOf: { 'Model-A': 'prov1', 'Model-B': 'prov2', 'Model-C': 'prov3', 'Model-D': 'prov1' },
+    });
+    assert.ok(solved, 'non-greedy combination search must find an eligible 3+1 assignment');
+    assert.equal(solved.panel.deep_grounding, 'Model-B');
+    assert.equal(solved.panel.systems_research, 'Model-A');
+    assert.equal(solved.panel.architect_blueprint, 'Model-C');
+    assert.equal(solved.auditor, 'Model-D', 'auditor must exclude all panel members even when primary collides with panel');
+
+    const collided = preflightConsensusPanel({
+      seatChains: {
+        deep_grounding: ['Claude Fable 5.2'],
+        systems_research: ['claude-fable-5-2'],
+        architect_blueprint: ['GPT 6.2 Astra'],
+      },
+      reviewMatrix: { 'GPT 6.2 Astra': { primary: 'Claude Opus 5.5', fallback: 'Gemini 4 Neon' } },
+      availableModels: ['Claude Fable 5.2', 'GPT 6.2 Astra', 'Claude Opus 5.5'],
+    });
+    assert.equal(collided, null, 'alias collision must not create a third distinct seat');
+
+    // 2. Consensus T2 state + deterministic simulated fixtures across all 4 outcome labels (live 3-model deliberation is separate).
+    const f = fixture();
+    const baseSha = f.base;
+    const initRes = ok(f, 'init', '--profile', 'rcstack-research', '--playbook', 'consensus', '--tier', '2', '--goal', 'Deliberate caching architecture across three distinct models');
+    const shown = ok(f, 'show', '--json');
+    assert.equal(shown.profile, 'rcstack-research');
+    assert.equal(shown.playbook, 'consensus');
+    assert.equal(initRes.required_assurance, 'A2');
+
+    const briefText = '# Research Brief: Cache Strategy\nQuestion: Adopt write-through or write-behind?\nBudget: 1 blind round + 1 challenge round.\n';
+    const briefDigest = crypto.createHash('sha256').update(briefText).digest('hex').slice(0, 16);
+    writeRepoFile(f.repo, 'specs/cache-consensus/spec.md', '# Spec: Cache Consensus\n');
+    writeRepoFile(f.repo, 'specs/cache-consensus/research-brief.md', briefText);
+
+    const makePositions = (stances, { digest = briefDigest, extra = '' } = {}) =>
+      [
+        '# Consensus Positions (Simulated Deterministic Fixture)',
+        `brief_digest: ${digest}`,
+        '',
+        '## Round 1: Blind Initial Positions',
+        '- M1 initial: write-through (preserves durability)',
+        '- M2 initial: write-through (simpler recovery)',
+        '- M3 initial: write-behind (lower write latency)',
+        '',
+        '## Round 2: Challenge Round',
+        '- M1 challenges M3 on crash-loss window; M3 challenges M1 on p99 write latency.',
+        '',
+        '## Final Positions',
+        `- M1 | seat=deep_grounding | actual_model=Gemini 4 Neon | final_stance=${stances[0]}`,
+        `- M2 | seat=systems_research | actual_model=GPT 6.2 Astra | final_stance=${stances[1]}`,
+        `- M3 | seat=architect_blueprint | actual_model=Claude Fable 5.2 | final_stance=${stances[2]}`,
+        extra,
+      ].join('\n');
+
+    const outcomeCases = [
+      {
+        outcome: 'unanimous',
+        stances: ['write-through', 'write-through', 'write-through'],
+        body: '# Consensus Report\nbrief_digest: ' + briefDigest + '\noutcome: unanimous\nAll three participants converged on write-through.\n',
+      },
+      {
+        outcome: 'conditional',
+        stances: ['write-through-with-batching', 'write-through-with-batching', 'write-through-with-batching'],
+        body: '# Consensus Report\nbrief_digest: ' + briefDigest + '\noutcome: conditional\n## Conditions\nRequire p99 write benchmark < 15ms.\n',
+      },
+      {
+        outcome: 'majority-with-dissent',
+        stances: ['write-through', 'write-through', 'write-behind'],
+        body: '# Consensus Report\nbrief_digest: ' + briefDigest + '\noutcome: majority-with-dissent\n## Minority Dissent\nM3 retains write-behind due to burst write latency.\n',
+      },
+      {
+        outcome: 'unresolved',
+        stances: ['write-through', 'write-behind', 'defer-for-benchmark'],
+        body: '# Consensus Report\nbrief_digest: ' + briefDigest + '\noutcome: unresolved\nMaterial latency benchmark missing.\n',
+      },
+    ];
+    for (const c of outcomeCases) {
+      writeRepoFile(f.repo, 'specs/cache-consensus/consensus-positions.md', makePositions(c.stances));
+      writeRepoFile(f.repo, 'specs/cache-consensus/consensus-report.md', c.body);
+      assert.deepEqual(validateConsensusFixture(f.repo, 'specs/cache-consensus', { expectedBriefDigest: briefDigest }), [], c.outcome);
+    }
+
+    // Negative checks: changed brief invalidates positions, false unanimity caught, UUID connection ID caught.
+    writeRepoFile(f.repo, 'specs/cache-consensus/consensus-positions.md', makePositions(['write-through', 'write-through', 'write-behind'], { digest: 'deadbeef00000000' }));
+    assert.match(validateConsensusFixture(f.repo, 'specs/cache-consensus', { expectedBriefDigest: briefDigest }).join('\n'), /brief_digest mismatch/);
+
+    writeRepoFile(f.repo, 'specs/cache-consensus/consensus-positions.md', makePositions(['write-through', 'write-through', 'write-behind']));
+    writeRepoFile(f.repo, 'specs/cache-consensus/consensus-report.md', `# Consensus Report\nbrief_digest: ${briefDigest}\noutcome: unanimous\n`);
+    assert.match(validateConsensusFixture(f.repo, 'specs/cache-consensus', { expectedBriefDigest: briefDigest }).join('\n'), /differing final stances/);
+
+    writeRepoFile(
+      f.repo,
+      'specs/cache-consensus/consensus-positions.md',
+      makePositions(['write-through', 'write-through', 'write-through'], { extra: 'provider_instance: 12345678-1234-1234-1234-123456789abc\n' }),
+    );
+    assert.match(validateConsensusFixture(f.repo, 'specs/cache-consensus', { expectedBriefDigest: briefDigest }).join('\n'), /UUID/);
+
+    // Finalize valid majority-with-dissent fixture and prove formal auditor Blocker cannot be voted away, then resolve to A2 with zero-commit Review Map.
+    writeRepoFile(f.repo, 'specs/cache-consensus/consensus-positions.md', makePositions(['write-through', 'write-through', 'write-behind']));
+    writeRepoFile(
+      f.repo,
+      'specs/cache-consensus/consensus-report.md',
+      `# Consensus Report\nbrief_digest: ${briefDigest}\noutcome: majority-with-dissent\n## Minority Dissent\nM3 preserves burst-latency objection.\n`,
+    );
+    assert.equal(runVerifySpecs(f.repo).status, 0);
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'consensus report v1');
+    const head1 = git(f.repo, 'rev-parse', 'HEAD');
+
+    let rev = move(f, 'RESEARCHING', initRes.rev).rev;
+    rev = move(f, 'PLANNING', rev).rev;
+    rev = move(f, 'EXECUTING', rev).rev;
+    rev = move(f, 'VERIFYING', rev).rev;
+
+    const conFiles = [
+      'specs/cache-consensus/consensus-positions.md',
+      'specs/cache-consensus/consensus-report.md',
+      'specs/cache-consensus/research-brief.md',
+      'specs/cache-consensus/spec.md',
+    ];
+    const blockedReceipt = writeReceipt(f, baseSha, head1, conFiles, {
+      slice: 'consensus v1 with formal blocker',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 1,
+      audit_majors: 0,
+    });
+    const blocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    assert.equal(blocked.achieved_assurance, 'A1');
+    assert.equal(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(blocked.rev)).status, 1);
+
+    rev = move(f, 'EXECUTING', blocked.rev).rev;
+    writeRepoFile(
+      f.repo,
+      'specs/cache-consensus/consensus-report.md',
+      `# Consensus Report\nbrief_digest: ${briefDigest}\noutcome: majority-with-dissent\n## Minority Dissent\nM3 preserves burst-latency objection with evidence citation.\n`,
+    );
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'consensus report v2 resolving formal blocker');
+    const head2 = git(f.repo, 'rev-parse', 'HEAD');
+
+    const cleanReceipt = writeReceipt(f, baseSha, head2, conFiles, {
+      slice: 'consensus integrated v2',
+      verify_cmd: 'node scripts/verify.mjs --specs specs',
+      checks_passed: ['mechanical', 'behavioral'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    rev = move(f, 'VERIFYING', rev).rev;
+    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    assert.equal(audited.achieved_assurance, 'A2');
+    const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
+    assert.equal(awaiting.achieved_assurance, 'A2');
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD'), head2, 'post-receipt mediated Review Map adds zero commits');
+    assert.equal(run(f, 'reconcile').status, 0);
+    const shipped = move(f, 'SHIPPED', awaiting.rev);
+    const closeRes = ok(f, 'close', '--expected-rev', String(shipped.rev));
+    assert.equal(closeRes.status, 'OK');
+    assert.equal(closeRes.phase, 'CLOSED');
   });
 });

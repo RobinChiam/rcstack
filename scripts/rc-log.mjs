@@ -27,6 +27,15 @@ function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+/** Count models in `list` that are distinct under `sameModel` identity semantics. */
+function distinctModelCount(list) {
+  const unique = [];
+  for (const name of list) {
+    if (!unique.some((seen) => sameModel(seen, name))) unique.push(name);
+  }
+  return unique.length;
+}
+
 /**
  * True when every builder was reviewed by at least one model other than itself. Models are
  * compared by identity, not spelling: a display name and its catalog id are the same model.
@@ -57,12 +66,33 @@ export function semanticErrors(event) {
         errors.push(`degraded_single_harness run must have empty ${field} (no independent audit ran)`);
       }
     }
-  } else if (overlap.length > 0) {
+  } else if (overlap.length > 0 && event.playbook !== 'consensus') {
     if (event.builders.length === 1) {
       errors.push(`self-review: "${overlap[0]}" is the sole builder and is also listed as a reviewer (reviewer != builder)`);
     } else if (!independentlyReviewed(event)) {
       const alone = event.builders.filter((b) => !event.reviewers.some((r) => !sameModel(r, b)));
       errors.push(`self-review: no reviewer other than itself for builder(s) ${alone.map((b) => `"${b}"`).join(', ')}`);
+    }
+  }
+
+  // Consensus-specific semantic validation (DEC-035): checks declared contributor identities and
+  // sole-auditor separation without claiming to prove live subagent execution, seat occupancy,
+  // or blind rounds. A below-minimum participant attempt is incomplete and must not be logged as
+  // a completed consensus run; degraded single-harness runs keep the zero-reviewer / <=A1 cap.
+  if (event.playbook === 'consensus') {
+    const distinctBuilders = distinctModelCount(event.builders);
+    if (distinctBuilders < 3) {
+      errors.push(`consensus requires at least 3 identity-distinct contributors in builders (got ${distinctBuilders})`);
+    }
+    if (!event.degraded_single_harness) {
+      if (event.reviewers.length !== 1) {
+        errors.push(`consensus requires exactly 1 formal reviewer on a non-degraded audited run (got ${event.reviewers.length})`);
+      }
+      if (overlap.length > 0) {
+        errors.push(
+          `consensus forbids contributor/reviewer overlap: ${overlap.map((b) => `"${b}"`).join(', ')} contributed to the panel/report and cannot serve as formal auditor`,
+        );
+      }
     }
   }
 

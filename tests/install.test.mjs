@@ -245,9 +245,9 @@ describe('--from-local promote', () => {
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist')).sort(), ['bin', 'contracts', 'defaults', 'rules', 'scripts', 'skills'], 'specs/, docs/ and tests/ are source-only');
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist', 'skills')).sort(), [...SKILLS].sort());
     assert.deepEqual(fs.readdirSync(path.join(rc, 'dist', 'defaults', 'profiles')).sort(), [MAIN_PROFILE, 'schema.json'].sort());
-    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'engineering')).length, 10);
+    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'engineering')).length, 11);
     assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'study')).length, 4);
-    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'research')).length, 3);
+    assert.equal(fs.readdirSync(path.join(rc, 'dist', 'skills', 'rc-router', 'playbooks', 'research')).length, 5);
     for (const rel of [
       'rules/study.md',
       'contracts/work-receipt.md',
@@ -256,7 +256,10 @@ describe('--from-local promote', () => {
       'skills/rc-router/playbooks/engineering/project-planning.md',
       'skills/rc-router/playbooks/engineering/tool-iterate.md',
       'skills/rc-router/playbooks/engineering/tradeoff-review.md',
+      'skills/rc-router/playbooks/engineering/artifact-build.md',
       'skills/rc-router/playbooks/research/behavior-to-spec.md',
+      'skills/rc-router/playbooks/research/acquire-taste.md',
+      'skills/rc-router/playbooks/research/consensus.md',
     ]) {
       assert.equal(fs.readFileSync(path.join(rc, 'dist', rel), 'utf8'), fs.readFileSync(path.join(ROOT, rel), 'utf8'), rel);
     }
@@ -1412,6 +1415,59 @@ describe('source-only root /tools/ exclusion in install and release packaging (D
     assert.doesNotMatch(listing.stdout, /\/tools\//, 'release archive excludes root tools/');
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/tool-iterate\.md/);
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/tradeoff-review\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/artifact-build\.md/);
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/behavior-to-spec\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/acquire-taste\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/consensus\.md/);
+  });
+});
+
+describe('custom root artifacts/ exclusion in install and release packaging (DEC-033, AC3)', () => {
+  test('hostile custom root artifacts/ is excluded from installed dist/ and release archives while shipping v0.3.6 playbooks', () => {
+    const { repo } = createTaggedRepo(TAG, (dir) => {
+      // Populate hostile custom root artifacts/ before committing and tagging so even tracked custom root artifacts stay outside release packaging.
+      const artifactsDir = path.join(dir, 'artifacts');
+      fs.mkdirSync(path.join(artifactsDir, 'retry-explainer'), { recursive: true });
+      fs.mkdirSync(path.join(artifactsDir, 'playbooks/engineering'), { recursive: true });
+      fs.writeFileSync(path.join(artifactsDir, 'README.md'), '# Custom Artifacts\n');
+      fs.writeFileSync(path.join(artifactsDir, 'retry-explainer/index.html'), '<!doctype html><title>Explainer</title>\n');
+      fs.writeFileSync(path.join(artifactsDir, 'playbooks/engineering/bad.md'), 'not a playbook\n');
+      fs.writeFileSync(path.join(artifactsDir, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
+      fs.symlinkSync(SANDBOX, path.join(artifactsDir, 'escape-link'));
+    });
+
+    // 1. install.sh --dry-run and real local promotion succeed and exclude artifacts/.
+    const home = freshHome();
+    const dry = install(home, ['--dry-run'], { script: path.join(repo, 'adapters/install.sh') });
+    assert.equal(dry.status, 0, dry.out);
+
+    const promoted = install(home, ['--from-local'], { script: path.join(repo, 'adapters/install.sh') });
+    assert.equal(promoted.status, 0, promoted.out);
+    const rc = path.join(home, '.rcstack');
+    assert.equal(
+      snapshot(rc).some((entry) => /^dist\/artifacts|retry-explainer|escape-link/.test(entry)),
+      false,
+      'nothing from custom root artifacts/ reached dist/',
+    );
+    assert.equal(fs.existsSync(path.join(rc, 'dist/skills/rc-router/playbooks/engineering/artifact-build.md')), true);
+    assert.equal(fs.existsSync(path.join(rc, 'dist/skills/rc-router/playbooks/research/acquire-taste.md')), true);
+    assert.equal(fs.existsSync(path.join(rc, 'dist/skills/rc-router/playbooks/research/consensus.md')), true);
+
+    // 2. build-release.sh packages the tagged fixture cleanly, excludes root artifacts/, and includes the 3 new playbooks.
+    const outDir = freshDir('release-v036-out');
+    const buildRes = spawnSync(
+      'bash',
+      [path.join(repo, 'adapters/build-release.sh'), '--tag', TAG, '--out-dir', outDir, '--source-repo', repo],
+      { encoding: 'utf8', env: gitEnv() },
+    );
+    assert.equal(buildRes.status, 0, `${buildRes.stdout}\n${buildRes.stderr}`);
+    const archive = path.join(outDir, `rcstack-${VERSION}.tar.gz`);
+    assert.equal(fs.existsSync(archive), true);
+    const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+    assert.equal(listing.status, 0, listing.stderr);
+    assert.doesNotMatch(listing.stdout, /(?:^|\/)artifacts\//, 'release archive excludes custom root artifacts/');
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/artifact-build\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/acquire-taste\.md/);
+    assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/consensus\.md/);
   });
 });

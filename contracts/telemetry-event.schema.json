@@ -56,12 +56,15 @@
         "garden-maintenance",
         "tool-iterate",
         "tradeoff-review",
+        "artifact-build",
         "topic-deep-dive",
         "recall-and-drill",
         "socratic-session",
         "viability-spike",
         "research-report",
-        "behavior-to-spec"
+        "behavior-to-spec",
+        "acquire-taste",
+        "consensus"
       ]
     },
     "risk_tier": { "type": "integer", "minimum": 0, "maximum": 3 },
