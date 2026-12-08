@@ -1,6 +1,6 @@
 # Executable Fixture Walkthroughs & Live Evidence Status: rcstack v0.3.6
 
-This document records the automated hermetic fixture walkthroughs implemented and executed in `tests/*.test.mjs` for `rcstack` v0.3.6 (`engineering/artifact-build`, `research/acquire-taste`, and `research/consensus`), alongside explicit pending status for the **parent-owned live evidence** (real renderer inspection, live three-model deliberation, and formal cross-family release audit).
+This document records the automated hermetic fixture walkthroughs implemented and executed in `tests/*.test.mjs` for `rcstack` v0.3.6 (`engineering/artifact-build`, `research/acquire-taste`, and `research/consensus`), alongside the coordinator-owned [actual renderer and live three-model evidence](live-evidence.md). The formal release audit and integrated receipt are delivered in the human Review Map after the final source commit.
 
 ## Evidence Boundaries and Enforcement Layers
 
@@ -13,8 +13,8 @@ Every claim below explicitly identifies which layer provides it and never confla
 3. **Playbook-procedural duties:** Live roster preflight, blind round isolation, real browser/renderer inspection, visual defect remediation, explanation accuracy verification, taste evidence-limit enforcement, and faithful synthesis are router/playbook and independent-audit duties.
 4. **Simulated vs. Live Evidence Division:**
    - All `audit_blockers`, `audit_majors`, `audit_accepted`, `audit_dismissed`, and panel position strings in `tests/*.test.mjs` are **simulated deterministic fixture inputs**.
-   - **Real renderer inspection (AC4):** **PENDING (parent-owned).** Builder produced the exact reproducible HTML/SVG fixture and deliberately broken narrow-viewport variant for parent browser inspection.
-   - **Live three-model deliberation walkthrough (AC7):** **PENDING (parent-owned).** Builder implemented deterministic fixture coverage of all four outcome labels and preflight rules; parent owns live multi-model execution.
+   - **Real renderer inspection (AC4):** **EXECUTED.** See [live evidence](live-evidence.md): 13 actual-browser scenarios and retained captures, including detected and corrected defects.
+   - **Live three-model deliberation walkthrough (AC7):** **EXECUTED.** See [live evidence](live-evidence.md): three actual model participants, preserved initial/final positions, a conditional report, and a fourth-model report audit.
    - **Formal cross-family release audit (AC10):** **PENDING (parent-owned).** Builder Work Receipt leaves `audit_blockers: null` and `audit_majors: null`.
 
 ### Commands Executing Automated v0.3.6 Fixtures
@@ -47,7 +47,7 @@ node --test tests/*.test.mjs
     - **Reset (`#reset-btn`):** restores defaults (`5000 ms`, 5 SVG bars), clears `#error-banner` and `aria-invalid`.
   - **Incomplete states & `vibe-iterate` exception:** test-only `validateArtifactProjectFixture` rejects missing renderer evidence, missing independent review, and stale `output_sha256` digests; `rcstack route` demonstrates `vibe-iterate` T1/A1 non-audited sketch gates vs reclassification to `artifact-build` (T2/A2) and `security-critical` (T3/A3).
 
-### Standalone Fixture Regeneration & Parent Real-Renderer Checklist (PENDING Parent Execution)
+### Standalone Fixture Regeneration & Real-Renderer Checklist
 
 Regenerate the exact standalone HTML files from tracked test source (guarded strictly to `os.tmpdir()`):
 
@@ -72,12 +72,12 @@ Input/control selectors & convenient URL query-parameter snapshot shortcuts:
   - Boundary error: `?preset=invalid` -> visible red `#error-banner`, `Invalid`, 0 bars
   - Custom params: `?base=100&factor=3&attempts=4&cap=1000`
 
-Parent renderer walkthrough checklist (AC4 — **PENDING**):
-- [ ] Open `broken.html` at narrow viewport (e.g., `375x812`): verify horizontal overflow (`document.documentElement.scrollWidth > window.innerWidth` due to `min-width: 780px` / `width: 780px`) and visible `#defect-overlap-badge` overlapping `#chart-heading`.
-- [ ] Open `index.html` at wide (`1280x800`) and narrow (`375x812`) viewports: verify zero horizontal overflow (`scrollWidth <= clientWidth`), legible SVG labels, zero overlap/clipping, zero console/loading errors.
-- [ ] Capture changed states (`?preset=aggressive`, `?preset=gentle`, `?preset=invalid`, and post-`#reset-btn` return to `5000 ms`) and confirm rendered numbers match expected values above.
-- [ ] Verify keyboard Tab focus outlines and reduced-motion rule presence.
-- [ ] Record browser/renderer environment, captures, and final `clean_sha256` digest before integrated receipt.
+Renderer walkthrough checklist (AC4 — **EXECUTED**; source and output digests in [live evidence](live-evidence.md)):
+- [x] Open `broken.html` at `360x900`: detect horizontal overflow and visible `#defect-overlap-badge` overlapping `#chart-heading`.
+- [x] Open `index.html` at wide (`1280x900`) and narrow (`360x900`) viewports: check page/table overflow, SVG label readability, layout, and page/loading errors. Repair the initial narrow-screen font defect and recheck the final candidate.
+- [x] Capture aggressive, gentle, invalid, and post-reset states using the actual controls, and confirm rendered numbers match the expected values above.
+- [x] Verify keyboard Tab focus, ArrowUp input, Enter activation/reset, and reduced-motion behavior in the actual browser.
+- [x] Record browser/renderer environment, captures, and final HTML digests before integrated receipt.
 
 ---
 
@@ -113,9 +113,9 @@ Parent renderer walkthrough checklist (AC4 — **PENDING**):
     - Negative checks catching brief-digest drift, false `unanimous` with differing stances, and leaked provider-instance UUIDs.
     - Formal auditor Blocker cap (simulated `audit_blockers: 1` caps at `A1` and blocks `AWAITING_REVIEW` regardless of 2-1 panel majority), resolution to `A2`, and zero-commit post-receipt mediated Review Map.
 
-### Live Three-Model Deliberation Walkthrough (AC7 — PENDING Parent Execution)
+### Live Three-Model Deliberation Walkthrough (AC7 — Executed)
 
-- [ ] **PENDING (parent-owned):** Execute at least one real three-model deliberation with three identity-distinct live models plus one distinct formal auditor (recording actual execution identities, provider provenance mix, blind initial collection, challenge round, final positions, preserved dissent or conditional outcome if it occurs, and formal audit boundary) before integrated receipt admission.
+- [x] C036-01 executed three distinct model participants and a separate formal report auditor. [Live evidence](live-evidence.md) records requested/reported execution identities and their limits, blind initial collection, one challenge/final round, preserved visual-choice dissent, a conditional report, and the separate audit boundary. This exercise claims no standalone A2 receipt or human approval of its recommendation.
 
 ---
 

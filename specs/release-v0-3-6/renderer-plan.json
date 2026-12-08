@@ -1,0 +1,213 @@
+{
+  "output": "/tmp/rcstack-v036-renderer-final",
+  "cases": [
+    {
+      "name": "broken-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/broken.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "overflow": true,
+        "defectOverlap": true
+      }
+    },
+    {
+      "name": "default-wide",
+      "width": 1280,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "bars": 5,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      }
+    },
+    {
+      "name": "default-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "bars": 5,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      }
+    },
+    {
+      "name": "aggressive-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "2300 ms",
+        "bars": 4,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-aggressive').click()"
+    },
+    {
+      "name": "gentle-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "10391 ms",
+        "bars": 6,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-gentle').click()"
+    },
+    {
+      "name": "invalid-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "Invalid",
+        "bars": 0,
+        "errorVisible": true,
+        "invalid": "true",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-invalid').click()"
+    },
+    {
+      "name": "reset-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "bars": 5,
+        "errorVisible": false,
+        "invalid": "false",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-invalid').click();document.getElementById('reset-btn').click()"
+    },
+    {
+      "name": "keyboard-tab",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "active": "base-ms",
+        "focusOutline": "solid",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "keys": [
+        {
+          "key": "Tab",
+          "keyCode": 9
+        }
+      ]
+    },
+    {
+      "name": "keyboard-change",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "base": "250",
+        "total": "5750 ms",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('base-ms').focus()",
+      "keys": [
+        {
+          "key": "ArrowUp",
+          "keyCode": 38
+        }
+      ]
+    },
+    {
+      "name": "keyboard-preset",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "2300 ms",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-aggressive').focus()",
+      "keys": [
+        {
+          "key": "Enter",
+          "keyCode": 13
+        }
+      ]
+    },
+    {
+      "name": "keyboard-reset",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-aggressive').click();document.getElementById('reset-btn').focus()",
+      "keys": [
+        {
+          "key": "Enter",
+          "keyCode": 13
+        }
+      ]
+    },
+    {
+      "name": "maximum-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "385000 ms",
+        "peak": "60000 ms",
+        "bars": 8,
+        "readableSvg": true,
+        "tableFits": true,
+        "overflow": false
+      },
+      "setup": "for(const [id,value] of [['base-ms',5000],['factor',4],['attempts',8],['cap-ms',60000]]) document.getElementById(id).value=value;document.getElementById('cap-ms').dispatchEvent(new Event('input',{bubbles:true}))"
+    },
+    {
+      "name": "reduced-motion-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "reducedMotion": true,
+        "transition": "0s",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "reducedMotion": true
+    }
+  ]
+}
