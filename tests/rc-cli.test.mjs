@@ -744,12 +744,25 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     .metric-label { font-size: 0.78rem; color: var(--muted); display: block; }
     .metric-value { font-size: 1.1rem; font-weight: 700; color: var(--ink); }
     .chart-wrap { width: 100%; overflow: hidden; }
-    svg#delay-chart { width: 100%; height: auto; display: block; }
+    svg#delay-chart { width: 100%; max-width: 480px; height: auto; display: block; margin: 0 auto; }
     .table-wrap { width: 100%; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
     th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { color: var(--muted); font-weight: 600; }
     .note { font-size: 0.82rem; color: var(--muted); }
+    @media (max-width: 600px) {
+      .table-wrap { overflow: visible; }
+      table, tbody, tr { display: block; }
+      thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      tbody tr { margin: 0 0 12px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+      td { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; white-space: normal; overflow-wrap: anywhere; }
+      td::before { font-weight: 600; color: var(--muted); }
+      td:nth-child(1)::before { content: "Retry"; }
+      td:nth-child(2)::before { content: "Raw delay"; }
+      td:nth-child(3)::before { content: "Effective delay"; }
+      td:nth-child(4)::before { content: "Cumulative wait"; }
+      td:nth-child(5)::before { content: "Capped"; }
+    }
     @media (prefers-reduced-motion: reduce) {
       button { transition: none; }
     }${brokenCss}
@@ -760,6 +773,7 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     <header>
       <h1>Exponential Backoff Retry-Delay Explainer</h1>
       <p>Illustrative deterministic simulation (not measured production latency). Formula: <code>delay(k) = min(cap, round(base * factor^(k-1)))</code> for retry <code>k = 1..attempts</code>.</p>
+      <p class="note">Cumulative wait sums the delays through that retry. Execution time, jitter, networking, and scheduling overhead are excluded.</p>
     </header>
 
     <section aria-labelledby="controls-heading">
@@ -784,7 +798,7 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
       </div>
       <div class="actions">
         <button id="preset-aggressive" type="button">Preset: Aggressive Cap (100ms x3)</button>
-        <button id="preset-gentle" type="button">Preset: Gentle Linear (500ms x1.5)</button>
+        <button id="preset-gentle" type="button">Preset: Gentle Growth (500ms x1.5)</button>
         <button id="preset-invalid" type="button">Trigger Boundary Error (base=0)</button>
         <button id="reset-btn" class="primary" type="button">Reset Defaults</button>
       </div>
@@ -801,8 +815,7 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
       </div>
       <p id="summary-status" class="note" aria-live="polite"></p>
       <div class="chart-wrap">
-        <svg id="delay-chart" viewBox="0 0 640 260" role="img" aria-label="Bar chart of effective retry delays in milliseconds">
-          <line x1="48" y1="216" x2="620" y2="216" stroke="#94a3b8" stroke-width="1.5"></line>
+        <svg id="delay-chart" viewBox="0 0 320 200" role="img" aria-label="Horizontal bar chart of effective retry delays in milliseconds; each bar starts at zero">
           <g id="chart-bars"></g>
         </svg>
       </div>
@@ -811,7 +824,7 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     <section aria-labelledby="table-heading">
       <h2 id="table-heading">Per-Retry Breakdown</h2>
       <div class="table-wrap">
-        <table>
+        <table role="table">
           <thead>
             <tr><th>Retry</th><th>Raw delay</th><th>Effective delay</th><th>Cumulative wait</th><th>Capped</th></tr>
           </thead>
@@ -843,6 +856,7 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
         capped: document.getElementById('summary-capped'),
         status: document.getElementById('summary-status'),
         bars: document.getElementById('chart-bars'),
+        chart: document.getElementById('delay-chart'),
         tbody: document.getElementById('schedule-body'),
         presetAggressive: document.getElementById('preset-aggressive'),
         presetGentle: document.getElementById('preset-gentle'),
@@ -931,23 +945,19 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
         el.status.textContent =
           'Computed ' + result.rows.length + ' retries: total cumulative wait ' + result.totalMs + ' ms, peak ' + result.peakMs + ' ms, ' + result.cappedCount + ' capped.';
 
-        const plotWidth = 560;
-        const plotBottom = 216;
-        const maxBarHeight = 164;
-        const slot = plotWidth / result.rows.length;
-        const barWidth = Math.max(24, Math.min(64, Math.floor(slot * 0.62)));
+        const plotWidth = 150;
         const maxVal = Math.max(1, result.peakMs);
+        el.chart.setAttribute('viewBox', '0 0 320 ' + (result.rows.length * 36 + 20));
         const barsMarkup = result.rows
           .map((row, idx) => {
-            const h = Math.max(6, Math.round((row.effectiveMs / maxVal) * maxBarHeight));
-            const x = Math.round(56 + idx * slot + (slot - barWidth) / 2);
-            const y = plotBottom - h;
+            const width = (row.effectiveMs / maxVal) * plotWidth;
+            const y = 20 + idx * 36;
             const fill = row.capped ? '#b45309' : '#1d4ed8';
             const label = row.effectiveMs + 'ms' + (row.capped ? ' cap' : '');
             return (
-              '<rect data-attempt="' + row.attempt + '" x="' + x + '" y="' + y + '" width="' + barWidth + '" height="' + h + '" rx="4" fill="' + fill + '"></rect>' +
-              '<text x="' + (x + Math.round(barWidth / 2)) + '" y="' + (y - 8) + '" text-anchor="middle" font-size="11" fill="#0f172a">' + label + '</text>' +
-              '<text x="' + (x + Math.round(barWidth / 2)) + '" y="236" text-anchor="middle" font-size="11" fill="#475569">#' + row.attempt + '</text>'
+              '<rect data-attempt="' + row.attempt + '" x="40" y="' + y + '" width="' + width + '" height="18" fill="' + fill + '"></rect>' +
+              '<text x="202" y="' + (y + 14) + '" font-size="14" fill="#0f172a">' + label + '</text>' +
+              '<text x="4" y="' + (y + 14) + '" font-size="14" fill="#475569">#' + row.attempt + '</text>'
             );
           })
           .join('');
@@ -1037,6 +1047,7 @@ function executeArtifactHtmlInDom(html, { search = '' } = {}) {
     ['summary-capped', makeEl('summary-capped')],
     ['summary-status', makeEl('summary-status')],
     ['chart-bars', makeEl('chart-bars')],
+    ['delay-chart', makeEl('delay-chart')],
     ['schedule-body', makeEl('schedule-body')],
     ['preset-aggressive', makeEl('preset-aggressive')],
     ['preset-gentle', makeEl('preset-gentle')],
@@ -1093,6 +1104,34 @@ function validateArtifactProjectFixture(repo, { artifactRel, specDir }) {
   return errors;
 }
 
+/** Task-local fixture export; refuse known symlink escapes before making directories or files. */
+function exportRetryArtifactFixture(exportDir, files, tempRoot = os.tmpdir()) {
+  const resolved = path.resolve(exportDir);
+  const root = fs.realpathSync(tempRoot);
+  const inside = (candidate) => candidate.startsWith(`${root}${path.sep}`);
+  let ancestor = resolved;
+  while (!fs.existsSync(ancestor)) {
+    // existsSync follows links, so a dangling link also needs an explicit refusal.
+    try { assert.ok(!fs.lstatSync(ancestor).isSymbolicLink(), 'fixture export cannot traverse a dangling symlink'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    ancestor = path.dirname(ancestor);
+  }
+  const canonical = path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, resolved));
+  assert.ok(inside(canonical), 'fixture export must remain inside os.tmpdir() after resolving symlinks');
+  fs.mkdirSync(canonical, { recursive: true });
+  for (const name of Object.keys(files)) {
+    assert.equal(path.basename(name), name, 'fixture output name must be a basename');
+    const dest = path.join(canonical, name);
+    try { assert.ok(fs.lstatSync(dest).isFile(), 'fixture export refuses non-regular output files'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  for (const [name, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(canonical, name), content, {
+      flag: fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW,
+    });
+  }
+}
+
 describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (AC2, AC3, AC4, AC5)', () => {
   test('executes real HTML/SVG retry-delay fixture across default, two variations, boundary failure, reset, query params, and broken-variant comparison', () => {
     const cleanHtml = buildRetryDelayArtifactHtml({ brokenOverflow: false });
@@ -1124,7 +1163,7 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     assert.equal((dom.get('chart-bars').innerHTML.match(/<rect /g) ?? []).length, 4);
     assert.match(dom.get('schedule-body').innerHTML, /<tr><td>#4<\/td><td>2700 ms<\/td><td>1000 ms<\/td><td>2300 ms<\/td><td>Yes<\/td><\/tr>/);
 
-    // 3. Variation 2 (Gentle Linear): base=500, factor=1.5, attempts=6, cap=5000 -> [500, 750, 1125, 1688, 2531, 3797], total=10391ms, 0 capped.
+    // 3. Variation 2 (Gentle Growth): base=500, factor=1.5, attempts=6, cap=5000 -> [500, 750, 1125, 1688, 2531, 3797], total=10391ms, 0 capped.
     dom.get('preset-gentle').trigger('click');
     assert.equal(dom.get('error-banner').hidden, true);
     assert.equal(dom.get('summary-total').textContent, '10391 ms');
@@ -1162,15 +1201,17 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     const qInvalid = executeArtifactHtmlInDom(cleanHtml, { search: '?preset=invalid' });
     assert.equal(qInvalid.get('error-banner').hidden, false);
 
+    // Keep tiny bars proportional rather than inflating them to a decorative minimum.
+    const extreme = executeArtifactHtmlInDom(cleanHtml, { search: '?base=50&factor=4&attempts=8&cap=60000' });
+    const widths = [...extreme.get('chart-bars').innerHTML.matchAll(/<rect [^>]*width="([^"]+)"/g)].map((match) => Number(match[1]));
+    assert.equal(widths.length, 8);
+    assert.equal(widths[0], 0.125); // 50 / 60000 * 150 plot units.
+    assert.equal(widths.at(-1), 150);
+    assert.equal(extreme.get('delay-chart').getAttribute('viewBox'), '0 0 320 308');
+
     // Optional reproducible export for parent browser inspection (guarded strictly to os.tmpdir()).
     const exportDir = process.env.RCSTACK_WRITE_ARTIFACT_FIXTURE_DIR;
     if (exportDir) {
-      const resolved = path.resolve(exportDir);
-      const tmpRoot = path.resolve(os.tmpdir());
-      assert.ok(resolved.startsWith(`${tmpRoot}${path.sep}`), 'RCSTACK_WRITE_ARTIFACT_FIXTURE_DIR must be inside os.tmpdir()');
-      fs.mkdirSync(resolved, { recursive: true });
-      fs.writeFileSync(path.join(resolved, 'index.html'), cleanHtml);
-      fs.writeFileSync(path.join(resolved, 'broken.html'), brokenHtml);
       const manifest = {
         clean_sha256: crypto.createHash('sha256').update(cleanHtml).digest('hex'),
         broken_sha256: crypto.createHash('sha256').update(brokenHtml).digest('hex'),
@@ -1181,8 +1222,30 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
           invalid: { query: '?preset=invalid', error: 'Base delay must be an integer between 50 and 5000 ms.', bars: 0 },
         },
       };
-      fs.writeFileSync(path.join(resolved, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+      exportRetryArtifactFixture(exportDir, {
+        'index.html': cleanHtml,
+        'broken.html': brokenHtml,
+        'manifest.json': `${JSON.stringify(manifest, null, 2)}\n`,
+      });
     }
+  });
+
+  test('refuses fixture-export directory escapes and symlink outputs without modifying outside files', () => {
+    const tempRoot = freshDir('artifact-export-root');
+    const outside = freshDir('artifact-export-outside');
+    const sentinel = path.join(outside, 'sentinel.html');
+    fs.writeFileSync(sentinel, 'unchanged');
+    fs.symlinkSync(outside, path.join(tempRoot, 'escape'), 'dir');
+    assert.throws(() => exportRetryArtifactFixture(path.join(tempRoot, 'escape/new'), { 'index.html': 'wrong' }, tempRoot), /inside os.tmpdir/);
+    assert.equal(fs.existsSync(path.join(outside, 'new')), false);
+    const dest = path.join(tempRoot, 'safe');
+    fs.mkdirSync(dest);
+    fs.symlinkSync(sentinel, path.join(dest, 'index.html'));
+    assert.throws(() => exportRetryArtifactFixture(dest, { 'index.html': 'wrong' }, tempRoot), /non-regular output/);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged');
+    fs.unlinkSync(path.join(dest, 'index.html'));
+    exportRetryArtifactFixture(dest, { 'index.html': 'safe' }, tempRoot);
+    assert.equal(fs.readFileSync(path.join(dest, 'index.html'), 'utf8'), 'safe');
   });
 
   test('verifies project-owned artifact index/digest traceability, incomplete states, vibe-iterate sketch exception, and reclassification', () => {

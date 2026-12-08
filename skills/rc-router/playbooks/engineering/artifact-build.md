@@ -31,7 +31,7 @@ Delivers a project-owned human-facing visual or interactive artifact whose behav
 - You are creating a reusable project helper tool or narrow MCP tool — use `tool-iterate`.
 - The human explicitly selects a throwaway exploratory visual sketch and accepts non-audited sketch status — use `vibe-iterate` (never relabel an `artifact-build` task as a sketch to bypass a failed gate; there is no blanket T1 exemption merely because an artifact is personal or small).
 - You are writing a text research report, a design-principle guide, or a behavioral spec without delivering a visual artifact — use `research-report`, `acquire-taste`, or `behavior-to-spec` (and hand off back to `rc-router` for `artifact-build` if a completed visual deliverable is later needed).
-- Any target path or effect touches `tier3_path_patterns`, credentials, sandboxes, persistent writes, external access, or protected boundaries — escalate to `security-critical` while retaining these artifact verification requirements as acceptance criteria.
+- Any target path matches `tier3_path_patterns` or an effect crosses a security-sensitive boundary — escalate to `security-critical` while retaining these artifact verification requirements as acceptance criteria. Classify persistent writes and external access by their actual effects under the existing router rules; neither label alone implies Tier 3.
 
 ## Workflow Phases
 
