@@ -16,7 +16,7 @@ const SKILLS = ['rc-router', 'rc-setup', 'rc-init', 'rc-doctor', 'rc-retro'];
 const HARNESSES = ['.agents', '.claude', '.codex', '.gemini', '.cursor'];
 const MAIN_PROFILE = 'rcstack-main.yaml';
 const LEGACY_PROFILES = ['rcstack-engineering.yaml', 'rcstack-study.yaml', 'rcstack-research.yaml'];
-const VERSION = '0.3.5';
+const VERSION = '0.3.6';
 const TAG = `v${VERSION}`;
 
 /** dist is installed read-only, so make everything writable again before deleting. */

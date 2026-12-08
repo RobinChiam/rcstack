@@ -8,7 +8,7 @@ library of portable skills, and deterministic gates that decide when work is don
 `delegate_task`), and it degrades to honest single-harness execution in standalone CLIs
 (Claude Code, Codex CLI, Antigravity, Cursor).
 
-Version `0.3.5`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
+Version `0.3.6`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
 
 ## How it works
@@ -19,7 +19,7 @@ You ask `/rcstack` for something. `rc-router` then:
    `docs/decisions.md`, the feature's spec directory under `specs/`, and any task state
    (reconciled against git; git always wins).
 2. **Classifies** — picks a profile, a risk tier (`0`-`3`), the assurance floor that tier demands,
-   and one of 17 playbooks.
+   and one of 20 playbooks.
 3. **Resolves live models** — maps each abstract capability in the profile to a model that is
    actually reachable, and proves the reviewer is not the builder before dispatching anything.
 4. **Prints a 3-line routing plan**, then drives the playbook through its exit gate.
@@ -85,7 +85,7 @@ it that way, because it copies whole directories into `dist/`.
 
 ## Install
 
-Download `install.sh` from the [v0.3.5 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.5)
+Download `install.sh` from the [v0.3.6 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.6)
 and run `bash install.sh`. It downloads the matching release archive over HTTPS and installs
 it under `~/.rcstack`. Release installs also require `curl` and `tar`.
 
@@ -153,6 +153,7 @@ Router-only. Never invoked directly.
 | engineering | `vibe-iterate` | 1 | A1 |
 | engineering | `tool-iterate` | 1 | A1 |
 | engineering | `tradeoff-review` | 2 | A2 |
+| engineering | `artifact-build` | 2 | A2 |
 | engineering | `security-critical` | 3 | A3 |
 | engineering | `refactor-pinned` | 2 | A2 |
 | engineering | `ship-and-babysit` | 2 | A2 |
@@ -164,6 +165,8 @@ Router-only. Never invoked directly.
 | research | `viability-spike` | 2 | A2 |
 | research | `research-report` | 2 | A2 |
 | research | `behavior-to-spec` | 2 | A2 |
+| research | `acquire-taste` | 2 | A2 |
+| research | `consensus` | 2 | A2 |
 
 `study/socratic-session` at default Tier 1/`A0` is the sole playbook exempt from `require_verify`.
 Escalating any active task to Tier 3 atomically persists the `rcstack-engineering` / `security-critical`
@@ -221,6 +224,56 @@ Perspective isolation, re-pinning after candidate changes, and mediator authorit
 responsibilities. The deterministic scripts validate receipt fields, Git alignment, declared
 audit counts and state gates. The [executable walkthroughs](specs/release-v0-3-5/walkthroughs.md)
 identify which checks execute in fixtures and which responsibilities agents must carry out.
+
+## Project-owned visual artifacts
+
+Use [artifact-build](skills/rc-router/playbooks/engineering/artifact-build.md) (`T2`/`A2`) for
+human-facing visual or interactive deliverables such as standalone HTML/CSS/JavaScript/SVG
+explainers, interactive diagrams, or visual demos. Deliverables belong to the target project
+(recommending `artifacts/README.md` and `artifacts/<slug>/index.html` where no equivalent layout
+exists); rcstack ships no bundled browser, artifacts store, or `rc-init` artifacts scaffold.
+
+Feature planning and `artifact-verification.md` stay beside the owning `spec.md`, recording
+behavioral checks (essential interactions, two meaningful variations, a boundary/failure case,
+and reset), real renderer inspection across wide/narrow viewports and changed states, explanation
+accuracy against expected values, and candidate revision/output digest. Every completed artifact
+outside an explicitly selected [vibe-iterate](skills/rc-router/playbooks/engineering/vibe-iterate.md)
+exploratory sketch requires independent review before human review, including artifacts originating
+from research workflows.
+
+## Analyzing admired product design (`acquire-taste`)
+
+Use [acquire-taste](skills/rc-router/playbooks/research/acquire-taste.md) (`T2`/`A2`) to study an
+admired product's visible design judgment and apply its principles to a target project. It produces
+feature-local reference notes, `taste-guide.md` (stable `T-NNN` principles with anchored
+observations, evidence scope, `observed`/`documented`/`inferred` rationale labels, benefits,
+trade-offs, applicability limits, concrete examples/counterexamples, and target adaptations), and
+`application-check.md` testing transfer on a separate case excluded from extraction.
+
+Static screenshots establish visible appearance only — never motion, keyboard behavior, or
+responsiveness. The workflow never edits global `rules/`, installs reference skills, extracts
+product source, or implements the product; building a visual specimen routes separately through
+`rc-router` to `artifact-build`.
+
+## Multi-model deliberation (`consensus`)
+
+Use [consensus](skills/rc-router/playbooks/research/consensus.md) (`T2`/`A2`) when a decision
+warrants bounded multi-model deliberation (ordinary wording such as "council" routes here;
+`consensus` is the canonical playbook and telemetry name). Preflight resolves three
+identity-distinct panel seats (`deep_grounding`, `systems_research`, `architect_blueprint` as
+report author and participant) plus one sole formal auditor from the report author's
+`review_matrix` excluding all contributors (at least four distinct models overall, with
+best-effort provider diversity).
+
+Participants receive one pinned neutral brief, produce blind initial positions before seeing peer
+outputs, run one bounded challenge round, and record reasoned final positions and a decision report
+(`unanimous`, `conditional`, `majority-with-dissent`, or `unresolved`) beside `spec.md`. The sole
+formal auditor checks report fidelity and overclaims in a fresh context, and `rc-router` delivers
+a post-receipt mediated Review Map preserving dissent without a new commit. `scripts/rc-log.mjs`
+validates declared consensus contributor distinctness (`>= 3`), sole-auditor cardinality (`1` on
+non-degraded runs), and zero builder/reviewer overlap while preserving degraded-run caps; live
+seat occupancy, round blindness, and rendering inspection remain procedural and audit
+responsibilities (see [v0.3.6 walkthroughs](specs/release-v0-3-6/walkthroughs.md)).
 
 ## Risk tiers and assurance
 
