@@ -27,11 +27,22 @@ function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** Count models in `list` that are distinct under `sameModel` identity semantics. */
-function distinctModelCount(list) {
+// Harness effort suffixes do not create extra consensus seats or independent reviewers (DEC-037).
+const CONSENSUS_EFFORT_MARKERS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
+function consensusModelIdentity(name) {
+  const tokens = String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
+  while (tokens.length > 1 && CONSENSUS_EFFORT_MARKERS.has(tokens.at(-1))) tokens.pop();
+  return tokens.join(' ');
+}
+function sameConsensusModel(a, b) {
+  return sameModel(consensusModelIdentity(a), consensusModelIdentity(b));
+}
+
+/** Count models using the active playbook's declared-identity comparison. */
+function distinctModelCount(list, compare) {
   const unique = [];
   for (const name of list) {
-    if (!unique.some((seen) => sameModel(seen, name))) unique.push(name);
+    if (!unique.some((seen) => compare(seen, name))) unique.push(name);
   }
   return unique.length;
 }
@@ -40,19 +51,20 @@ function distinctModelCount(list) {
  * True when every builder was reviewed by at least one model other than itself. Models are
  * compared by identity, not spelling: a display name and its catalog id are the same model.
  */
-function independentlyReviewed(event) {
-  return event.reviewers.length > 0 && event.builders.every((b) => event.reviewers.some((r) => !sameModel(r, b)));
+function independentlyReviewed(event, compare = sameModel) {
+  return event.reviewers.length > 0 && event.builders.every((b) => event.reviewers.some((r) => !compare(r, b)));
 }
 
 /** Cross-field rules. Call only on a schema-valid event. */
 export function semanticErrors(event) {
   const errors = [];
+  const compare = event.playbook === 'consensus' ? sameConsensusModel : sameModel;
   for (const field of ['builders', 'reviewers']) {
     const list = event[field];
-    const twin = list.find((name, i) => list.slice(0, i).some((other) => sameModel(other, name)));
+    const twin = list.find((name, i) => list.slice(0, i).some((other) => compare(other, name)));
     if (twin !== undefined) errors.push(`${field} lists the same model twice under different spellings ("${twin}")`);
   }
-  const overlap = event.builders.filter((b) => event.reviewers.some((r) => sameModel(r, b)));
+  const overlap = event.builders.filter((b) => event.reviewers.some((r) => compare(r, b)));
 
   // reviewer != builder. Degraded runs had no independent reviewer at all, so reviewers and audit
   // counts must be empty; on audited runs, overlap is only legitimate when several builders
@@ -80,7 +92,7 @@ export function semanticErrors(event) {
   // or blind rounds. A below-minimum participant attempt is incomplete and must not be logged as
   // a completed consensus run; degraded single-harness runs keep the zero-reviewer / <=A1 cap.
   if (event.playbook === 'consensus') {
-    const distinctBuilders = distinctModelCount(event.builders);
+    const distinctBuilders = distinctModelCount(event.builders, compare);
     if (distinctBuilders < 3) {
       errors.push(`consensus requires at least 3 identity-distinct contributors in builders (got ${distinctBuilders})`);
     }
@@ -101,7 +113,7 @@ export function semanticErrors(event) {
   if (ASSURANCE_LEVELS.indexOf(event.achieved_assurance) >= 2) {
     if (event.degraded_single_harness) {
       errors.push(`achieved_assurance ${event.achieved_assurance} is impossible for a degraded_single_harness run: without an independent reviewer it tops out at A1`);
-    } else if (!independentlyReviewed(event)) {
+    } else if (!independentlyReviewed(event, compare)) {
       errors.push(`achieved_assurance ${event.achieved_assurance} requires an independent audit: every builder needs a reviewer other than itself`);
     }
   }
@@ -118,7 +130,7 @@ export function semanticErrors(event) {
   if (!event.degraded_single_harness) {
     for (const field of ['audit_accepted', 'audit_dismissed']) {
       for (const model of Object.keys(event[field])) {
-        if (!event.reviewers.some((r) => sameModel(r, model))) errors.push(`${field} counts findings for "${model}", which is not listed in reviewers`);
+        if (!event.reviewers.some((r) => compare(r, model))) errors.push(`${field} counts findings for "${model}", which is not listed in reviewers`);
       }
     }
   }

@@ -54,6 +54,13 @@ Runs a bounded multi-model deliberation across three identity-distinct panel sea
 7. **AWAITING_REVIEW** — `rc-router` delivers a mediated `contracts/review-map.md` after integrated receipt admission without adding a new source commit, preserving dissent, conditions for revisiting, provenance/diversity mix, and the formal Cross-Model Audit Ledger. Stop for the human's decision; completion does not require unanimity or authorize implementation of the recommendation.
 8. **SHIPPED** — after human approval of closeout, append one telemetry row with `rc-log.mjs` (`builders`: every panel model that produced a position plus the report author and any additional contributor — at least three identity-distinct models; `reviewers`: exactly the sole formal auditor on an audited run, or `[]` with empty audit counts and `achieved_assurance` at most `A1` on a degraded run; never log a below-minimum attempt as a completed consensus run) and close state with `rc-state.mjs close`.
 
+For telemetry identity checks, trailing whole-word effort markers (`minimal`, `low`, `medium`,
+`high`, `xhigh`, `max`, `ultra`, `ultrathink`) are normalized before the existing identity
+comparison (DEC-037). This consensus-local rule covers duplicates, the contributor minimum,
+reviewer separation, and audit-count ownership; it does not resolve arbitrary provider aliases
+or change other playbooks' matching. Keep requested and reported identities in provenance and
+resolve unknown aliases against the live catalog rather than counting them as extra models.
+
 ## Exit Gate & Definition of Done
 
 - Three identity-distinct models participated on the common pinned neutral brief with preserved blind initial positions, one bounded challenge round, reasoned final positions, and a faithful `consensus-report.md` (`unanimous`, `conditional`, `majority-with-dissent`, or `unresolved`) beside `specs/<feature>/spec.md`, with no stale post-change positions admitted and no machine-specific provider connection IDs or private chain-of-thought persisted.

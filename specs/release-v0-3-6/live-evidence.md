@@ -15,9 +15,15 @@ Recorded 2026-12-09 (Asia/Kuala_Lumpur). This records actual renderer and model 
 
 T3 preview and HTML-preview tools could not launch because this AlmaLinux host lacked Chrome's shared libraries. No browser inspection was claimed from those failed calls. The fallback used the already-present Chrome for Testing executable with signed AlmaLinux libraries downloaded and extracted under a temporary directory. Every downloaded RPM passed `rpm --checksig`; no system packages were installed, no sudo password was used, and no browser sandbox-disabling flag was supplied.
 
-The task-local [CDP driver](renderer-check.mjs) launched `HeadlessChrome/158.0.8127.88` with a temporary browser profile, cache and configuration, then drove local file URLs through the Chrome DevTools Protocol. It opened and closed its own targets and browser. The [plan](renderer-plan.json), [raw run output](renderer-run.log), and [structured results](renderer-results.json) record 13 completed scenarios. Commands exited 0. The page/network diagnostic collection found zero uncaught runtime exceptions or failed loads; observed page requests were local file URLs only. These observations are scoped to the tested fixture and browser.
+The task-local [original CDP driver](renderer-check-original.mjs) launched `HeadlessChrome/158.0.8127.88` with a temporary browser profile, cache and configuration, then drove local file URLs through the Chrome DevTools Protocol. It opened and closed its own targets and browser. The [plan](renderer-plan.json), [raw run output](renderer-run.log), and [structured results](renderer-results.json) record 13 completed scenarios. Commands exited 0. The page/network diagnostic collection found zero uncaught runtime exceptions or failed loads; observed page requests were local file URLs only. These observations are scoped to the tested fixture and browser. The current [replay driver](renderer-check.mjs) additionally removes its temporary profile after browser exit (DEC-037); the original driver bytes remain preserved as evidence.
 
 The protocol calls were checked against [Chrome DevTools Protocol documentation](https://github.com/ChromeDevTools/devtools-protocol) through Context7 before authoring the driver. This is verification equipment beside the feature spec, not a sixth core script, a bundled browser, or a tool installed into target projects.
+
+After the release audit's cleanup note, the repaired replay driver ran all 13 scenarios again
+with exit 0. Every scenario value and screenshot hash matched the retained original run, and
+the [cleanup replay log](renderer-cleanup-replay.log) ends with
+`temporaryBrowserProfileRemoved: true`. This rechecks driver cleanup without relabelling the
+original captures as a different run.
 
 ### Defects found and corrected
 
@@ -64,7 +70,7 @@ RCSTACK_RENDER_LIBRARY_PATH=/absolute/path/to/temporary/libraries \
   node specs/release-v0-3-6/renderer-check.mjs specs/release-v0-3-6/renderer-plan.json
 ```
 
-The plan writes only to its named temporary output directory. The library-path variable can be omitted when the host already supplies the libraries. No browser binary or third-party package is added to rcstack. Reproduction may produce different screenshot bytes with a different browser/font environment; the retained captures and hashes identify this actual run.
+The replay driver requires Node.js 22 or later for its built-in WebSocket client; this is verification equipment and does not raise rcstack's core Node.js 20 minimum. The plan writes evidence only to its named temporary output directory and the driver deletes its own temporary browser profile after exit. The library-path variable can be omitted when the host already supplies the libraries. No browser binary or third-party package is added to rcstack. Reproduction may produce different screenshot bytes with a different browser/font environment; the retained captures and hashes identify this actual run.
 
 ## Actual three-model deliberation: C036-01
 
@@ -90,6 +96,18 @@ The author produced a [conditional decision report](consensus-report.md), SHA-25
 ### Raw report context and four retained nits
 
 The report and auditor output retain their original bytes and chronology. In particular, the report's statement that review had not yet happened describes the synthesis handoff before the later audit above. Its original local basenames map to the prefixed files linked in this section.
+
+Coordinator-supplied metadata for the preserved report-only audit (not a rewritten auditor payload):
+
+```text
+builder_model: Claude Fable 5.2 (report author and Member C seat)
+reviewer_model: GPT 6.2 Sol
+fresh_context: true
+diff_scope: report SHA-256 098c2ec4d47a6ca88848496372ff772b74a984b79ca31e96efbdc3b037f766ab (one report; no standalone Git range)
+verdict: APPROVE (0 Blockers, 0 Majors, 4 Nits)
+```
+
+The raw audit's `report.md:N` anchors map to `consensus-report.md:N`. Exercise filenames were prefixed and initial/final positions separated to coexist with this release's own `research-brief.md`; this is a release-evidence layout, not the target-project layout prescribed by the consensus playbook. The four nits were deliberately left unrepaired in the retained report to preserve its exact audited bytes. C036-01 therefore demonstrates audit and annotation, but does not exercise the report repair/re-audit loop.
 
 The four auditor nits are preserved explicitly, with these clarifications for readers:
 

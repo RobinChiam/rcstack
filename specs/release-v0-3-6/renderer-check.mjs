@@ -10,11 +10,14 @@ import assert from 'node:assert/strict';
 const plan = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const output = path.resolve(plan.output);
 fs.mkdirSync(output, { recursive: true });
+const executable = process.env.RCSTACK_RENDER_BROWSER ?? plan.browser;
+if (typeof executable !== 'string' || executable === '') throw new Error('Set RCSTACK_RENDER_BROWSER to the headless Chrome executable');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-v036-chrome-'));
-const browser = spawn(process.env.RCSTACK_RENDER_BROWSER ?? plan.browser, ['--headless', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, '--disable-background-networking', '--no-first-run', 'about:blank'], {
+const browser = spawn(executable, ['--headless', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, '--disable-background-networking', '--no-first-run', 'about:blank'], {
   env: { ...process.env, LD_LIBRARY_PATH: process.env.RCSTACK_RENDER_LIBRARY_PATH ?? plan.libraryPath ?? '', XDG_CACHE_HOME: path.join(profile, 'cache'), XDG_CONFIG_HOME: path.join(profile, 'config') },
   stdio: ['ignore', 'ignore', 'pipe'],
 });
+const browserClosed = new Promise(resolve => browser.once('close', resolve));
 let stderr = '';
 let ws;
 let nextId = 0;
@@ -93,5 +96,11 @@ try {
 } finally {
   if (ws) ws.close();
   browser.kill('SIGTERM');
+  const forceExit = setTimeout(() => browser.kill('SIGKILL'), 5000);
+  forceExit.unref();
+  await browserClosed;
+  clearTimeout(forceExit);
+  fs.rmSync(profile, { recursive: true, force: true });
   fs.writeFileSync(path.join(output, 'browser-stderr.log'), stderr);
+  console.log(JSON.stringify({ temporaryBrowserProfileRemoved: !fs.existsSync(profile) }));
 }

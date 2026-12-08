@@ -574,6 +574,39 @@ describe('v0.3.6 telemetry fixtures and consensus semantic guards (DEC-035, AC8)
     );
   });
 
+  test('effort suffixes cannot inflate a consensus panel or disguise its own auditor (DEC-037)', () => {
+    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']) {
+      const alias = `gemini-4-neon-${effort}`;
+      const duplicates = errorsOf(consensusEvent({ builders: ['Gemini 4 Neon', alias, 'GPT 6.2 Astra'] }));
+      assert.match(duplicates, /different spellings/);
+      assert.match(duplicates, /at least 3 identity-distinct contributors in builders \(got 2\)/);
+      assert.match(errorsOf(consensusEvent({ reviewers: [alias], audit_accepted: { [alias]: 1 } })), /forbids contributor\/reviewer overlap/);
+      assert.match(errorsOf(consensusEvent({ builders: ['Gemini 4 Neon', alias, 'GPT 6.2 Astra'], reviewers: [], degraded_single_harness: true, achieved_assurance: 'A1', audit_accepted: {}, audit_dismissed: {} })), /at least 3 identity-distinct contributors/);
+    }
+    for (const alias of ['Gemini_4_Neon_HIGH', 'Gemini 4 Neon (xhigh)', 'gemini-4-neon-high-high']) {
+      assert.match(errorsOf(consensusEvent({ reviewers: [alias], audit_accepted: { [alias]: 1 } })), /forbids contributor\/reviewer overlap/);
+    }
+    // A duplicate alias cannot hide in a larger panel that otherwise meets the numeric floor.
+    assert.match(errorsOf(consensusEvent({ builders: ['Gemini 4 Neon', 'gemini-4-neon-high', 'GPT 6.2 Astra', 'Claude Fable 5.2'] })), /different spellings/);
+  });
+
+  test('consensus effort matching preserves version order and consistent audit ownership', () => {
+    assert.equal(errorsOf(consensusEvent({
+      builders: ['Gemini 4 Neon HIGH', 'GPT 6.2 Astra (medium)', 'claude-fable-5-2-xhigh'],
+      reviewers: ['claude-opus-5-5-high'],
+      audit_accepted: { 'Claude Opus 5.5': 1 },
+    })), '');
+    assert.equal(errorsOf(consensusEvent({
+      builders: ['Model 5.2 Alpha high', 'Model 2.5 Alpha high', 'Gemini 4 Neon high'],
+    })), '', 'different version-token order must remain distinct');
+    assert.equal(errorsOf(consensusEvent({
+      builders: ['Model 5.2 Alpha high', 'Model 5.2 Alphahigh', 'Gemini 4 Neon high'],
+    })), '', 'effort words inside a model-name token must not be stripped');
+    assert.match(errorsOf(consensusEvent({
+      reviewers: ['claude-opus-5-5-high'], audit_accepted: { 'Claude Fable 5.2 high': 1 },
+    })), /not listed in reviewers/);
+  });
+
   test('appends artifact-build, acquire-taste, and consensus rows through CLI without breaking other-playbook behavior or altering log bytes on rejection', () => {
     const file = tmpFile();
     const artifactRow = event({
@@ -636,8 +669,10 @@ describe('v0.3.6 telemetry fixtures and consensus semantic guards (DEC-035, AC8)
     for (const badRow of [
       consensusEvent({ builders: ['Claude Fable 5.2', 'GPT 6.2 Astra'] }),
       consensusEvent({ builders: ['Claude Fable 5.2', 'claude-fable-5-2', 'GPT 6.2 Astra'] }),
+      consensusEvent({ builders: ['Gemini 4 Neon', 'gemini-4-neon-high', 'GPT 6.2 Astra'] }),
       consensusEvent({ reviewers: ['Claude Opus 5.5', 'GPT 6.2 Sol'] }),
       consensusEvent({ reviewers: ['Gemini 4 Neon'], audit_accepted: { 'Gemini 4 Neon': 1 } }),
+      consensusEvent({ reviewers: ['gemini-4-neon-high'], audit_accepted: { 'gemini-4-neon-high': 1 } }),
       consensusEvent({ audit_accepted: { 'Claude Opus 5.5': 1, Participant: 1 } }),
       event({ profile: 'rcstack-research', playbook: 'council' }),
     ]) {

@@ -271,7 +271,10 @@ outputs, run one bounded challenge round, and record reasoned final positions an
 formal auditor checks report fidelity and overclaims in a fresh context, and `rc-router` delivers
 a post-receipt mediated Review Map preserving dissent without a new commit. `scripts/rc-log.mjs`
 validates declared consensus contributor distinctness (`>= 3`), sole-auditor cardinality (`1` on
-non-degraded runs), and zero builder/reviewer overlap while preserving degraded-run caps; live
+non-degraded runs), and zero builder/reviewer overlap while preserving degraded-run caps.
+Consensus comparisons also normalize trailing effort markers such as `high` or `xhigh`; they
+preserve version order and do not change other playbooks' matching. Arbitrary provider aliases
+still require live catalog resolution. Live
 seat occupancy, round blindness, and rendering inspection remain procedural and audit
 responsibilities (see [v0.3.6 walkthroughs](specs/release-v0-3-6/walkthroughs.md)).
 

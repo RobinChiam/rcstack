@@ -41,7 +41,7 @@
   },
   {
     "original_path": "/tmp/rcstack-v036-browser.BsKTB6/renderer-check.mjs",
-    "retained_file": "renderer-check.mjs",
+    "retained_file": "renderer-check-original.mjs",
     "sha256": "de457a867b77a483165bb61836a02a5696bcf48092651c559ec213f3982cebe7"
   },
   {
@@ -118,5 +118,10 @@
     "original_path": "/tmp/rcstack-v036-renderer-final/reset-narrow.png",
     "retained_file": "renderer-default-narrow.png",
     "sha256": "611579d450e23a6fedf3be2e76682e7e66f245d011de79b90057e2924ddc07b3"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-cleanup-replay.log",
+    "retained_file": "renderer-cleanup-replay.log",
+    "sha256": "47040cea94162146277c12b8bfc8fb684a7a07d0ec687b09c19e9f0ff96cee4b"
   }
 ]

@@ -1122,7 +1122,11 @@ function exportRetryArtifactFixture(exportDir, files, tempRoot = os.tmpdir()) {
   for (const name of Object.keys(files)) {
     assert.equal(path.basename(name), name, 'fixture output name must be a basename');
     const dest = path.join(canonical, name);
-    try { assert.ok(fs.lstatSync(dest).isFile(), 'fixture export refuses non-regular output files'); }
+    try {
+      const stat = fs.lstatSync(dest);
+      assert.ok(stat.isFile(), 'fixture export refuses non-regular output files');
+      assert.equal(stat.nlink, 1, 'fixture export refuses hard-linked output files');
+    }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   for (const [name, content] of Object.entries(files)) {
@@ -1242,6 +1246,10 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     fs.mkdirSync(dest);
     fs.symlinkSync(sentinel, path.join(dest, 'index.html'));
     assert.throws(() => exportRetryArtifactFixture(dest, { 'index.html': 'wrong' }, tempRoot), /non-regular output/);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged');
+    fs.unlinkSync(path.join(dest, 'index.html'));
+    fs.linkSync(sentinel, path.join(dest, 'index.html'));
+    assert.throws(() => exportRetryArtifactFixture(dest, { 'index.html': 'wrong' }, tempRoot), /hard-linked output/);
     assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged');
     fs.unlinkSync(path.join(dest, 'index.html'));
     exportRetryArtifactFixture(dest, { 'index.html': 'safe' }, tempRoot);
