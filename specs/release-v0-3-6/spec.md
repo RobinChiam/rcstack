@@ -147,6 +147,12 @@ For `consensus`, `builders` includes every panel model that produced a position 
 
 These telemetry checks validate declared contributor identities and audit separation; they do not prove that live subagents ran, that each contributor occupied a panel seat, or that the debate was blind. Live roster validation, provenance, round isolation, source inspection, and faithful synthesis are router/playbook and independent-audit responsibilities. Likewise, the state script enforces receipt/HEAD alignment; it does not understand visual captures, taste principles, participant positions, or consensus outcomes. Do not claim new mechanical guarantees without corresponding production enforcement.
 
+Audit repair clarification (DEC-037): consensus telemetry normalizes trailing whole-word effort
+markers `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, and `ultrathink` before its
+existing model-identity comparison. This applies consistently to duplicates, the participant
+minimum, reviewer separation, and finding-count ownership. The fix is local to consensus;
+shared model matching and other playbooks retain their approved compatibility behavior.
+
 ### Canonical integration and guardrail decisions
 
 Expand the canonical roster from 17 to 20 playbooks: 11 engineering, 4 study, and 5 research. Update the canonical system spec, shared registry, router intent table, adjacent-task boundaries, telemetry enum, and relevant CLI/state/install regression coverage. Retain the existing five top-level skills, five scripts, six test files, profile schemas, and contract set.

@@ -680,3 +680,28 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   automated fixture tests preserve expected values and exercise proportional rendering and
   temporary export refusal, while actual browser evidence covers readability, layout, and
   keyboard interaction. These fixture checks remain test-only and introduce no new runtime API.
+
+## DEC-037 — Close consensus effort-alias bypasses without changing legacy model matching
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** For consensus telemetry only, compare names through existing `sameModel` after
+  normalizing trailing whole-word effort markers (`minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`, `ultra`, `ultrathink`). Apply that identity consistently to duplicate detection,
+  contributor cardinality, reviewer exclusion, and audit-count ownership. Preserve version-token
+  order and genuine distinct model names. Do not change the shared matcher or other playbooks'
+  existing telemetry semantics. This closes the effort-suffixed executed-name bypass observed
+  by the independent release audit while preserving the approved compatibility boundary.
+  Also clarify that vibe's sketch-status disclosure belongs in the first of its two response
+  lines, and refuse pre-existing hard-linked fixture output files in addition to symlinks.
+  Preserve original renderer-driver and report-audit evidence; the replay driver now cleans up
+  its own temporary profile after browser exit, and contextual notes state the report audit's
+  metadata, filename mapping, and unexercised repair/re-audit loop.
+- **Rejected Alternative:** Downgrading the finding or documenting a bypass in the new consensus
+  guard; changing identity behavior for every existing playbook; silently rewriting historical
+  audit evidence; or truncating a pre-existing multiply-linked fixture file.
+- **Guardrail:** Production consensus telemetry tests reject both the inflated-panel and
+  contributor-as-auditor effort aliases, including degraded and CLI rejection/no-write cases;
+  positive cases retain distinct version identities and existing non-consensus behavior.
+  Fixture export refusal tests preserve hard-link targets. Replay proves browser profile cleanup;
+  evidence hashes keep the original payloads identifiable.

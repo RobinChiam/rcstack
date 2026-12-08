@@ -373,6 +373,14 @@ Atomic single-writer state mutator + local shadow git controller (`--runtime-dir
 ### 5.4 `scripts/rc-log.mjs`
 Validates a JSON telemetry payload (`--json '<payload>'` or `stdin`) against `contracts/telemetry-event.schema.json` (plus rejects self-review where `reviewers` overlaps `builders` unless independent multi-builder cross-review covers every builder on a non-degraded non-consensus run, rejects any `degraded_single_harness: true` row with non-empty `reviewers`, non-empty `audit_accepted`/`audit_dismissed`, or `achieved_assurance` above `A1`, and rejects unaudited `A2`/`A3` rows) and appends one compact JSONL line to `<runtime-dir>/telemetry.jsonl` (`--file <path>` override, `--dry-run` supported). For `consensus` (`DEC-035`), it additionally rejects fewer than three identity-distinct `builders`, rejects any non-degraded audited row whose `reviewers.length !== 1`, and rejects any `builders`/`reviewers` overlap (preserving the existing degraded exception of `reviewers: []`, empty audit counts, and `achieved_assurance` at most `A1`); these checks validate declared contributor identities and audit separation without claiming to prove live subagent execution, seat occupancy, or round blindness.
 
+Consensus identity comparison additionally removes trailing whole-word effort markers
+`minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, and `ultrathink` before applying
+`sameModel` (DEC-037). Duplicate detection, contributor counting, reviewer separation, and
+audit-count ownership use the same consensus-local comparison. Version order is preserved;
+other playbooks and the shared matcher retain their existing behavior. The known markers are
+metadata, not additional model seats; arbitrary provider aliases still require live catalog
+resolution by the router rather than inference from telemetry strings.
+
 ### 5.5 `adapters/install.sh`
 Idempotent POSIX `bash` promoter & harness linker (`set -euo pipefail`):
 - Flags: `--from-local` (default), `--from-release --release-commit <sha>`, `--sync-shipped-profiles` (overwrites machine-local profiles whose filenames match shipped release profiles while preserving custom profiles), `--dry-run` (zero mutations), `--home <dir>` (default `$HOME`, used by `tests/install.test.mjs` for hermetic testing), `--rcstack-home <dir>` (default `$HOME/.rcstack`).
