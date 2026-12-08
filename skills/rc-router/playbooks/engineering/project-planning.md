@@ -29,6 +29,11 @@ success criteria and a test plan.
   Use `behavior-to-spec`.
 - The user wants an evidence-backed advocate-vs-adversarial evaluation of a pinned candidate and
   alternatives. Use `tradeoff-review`.
+- The user wants to analyze an admired product's visible design principles for a target project.
+  Use `acquire-taste`.
+- The user wants a bounded three-model panel deliberation on an architectural or product decision.
+  Use `consensus`.
+- The user asks to build a verified visual or interactive deliverable. Use `artifact-build`.
 
 ## Workflow Phases
 

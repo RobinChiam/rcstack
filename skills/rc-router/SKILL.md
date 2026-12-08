@@ -93,7 +93,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | :--- | :--- | :--- |
      | 0 | Read-only lookup, explanation, or initial project planning | `A0` |
      | 1 | Fast, easily reverted iteration: prototypes, UI polish, project helper tools, practice sessions | `A1` |
-     | 2 | Anything that ships or that others rely on: features, fixes, refactors, reports, trade-off reviews, behavior specs | `A2` |
+     | 2 | Anything that ships or that others rely on: features, fixes, refactors, visual artifacts, taste guides, reports, trade-off reviews, behavior specs, multi-model consensus | `A2` |
      | 3 | Auth, sandboxing, containers, symlinks, infrastructure, schemas, installers | `A3` |
 
    - **Tier 3 auto-escalation:** if any path the task targets or touches matches the profile's
@@ -113,6 +113,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | Something is broken | `engineering/bug-root-cause` |
      | Prototype, UI tweak, exploratory sketch | `engineering/vibe-iterate` |
      | Create or refine a reusable project helper tool or narrow MCP tool | `engineering/tool-iterate` |
+     | Build a verified visual or interactive artifact deliverable (HTML/SVG, diagram, demo) | `engineering/artifact-build` |
      | Evaluate a pinned candidate and alternatives via advocate and adversarial review | `engineering/tradeoff-review` |
      | Tier 3 path or security-sensitive change | `engineering/security-critical` |
      | Restructure without changing behavior | `engineering/refactor-pinned` |
@@ -125,6 +126,20 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | "Could this approach work?" answered by building | `research/viability-spike` |
      | A decision answered by reading and synthesis | `research/research-report` |
      | Derive a behavior matrix and implementation plan from observable product behavior | `research/behavior-to-spec` |
+     | Analyze an admired product's visible design judgment into a taste guide and application check | `research/acquire-taste` |
+     | Deliberate a decision across a three-model panel ("council" / consensus) | `research/consensus` |
+
+   - **Independent artifact review & explicit `vibe-iterate` exception:** every human-facing
+     visual or interactive artifact delivered as completed outside an explicitly selected
+     `vibe-iterate` run routes through `engineering/artifact-build` (requiring behavioral checks,
+     real renderer inspection, explanation accuracy checks, and independent review before human
+     review). Other workflows — including `research/research-report`, `research/acquire-taste`,
+     and `research/behavior-to-spec` — hand off to `rc-router` for `engineering/artifact-build`
+     when a completed visual deliverable is needed rather than embedding an unreviewed HTML
+     deliverable. Exploratory visual sketches explicitly started in `engineering/vibe-iterate`
+     must clearly disclose their non-audited sketch status and actual checks; never relabel an
+     `artifact-build` task as a sketch to bypass a failed gate, and reclassify any sketch that
+     becomes shared, shipping, or relied on through `rc-router` before declaring it complete.
 
    - **Required assurance floor:** the playbook's `required_assurance`. After an escalation it is
      at least the new tier's floor.
@@ -144,6 +159,16 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      `independent_reviewer` is `review_matrix[<builder>].primary` (`tier1_primary` at Tier 1 when
      present); if unreachable, that entry's `fallback`, else `default_fallback`. One audit has
      exactly one reviewer.
+   - **Consensus panel preflight (`research/consensus`):** before starting deliberation, resolve a
+     complete eligible combination in configured preference order for the three panel seats
+     (`deep_grounding`, `systems_research`, and `architect_blueprint` as report author and
+     participant) plus one sole formal auditor from the actual report author's `review_matrix`
+     excluding every panel member and contributor (at least four distinct models for an audited
+     run). Enforce distinct actual model identities (`sameModel` plus executed harness identity);
+     prefer provider/model-family diversity on a best-effort basis without claiming `driver_kind`
+     as vendor or family proof. If fewer than three distinct participants are reachable, stop
+     incomplete and surface the shortfall for a human scope decision rather than running or
+     logging a completed consensus run.
    - Prove `reviewer != builder` before dispatching anything. If no reviewer other than the
      builder is reachable, set `degraded_single_harness: true`. On the Work Receipt, both
      `audit_blockers` and `audit_majors` are `null`. In telemetry, record `reviewers: []`,
@@ -206,8 +231,9 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      `--ack-assurance-gap`, put the **`ASSURANCE GAP`** banner on the Review Map, and log it.
 
 6. **Close out.** At `AWAITING_REVIEW`, synthesize `contracts/review-map.md` (for
-   `engineering/tradeoff-review`, mediate both perspectives in the Review Map after integrated
-   receipt admission without adding a source commit, auditor, or audit count) and stop for the
+   `engineering/tradeoff-review` and `research/consensus`, mediate the preserved perspectives or
+   deliberation positions and dissent in the Review Map after integrated receipt admission without
+   adding a source commit, extra auditor, or extra audit count) and stop for the
    human. After approval: `--to SHIPPED`, append one row with `rc-log.mjs --json '<event>'`
    (fields in `contracts/telemetry-event.schema.json`) when the tier sets `log_telemetry`, then
    `rc-state.mjs close --repo <repo> --expected-rev <rev>`.

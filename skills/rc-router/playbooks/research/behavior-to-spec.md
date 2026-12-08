@@ -29,7 +29,9 @@ Derives an independent, evidence-traced implementation specification and behavio
 
 - You are implementing the analyzed product — use `feature-build` (or `security-critical` for protected paths) as a separate engineering task after this spec is approved.
 - You are answering a general technical decision from sources without deriving a scenario-level behavior matrix — use `research-report`.
+- You are analyzing an admired product's visible design judgment into a taste guide rather than mapping functional behavior — use `acquire-taste`.
 - You need a time-boxed throwaway prototype to test technical feasibility — use `viability-spike`.
+- You discover a need for a completed visual or interactive artifact during analysis — hand off separately through `rc-router` to `artifact-build` while preserving this analysis context.
 - You discover a need for a reusable helper tool during analysis — route tool creation separately through `rc-router` (`tool-iterate`, `feature-build`, or `security-critical` according to its actual risk) and preserve this analysis handoff.
 
 ## Workflow Phases

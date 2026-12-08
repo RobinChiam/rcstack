@@ -26,6 +26,10 @@ Runs a fast, low-ceremony loop for prototypes, UI polish, and exploratory sketch
   `viability-spike`.
 - You are creating or refining a reusable project-owned helper tool or narrow MCP tool — use
   `tool-iterate`.
+- You are delivering a completed human-facing visual or interactive artifact outside an explicitly
+  selected exploratory sketch — use `artifact-build`. Never relabel an `artifact-build` task as a
+  sketch solely to bypass a failed gate; there is no blanket Tier 1 exemption merely because an
+  artifact is personal or small.
 
 ## Workflow Phases
 
@@ -36,9 +40,13 @@ Runs a fast, low-ceremony loop for prototypes, UI polish, and exploratory sketch
 3. **Verify** — run the repo's fast mechanical verify (format, lint, static and type checks) on
    the result.
 4. **Confirm** — reply in exactly two lines: what changed, and the verify command with its exit
-   code.
+   code. For an explicitly selected exploratory visual artifact sketch, clearly disclose that it
+   is an exploratory sketch without independent review and state the actual checks performed.
 5. **Escalate** — the moment the work touches a shared interface, persistent data, or a Tier 3
-   path, or the human says "ship it", stop and return to `rc-router` for re-classification.
+   path, or a visual sketch becomes a shared, shipping, or relied-on deliverable, or the human
+   says "ship it", stop and return to `rc-router` for re-classification (`artifact-build`,
+   `feature-build`, or `security-critical`) and satisfy independent review before declaring it
+   complete.
 
 ## Exit Gate & Definition of Done
 

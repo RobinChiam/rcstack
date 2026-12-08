@@ -32,6 +32,7 @@ Delivers a new capability from a grounded brief through sliced implementation to
 - Any target path matches `tier3_path_patterns` — use `security-critical`.
 - The work is a sketch nobody will depend on yet — use `vibe-iterate`.
 - You are creating a small, local reusable project helper tool that neither others nor CI rely on yet — use `tool-iterate`.
+- You are building a human-facing visual or interactive deliverable requiring real rendering and explanation verification — use `artifact-build`.
 - You need a balanced advocate-vs-adversarial trade-off review of a pinned candidate before deciding — use `tradeoff-review`.
 - Nobody knows whether the approach can work — use `viability-spike` first.
 

@@ -20,6 +20,7 @@ Creates or refines a small, reusable project-owned helper tool through a fast, v
 ## Do NOT Use When
 
 - The work is a one-off prototype, UI polish, or throwaway sketch not meant for reuse — use `vibe-iterate`.
+- You are delivering a human-facing visual or interactive artifact (such as an HTML/SVG explainer or visual demo) rather than a reusable helper tool — use `artifact-build`.
 - Others or CI will rely on the tool, or it changes shared interfaces, persistent data, or shipping product behavior — use `feature-build`.
 - Any touched path or capability boundary matches `tier3_path_patterns` or protected infrastructure — use `security-critical`. Never iterate on a protected boundary.
 - You are fixing a defect in existing product code rather than building a reusable helper tool — use `bug-root-cause`.
