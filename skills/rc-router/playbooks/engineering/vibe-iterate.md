@@ -40,8 +40,8 @@ Runs a fast, low-ceremony loop for prototypes, UI polish, and exploratory sketch
 3. **Verify** — run the repo's fast mechanical verify (format, lint, static and type checks) on
    the result.
 4. **Confirm** — reply in exactly two lines: what changed, and the verify command with its exit
-   code. For an explicitly selected exploratory visual artifact sketch, include “exploratory
-   sketch; no independent review” in the first line; the second line states the actual checks
+   code. For an explicitly selected visual sketch, include “exploratory sketch without independent review”
+   in the first line; the second line states the actual checks
    and their results. Keep the same two-line format.
 5. **Escalate** — the moment the work touches a shared interface, persistent data, or a Tier 3
    path, or a visual sketch becomes a shared, shipping, or relied-on deliverable, or the human
