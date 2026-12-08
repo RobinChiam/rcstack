@@ -660,3 +660,23 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   degraded caps and other-playbook semantics; `tests/rc-log.test.mjs`, `tests/rc-cli.test.mjs`,
   `tests/rc-state.test.mjs`, and `tests/verify.test.mjs` cover positive, alias-collision,
   below-minimum, multi-auditor, overlap, degraded, and stale-brief/HEAD cases.
+
+## DEC-036 — Preserve effect-based artifact routing and real rendered fixture fidelity
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Apply the existing router's actual-effect classification to artifacts: persistent
+  data or external access is a classification input, not automatically a protected boundary.
+  Only a Tier 3 path or security-sensitive effect requires `security-critical`. The live v0.3.6
+  renderer walkthrough also requires correcting fixture defects that DOM-only tests cannot see:
+  retain legible narrow-screen labels, expose all table quantities, and keep chart dimensions
+  proportional to the displayed values. Describe multiplicative growth accurately. Preserve all
+  previous numerical, error, and reset assertions while adapting presentation assertions to the
+  repaired markup. Temporary fixture export must reject symlink escapes and symlink output files.
+- **Rejected Alternative:** Escalating every network read or persistent write to Tier 3, accepting
+  tiny labels because document overflow checks pass, drawing a minimum-sized bar that distorts
+  the quantity, or treating a lexical `/tmp/` prefix as proof of a safe fixture destination.
+- **Guardrail:** The artifact playbook defers effect classification to the existing router;
+  automated fixture tests preserve expected values and exercise proportional rendering and
+  temporary export refusal, while actual browser evidence covers readability, layout, and
+  keyboard interaction. These fixture checks remain test-only and introduce no new runtime API.
