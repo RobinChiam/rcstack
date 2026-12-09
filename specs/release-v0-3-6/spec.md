@@ -7,6 +7,13 @@ Planning baseline: rcstack v0.3.5, source commit `90377b444beb36be273265f3c170f1
 
 The human has confirmed that artifacts belong to target projects, that completed artifacts require independent review except when created through `vibe-iterate`, and that the deliberation playbook is named `consensus`. The human approved this specification in full on 2026-12-09. Approval authorizes local implementation through the Review Map handoff, not publication.
 
+The human approved the Review Map for candidate `88ca186509a20a4f23a2d62f56c0029891292447`
+and requested that all visual artifacts also work for viewing and interaction in desktop and
+mobile browsers. This authorized amendment applies the browser-compatibility baseline below
+to artifact-build and visual vibe-iterate sketches; the latter still waive independent review
+only. The prior candidate's approval is preserved, and the amended candidate receives fresh
+verification and independent audit before its refreshed Review Map.
+
 ## Problem Statement
 
 Agents need a repeatable process for delivering visual and interactive artifacts whose behavior, presentation, and explanation have been checked before human review. They also need a process for studying an admired product's design judgment and applying its principles to another project. Decisions that warrant several model perspectives need bounded deliberation with a minimum of three distinct participating models, visible disagreement, and independent formal review.
@@ -66,6 +73,40 @@ Feature planning and verification documents remain beside the owning `spec.md`; 
 The target project decides tracking and generated-output policy. Prefer versioned deliverable sources and reproducible outputs. If the reviewed output is generated outside the tracked tree, its verification record must identify the exact output digest and generating source revision; reviewers must be able to inspect that same output. Never assume a receipt over tracked source proves an unrelated generated file. Ignored paths retain the router's existing explicit-authorization boundary.
 
 rcstack ships the playbook and convention, not a mandatory source-root directory or installed artifacts store. Existing installer and archive allowlists should remain sufficient; test their exclusion of a custom root artifacts directory. No blanket ignore rule or `rc-init` scaffold is introduced.
+
+### Desktop and mobile browser compatibility (human-requested amendment)
+
+Every visual artifact, including an explicitly selected vibe-iterate sketch, must provide an
+entry point viewable in desktop and mobile browsers. A browser-native file can be its own entry
+point; an export requiring another application needs a browser-viewable companion. Interactive
+features must work with pointer/keyboard and touch input, without requiring hover, a physical
+keyboard, or desktop-only APIs. This requirement does not add independent review to vibe-iterate.
+
+Use standards-based browser features, declare the supported browser/engine matrix and opening
+method, and feature-detect optional capabilities with usable fallbacks. Verify a desktop layout,
+phone portrait layouts at 320 and approximately 390 CSS pixels, and phone landscape. Essential
+content must remain readable and reachable without unintended page-level horizontal scrolling;
+large diagrams/tables may use explicitly usable local scrolling or zoom. Preserve browser zoom.
+Use at least 44-by-44 CSS-pixel hit areas for primary controls as this project's practical touch
+baseline, with adequate separation and visible focus; this is not a claim of accessibility
+certification. Numeric/text inputs must remain readable, and orientation changes must not lose
+the interaction state or hide required controls.
+
+Real-browser verification must exercise touch taps on essential controls, input focus/editing,
+error handling and reset, alongside desktop pointer/keyboard behavior. A resized desktop page
+alone is insufficient evidence for mobile interaction. Browser mobile emulation with trusted
+touch events is acceptable evidence when explicitly labelled with its actual engine and limits;
+it does not prove physical-device, mobile Safari, or another untested engine's behavior. Record
+untested browser-matrix entries as unverified, and do not claim completion for a required platform
+whose essential interaction or rendering checks remain unmet.
+
+For this release's executable fixture, extend the retained renderer equipment and add a new
+mobile-evidence record with fresh output digests/captures, leaving the approved candidate's raw
+evidence byte-identical. Run the desktop baseline and actual Chromium mobile-mode/touch checks
+at the sizes above; state explicitly that Firefox, Safari/WebKit and physical devices were not
+tested unless actual additional executions supply that evidence. Update relevant playbook,
+router, README and fixture tests within the existing approved file slices. No new core script,
+browser dependency, profile schema, or bundled artifacts directory is introduced.
 
 ### engineering/artifact-build
 
@@ -200,6 +241,7 @@ Paths belong to exactly one slice. Broad playbook/test globs authorize only edit
 - [x] AC8. Consensus reserves one formal auditor outside all contributors using the report author's review matrix. The production telemetry validator rejects too few distinct contributors, multiple formal reviewers, or any contributor/reviewer overlap for an audited consensus row. Existing degraded-run caps, other-playbook behavior, audit-count ownership, and legacy rows remain valid as specified.
 - [x] AC9. Existing assurance arithmetic, unresolved-Blocker restrictions, stale-HEAD reset, Tier 3 escalation, and human review remain intact. Panel agreement and visual opinions cannot manufacture an assurance level or dismiss a formal finding.
 - [ ] AC10. Guardrail decisions precede changed checks. Documentation/version metadata identify 0.3.6, all three repository gates and required hardened checks pass, and a fresh cross-family audit finds no open Blockers or Majors before the integrated A3 receipt and human Review Map handoff.
+- [ ] AC11. All visual artifacts, including vibe-iterate sketches, have an explicit desktop/mobile browser-compatibility baseline. The fixture demonstrates desktop operation plus mobile portrait/landscape rendering, trusted touch control/input interactions, usable hit areas, error/reset behavior, and state preservation across orientation change. New evidence identifies the tested engine/mode and clearly excludes untested physical devices and browser engines; all earlier raw evidence remains intact.
 
 ## Verification Plan
 

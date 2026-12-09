@@ -381,6 +381,18 @@ other playbooks and the shared matcher retain their existing behavior. The known
 metadata, not additional model seats; arbitrary provider aliases still require live catalog
 resolution by the router rather than inference from telemetry strings.
 
+### Visual artifact browser compatibility (DEC-038)
+
+All visual artifacts have a desktop- and mobile-browser-viewable entry point. This applies to
+both `artifact-build` deliverables and visual `vibe-iterate` sketches; the sketch exception waives
+independent review only. Plans identify the supported browser/engine matrix and opening method.
+Verification covers desktop pointer/keyboard behavior, mobile portrait/landscape layouts and
+touch interaction, legible and reachable content, usable primary hit areas, browser zoom and
+orientation-state preservation. A resized desktop viewport alone is not mobile-interaction
+evidence. Explicitly labelled mobile-mode browser emulation is acceptable, with physical-device
+and other-engine coverage left unverified unless actually exercised. Required platform gaps
+prevent a claim of completed compatibility; no browser package is added to the installed core.
+
 ### 5.5 `adapters/install.sh`
 Idempotent POSIX `bash` promoter & harness linker (`set -euo pipefail`):
 - Flags: `--from-local` (default), `--from-release --release-commit <sha>`, `--sync-shipped-profiles` (overwrites machine-local profiles whose filenames match shipped release profiles while preserving custom profiles), `--dry-run` (zero mutations), `--home <dir>` (default `$HOME`, used by `tests/install.test.mjs` for hermetic testing), `--rcstack-home <dir>` (default `$HOME/.rcstack`).

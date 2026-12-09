@@ -705,3 +705,26 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   positive cases retain distinct version identities and existing non-consensus behavior.
   Fixture export refusal tests preserve hard-link targets. Replay proves browser profile cleanup;
   evidence hashes keep the original payloads identifiable.
+
+## DEC-038 — Require desktop and mobile browser compatibility for all visual artifacts
+
+- **Date:** 2026-12-09
+- **Status:** Accepted (human-requested amendment after approval of candidate `88ca186`)
+- **Decision:** Every visual artifact provides a browser-viewable entry point and supports
+  desktop pointer/keyboard and mobile touch use. Apply the same compatibility baseline to
+  visual vibe-iterate sketches while preserving their independent-review exception. Declare
+  browser/engine and opening-method support; verify desktop, 320px and approximately 390px phone
+  portrait, and phone landscape layouts, readable/reachable content, orientation-state retention,
+  zoom availability, and primary control hit areas of at least 44 by 44 CSS pixels. Exercise
+  real browser touch events rather than treating a narrow screenshot as interaction evidence.
+  Clearly labelled mobile emulation is acceptable but cannot certify another engine or physical
+  device; required unverified platforms remain incomplete. Preserve prior raw verification
+  evidence and record new fixture digests and mobile observations separately.
+- **Rejected Alternative:** Desktop-only artifacts, an implicit mobile exception for sketches,
+  equating viewport resizing with touch testing, or claiming every browser/device was tested
+  from one Chromium run.
+- **Guardrail:** Playbook/router guidance and regression fixtures pin the compatibility and
+  sketch boundaries. Actual renderer checks exercise portrait/landscape layouts, trusted touch
+  interactions, inputs, error/reset behavior, hit geometry and orientation-state preservation;
+  the evidence record names the real engine and untested platform limits. Existing independent
+  review, assurance and source/target ownership gates remain unchanged.
