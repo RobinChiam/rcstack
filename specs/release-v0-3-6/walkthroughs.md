@@ -4,6 +4,12 @@ This document records the automated hermetic fixture walkthroughs implemented an
 
 ## Evidence Boundaries and Enforcement Layers
 
+The human-requested DEC-038 desktop/mobile amendment is now exercised by the current
+[25-scenario browser record](mobile-evidence.md) (AC11). It supersedes the earlier fixture
+captures for the current source while leaving all earlier raw evidence unchanged. Arithmetic,
+presets and selectors below are unchanged; current output digests and mobile interaction scope
+are recorded in the new evidence document.
+
 Every claim below explicitly identifies which layer provides it and never conflates automated test fixtures with live browser rendering or live cross-model audits:
 
 1. **Mechanical runtime enforcement (`rcstack` scripts):** Behavior enforced deterministically in production by `scripts/verify.mjs`, `scripts/rc-log.mjs`, `scripts/rc-cli.mjs`, `scripts/rc-state.mjs`, and `scripts/rc-receipt.mjs`.

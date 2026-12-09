@@ -1,0 +1,162 @@
+[
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/driver.mjs",
+    "retained_file": "mobile-renderer-check.mjs",
+    "sha256": "f4c6acffd0a794beb4771b9a611b9551cec3ad262b0c108fc606a14ae8eede44"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-plan.json",
+    "retained_file": "mobile-renderer-plan.json",
+    "sha256": "c6475f81ce256dcf5904aea2578c3c628f178570c2f211f0e9de7bc7de33b847"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/results.json",
+    "retained_file": "mobile-renderer-results.json",
+    "sha256": "0ec1628c8ef00e66c141e03c13da356b599f85b1e841fafc40afc577602c3881"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified.log",
+    "retained_file": "mobile-renderer-run.log",
+    "sha256": "d20b4daa1593ef9025d764ad35d68d3dc500b787259dee4b3f1bdee286798feb"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-run.log",
+    "retained_file": "mobile-renderer-preliminary.log",
+    "sha256": "97a12152bb18a9f8dbed0954cdb8152460415cb3b64dcf54914cd1f2d41fe6c9"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/baseline-run.log",
+    "retained_file": "mobile-baseline-run.log",
+    "sha256": "e94a161f185acb648b8b42d9ecba8a0084192a4f7566caf4bea72b9d4cc1a495"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/baseline-before/baseline-320-before.png",
+    "retained_file": "mobile-before-320.png",
+    "sha256": "d6fdb36a3112ba94338aa1dff67377634c62bf2f997e40aea1407e173ea6974e"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/aggressive-narrow.png",
+    "retained_file": "mobile-capture-aggressive-narrow.png",
+    "sha256": "5a4a53cd1762512a8f4a14778753988e543e5867906c16b95ad48b004381d8e6"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/broken-narrow.png",
+    "retained_file": "mobile-capture-broken-narrow.png",
+    "sha256": "43de04c4a610942a8f688a9f32d06488744c52b053ad7c3f055524940cd9b6d8"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/default-narrow.png",
+    "retained_file": "mobile-capture-default-narrow.png",
+    "sha256": "1f700320ec5aaaa393923157d85035e758ac56e4b603b5fbb3649baa90fb3bfa"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/default-wide.png",
+    "retained_file": "mobile-capture-default-wide.png",
+    "sha256": "080533b8334abe2532a636b51f63e00e29f36f344885f697a941a8e53cbcff60"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/desktop-pointer.png",
+    "retained_file": "mobile-capture-desktop-pointer.png",
+    "sha256": "6350fc51af9d50d05641ff7a81cbee1c44117dbf268fa0cdf10a650c3d1a7ed5"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/gentle-narrow.png",
+    "retained_file": "mobile-capture-gentle-narrow.png",
+    "sha256": "a2af49bcddc0c7d57f255ce40df72b7169e325cd6ecb32e6775082c220664016"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/invalid-narrow.png",
+    "retained_file": "mobile-capture-invalid-narrow.png",
+    "sha256": "87d9a29f5860f4c8434ea6db17555c02ae97a6cb040568d4554b82f47fe97461"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/keyboard-change.png",
+    "retained_file": "mobile-capture-keyboard-change.png",
+    "sha256": "4c2211220334739ed3eb6f4211954d495622889206a8d51e381f24c2d93905da"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/keyboard-preset.png",
+    "retained_file": "mobile-capture-keyboard-preset.png",
+    "sha256": "24e23fb025ae5283eb2b39998f42788fb8c1ff895305b181a3fa2c2c0ab06151"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/keyboard-reset.png",
+    "retained_file": "mobile-capture-keyboard-reset.png",
+    "sha256": "24030b577e64802cedd3a3bb0a173dfcaa219a42ff1d174d79f05a737a1a0486"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/keyboard-tab.png",
+    "retained_file": "mobile-capture-keyboard-tab.png",
+    "sha256": "e1655eb15a53bc023fc50164d063ba9307f82aa24473ae2121d6d1a40bdceedc"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/maximum-narrow.png",
+    "retained_file": "mobile-capture-maximum-narrow.png",
+    "sha256": "ea5969d1a096f7f08aad0fcadc917935928b1895a439ad6743f13f6314a0d76f"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-320-default.png",
+    "retained_file": "mobile-capture-mobile-320-default.png",
+    "sha256": "999a7de3105e8755c8b07e277c79b2705527dea6e382fccc2fd1fd7cc8196ac6"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-320-gentle.png",
+    "retained_file": "mobile-capture-mobile-320-gentle.png",
+    "sha256": "d75117a2ef3923cbde048d5777c54efec0b062fd73a6ef843521371a79785a7a"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-320-invalid.png",
+    "retained_file": "mobile-capture-mobile-320-invalid.png",
+    "sha256": "d10959316f17dd92ba058d0313fb2e70217010b6cd314a100824d3cf8533b526"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-320-maximum.png",
+    "retained_file": "mobile-capture-mobile-320-maximum.png",
+    "sha256": "b8f119cc396f26ee30f9e58ce920748bcd27f4cf52dbdef6a44bddbb84627ccd"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-390-aggressive.png",
+    "retained_file": "mobile-capture-mobile-390-aggressive.png",
+    "sha256": "8a0eb13ddcff8e638e8138e0ddb9f9f9515620c4840ca8b963e03d0ec1bad5b2"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-390-inputs.png",
+    "retained_file": "mobile-capture-mobile-390-inputs.png",
+    "sha256": "5034c1872d46b252fa175a0d6dd4d43ab61030fb48009c79b096d20f6622df71"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-error-reset.png",
+    "retained_file": "mobile-capture-mobile-error-reset.png",
+    "sha256": "6b17279a3eecc5d48154dc46b8981d2eea00e93d4fb0838e4998ac50476ddb99"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-landscape.png",
+    "retained_file": "mobile-capture-mobile-landscape.png",
+    "sha256": "8ecf360e7c53b7bc19557eab58a5daa833a02b8855cff2af1a7e9d5da93f6ae3"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-orientation-state.png",
+    "retained_file": "mobile-capture-mobile-orientation-state.png",
+    "sha256": "e4e89b8a0a42618d64b7ef244efd3071eb29cbb5dfd2885c61c9f163df801487"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-short-viewport.png",
+    "retained_file": "mobile-capture-mobile-short-viewport.png",
+    "sha256": "20f86a1585389341382422ebab5827581bf5ca9ef7923ecc567a7db1ac091ac8"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/mobile-touch-scroll.png",
+    "retained_file": "mobile-capture-mobile-touch-scroll.png",
+    "sha256": "6152b1bd21148e57f3e2433e056de31aa9d3fd8bb0a6ed9f4a277b2a7d7e4af7"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/reduced-motion-narrow.png",
+    "retained_file": "mobile-capture-default-narrow.png",
+    "sha256": "1f700320ec5aaaa393923157d85035e758ac56e4b603b5fbb3649baa90fb3bfa"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-mobile/final-verified/reset-narrow.png",
+    "retained_file": "mobile-capture-default-narrow.png",
+    "sha256": "1f700320ec5aaaa393923157d85035e758ac56e4b603b5fbb3649baa90fb3bfa"
+  }
+]

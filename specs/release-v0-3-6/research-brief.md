@@ -1,6 +1,11 @@
 # Research Brief: rcstack v0.3.6
 
 Status: Supports the release spec approved by the human on 2026-12-09.
+Amendment: the human approved the Review Map at `88ca186` and then required desktop/mobile
+browser compatibility for all visual artifacts, including sketches. DEC-038 and AC11 in
+[spec.md](spec.md) capture that request; [mobile-evidence.md](mobile-evidence.md) records actual
+desktop/mobile-mode and touch coverage, with other engines and physical devices explicitly
+unverified.
 Date: 2026-12-08. Repository baseline: `90377b444beb36be273265f3c170f115d073cfdb`.
 
 ## Goal

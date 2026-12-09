@@ -1,0 +1,602 @@
+{
+  "output": "/tmp/rcstack-v036-mobile/final-verified",
+  "cases": [
+    {
+      "name": "broken-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/broken.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "overflow": true,
+        "defectOverlap": true
+      }
+    },
+    {
+      "name": "default-wide",
+      "width": 1280,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "bars": 5,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      }
+    },
+    {
+      "name": "default-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "bars": 5,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      }
+    },
+    {
+      "name": "aggressive-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "2300 ms",
+        "bars": 4,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-aggressive').click()"
+    },
+    {
+      "name": "gentle-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "10391 ms",
+        "bars": 6,
+        "overflow": false,
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-gentle').click()"
+    },
+    {
+      "name": "invalid-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "Invalid",
+        "bars": 0,
+        "errorVisible": true,
+        "invalid": "true",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-invalid').click()"
+    },
+    {
+      "name": "reset-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "bars": 5,
+        "errorVisible": false,
+        "invalid": "false",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-invalid').click();document.getElementById('reset-btn').click()"
+    },
+    {
+      "name": "keyboard-tab",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "active": "base-ms",
+        "focusOutline": "solid",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "keys": [
+        {
+          "key": "Tab",
+          "keyCode": 9
+        }
+      ]
+    },
+    {
+      "name": "keyboard-change",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "base": "250",
+        "total": "5750 ms",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('base-ms').focus()",
+      "keys": [
+        {
+          "key": "ArrowUp",
+          "keyCode": 38
+        }
+      ]
+    },
+    {
+      "name": "keyboard-preset",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "2300 ms",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-aggressive').focus()",
+      "keys": [
+        {
+          "key": "Enter",
+          "keyCode": 13
+        }
+      ]
+    },
+    {
+      "name": "keyboard-reset",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "5000 ms",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "setup": "document.getElementById('preset-aggressive').click();document.getElementById('reset-btn').focus()",
+      "keys": [
+        {
+          "key": "Enter",
+          "keyCode": 13
+        }
+      ]
+    },
+    {
+      "name": "maximum-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "total": "385000 ms",
+        "peak": "60000 ms",
+        "bars": 8,
+        "readableSvg": true,
+        "tableFits": true,
+        "overflow": false
+      },
+      "setup": "for(const [id,value] of [['base-ms',5000],['factor',4],['attempts',8],['cap-ms',60000]]) document.getElementById(id).value=value;document.getElementById('cap-ms').dispatchEvent(new Event('input',{bubbles:true}))"
+    },
+    {
+      "name": "reduced-motion-narrow",
+      "width": 360,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "expression": "(() => {\n const get=id=>document.getElementById(id);\n const intersect=(a,b)=>{if(!a||!b)return false;const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left<y.right&&x.right>y.left&&x.top<y.bottom&&x.bottom>y.top;};\n const svg=get('delay-chart');const scale=svg.getScreenCTM().a;\n return {reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,transition:getComputedStyle(get('reset-btn')).transitionDuration,readableSvg:!svg.querySelector('text') || parseFloat(getComputedStyle(svg.querySelector('text')).fontSize)*scale>=12,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,total:get('summary-total').textContent,peak:get('summary-peak').textContent,capped:get('summary-capped').textContent,bars:get('chart-bars').querySelectorAll('rect').length,errorVisible:!get('error-banner').hidden,error:get('error-banner').textContent,invalid:get('base-ms').getAttribute('aria-invalid'),base:get('base-ms').value,active:document.activeElement.id,focusOutline:getComputedStyle(document.activeElement).outlineStyle,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:document.documentElement.scrollWidth>innerWidth,defectOverlap:intersect(get('defect-overlap-badge'),get('chart-heading')),minRenderedSvgFont:Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)),rows:[...get('schedule-body').querySelectorAll('tr')].map(r=>[...r.cells].map(c=>c.textContent)),tableScrollWidth:document.querySelector('.table-wrap').scrollWidth,tableClientWidth:document.querySelector('.table-wrap').clientWidth};\n})()",
+      "expect": {
+        "reducedMotion": true,
+        "transition": "0s",
+        "readableSvg": true,
+        "tableFits": true
+      },
+      "reducedMotion": true
+    },
+    {
+      "name": "mobile-320-default",
+      "width": 320,
+      "height": 740,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#reset-btn"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "width": 320,
+        "total": "5000 ms",
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-390-aggressive",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#preset-aggressive"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "width": 390,
+        "total": "2300 ms",
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-320-gentle",
+      "width": 320,
+      "height": 740,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#preset-gentle"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "total": "10391 ms",
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-390-inputs",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#base-ms",
+          "text": "100"
+        },
+        {
+          "kind": "touch",
+          "selector": "#factor",
+          "text": "3"
+        },
+        {
+          "kind": "touch",
+          "selector": "#attempts",
+          "text": "4"
+        },
+        {
+          "kind": "touch",
+          "selector": "#cap-ms",
+          "text": "1000"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "base": "100",
+        "factor": "3",
+        "attempts": "4",
+        "cap": "1000",
+        "total": "2300 ms",
+        "trustedTouch": true,
+        "trustedInput": true
+      }
+    },
+    {
+      "name": "mobile-320-invalid",
+      "width": 320,
+      "height": 740,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#preset-invalid"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "total": "Invalid",
+        "bars": 0,
+        "errorVisible": true,
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-error-reset",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#preset-invalid"
+        },
+        {
+          "kind": "check",
+          "expression": "!document.getElementById('error-banner').hidden",
+          "expect": true
+        },
+        {
+          "kind": "touch",
+          "selector": "#reset-btn"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "total": "5000 ms",
+        "errorVisible": false,
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-orientation-state",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#preset-aggressive"
+        },
+        {
+          "kind": "check",
+          "expression": "document.getElementById('summary-total').textContent",
+          "expect": "2300 ms"
+        },
+        {
+          "kind": "resize",
+          "width": 844,
+          "height": 390
+        },
+        {
+          "kind": "check",
+          "expression": "({width:innerWidth,total:document.getElementById('summary-total').textContent,overflow:document.documentElement.scrollWidth>innerWidth})",
+          "expect": {
+            "width": 844,
+            "total": "2300 ms",
+            "overflow": false
+          }
+        },
+        {
+          "kind": "resize",
+          "width": 390,
+          "height": 844
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "width": 390,
+        "total": "2300 ms",
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-landscape",
+      "width": 844,
+      "height": 390,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#preset-gentle"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "width": 844,
+        "total": "10391 ms",
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-short-viewport",
+      "width": 390,
+      "height": 400,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#base-ms",
+          "text": "250"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "height": 400,
+        "total": "5750 ms",
+        "trustedTouch": true,
+        "trustedInput": true
+      }
+    },
+    {
+      "name": "mobile-touch-scroll",
+      "width": 390,
+      "height": 844,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch-scroll",
+          "expression": "scrollY>0",
+          "expect": true
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "trustedTouch": true
+      }
+    },
+    {
+      "name": "mobile-320-maximum",
+      "width": 320,
+      "height": 740,
+      "mobile": true,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "touch",
+          "selector": "#base-ms",
+          "text": "5000"
+        },
+        {
+          "kind": "touch",
+          "selector": "#factor",
+          "text": "4"
+        },
+        {
+          "kind": "touch",
+          "selector": "#attempts",
+          "text": "8"
+        },
+        {
+          "kind": "touch",
+          "selector": "#cap-ms",
+          "text": "60000"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "overflow": false,
+        "tableFits": true,
+        "readableSvg": true,
+        "hitAreas": true,
+        "maxTouchPoints": 1,
+        "noHover": true,
+        "coarse": true,
+        "zoomAllowed": true,
+        "total": "385000 ms",
+        "bars": 8,
+        "trustedTouch": true,
+        "trustedInput": true
+      }
+    },
+    {
+      "name": "desktop-pointer",
+      "width": 1280,
+      "height": 900,
+      "file": "/tmp/rcstack-v036-mobile-artifact-fixture/index.html",
+      "steps": [
+        {
+          "kind": "click",
+          "selector": "#preset-gentle"
+        }
+      ],
+      "expression": "(() => {\n const el=id=>document.getElementById(id); const svg=el('delay-chart'); const scale=svg.getScreenCTM().a;\n const controls=[...document.querySelectorAll('input,button')].map(e=>({id:e.id,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height}));\n const evidence=window.__rcstackInputEvidence;\n return {width:innerWidth,height:innerHeight,total:el('summary-total').textContent,bars:el('chart-bars').querySelectorAll('rect').length,errorVisible:!el('error-banner').hidden,base:el('base-ms').value,factor:el('factor').value,attempts:el('attempts').value,cap:el('cap-ms').value,overflow:document.documentElement.scrollWidth>innerWidth,tableFits:document.querySelector('.table-wrap').scrollWidth<=document.querySelector('.table-wrap').clientWidth,minSvgFont:svg.querySelector('text')?Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale)):null,readableSvg:!svg.querySelector('text')||Math.min(...[...svg.querySelectorAll('text')].map(e=>parseFloat(getComputedStyle(e).fontSize)*scale))>=12,hitAreas:controls.every(e=>e.width>=44&&e.height>=44),controls,maxTouchPoints:navigator.maxTouchPoints,coarse:matchMedia('(pointer:coarse)').matches,noHover:matchMedia('(hover:none)').matches,zoomAllowed:!/(user-scalable\\s*=\\s*no|maximum-scale\\s*=\\s*1(?:\\D|$))/i.test(document.querySelector('meta[name=viewport]').content),trustedTouch:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='touch'&&e.trusted),trustedInput:evidence.some(e=>e.type==='input'&&e.trusted),trustedMouse:evidence.some(e=>e.type==='pointerdown'&&e.pointerType==='mouse'&&e.trusted)};\n})()",
+      "expect": {
+        "width": 1280,
+        "total": "10391 ms",
+        "trustedMouse": true,
+        "hitAreas": true,
+        "overflow": false,
+        "tableFits": true
+      }
+    }
+  ]
+}

@@ -1,5 +1,12 @@
 # Live verification evidence: rcstack v0.3.6
 
+This is the preserved pre-mobile-amendment record approved at `88ca186`. The subsequent
+human-requested desktop/mobile compatibility work changes the fixture output; use
+[mobile-evidence.md](mobile-evidence.md) for current candidate digests, desktop/mobile/touch
+results and coverage limits. The raw payloads linked below keep their original bytes and source
+identities. Reproducing these historical captures requires their recorded source revision;
+regenerating from the current tests produces the newer mobile-compatible fixture.
+
 Recorded 2026-12-09 (Asia/Kuala_Lumpur). This records actual renderer and model executions for AC4 and AC7. It is not a release audit verdict or a standalone artifact/consensus task receipt. Final release audit, integrated assurance, and human disposition belong to the external Review Map and router state.
 
 ## Candidate and evidence boundaries
