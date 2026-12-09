@@ -129,17 +129,30 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | Analyze an admired product's visible design judgment into a taste guide and application check | `research/acquire-taste` |
      | Deliberate a decision across a three-model panel ("council" / consensus) | `research/consensus` |
 
-   - **Independent artifact review & explicit `vibe-iterate` exception:** every human-facing
-     visual or interactive artifact delivered as completed outside an explicitly selected
+   - **Visual artifact browser compatibility, independent review & explicit `vibe-iterate` exception:**
+     every human-facing visual or interactive artifact — both `engineering/artifact-build`
+     deliverables and explicitly selected `engineering/vibe-iterate` visual sketches — must provide
+     a browser-viewable entry point (a browser-native file or a browser-viewable companion) that
+     works for viewing and interaction in desktop and mobile browsers (standards-based features with
+     usable fallbacks, declared browser/engine matrix and opening method, pointer/keyboard and touch
+     interaction with no hover-only or desktop-only essentials, responsive desktop, phone portrait at
+     320 and approximately 390 CSS pixels, and phone landscape layouts without unintended page-level
+     horizontal scrolling, preserved browser zoom, primary hit areas of at least 44 by 44 CSS
+     pixels, readable inputs, and orientation-change state retention). Real-browser checks must
+     distinguish desktop-resized views from trusted touch testing and label any mobile-mode
+     emulation with its actual engine and untested physical-device or other-engine limits.
+     Every visual or interactive artifact delivered as completed outside an explicitly selected
      `vibe-iterate` run routes through `engineering/artifact-build` (requiring behavioral checks,
-     real renderer inspection, explanation accuracy checks, and independent review before human
-     review). Other workflows — including `research/research-report`, `research/acquire-taste`,
-     and `research/behavior-to-spec` — hand off to `rc-router` for `engineering/artifact-build`
-     when a completed visual deliverable is needed rather than embedding an unreviewed HTML
-     deliverable. Exploratory visual sketches explicitly started in `engineering/vibe-iterate`
-     must clearly disclose their non-audited sketch status and actual checks; never relabel an
-     `artifact-build` task as a sketch to bypass a failed gate, and reclassify any sketch that
-     becomes shared, shipping, or relied on through `rc-router` before declaring it complete.
+     real desktop/mobile renderer inspection, explanation accuracy checks, and independent review
+     before human review). Other workflows — including `research/research-report`,
+     `research/acquire-taste`, and `research/behavior-to-spec` — hand off to `rc-router` for
+     `engineering/artifact-build` when a completed visual deliverable is needed rather than
+     embedding an unreviewed HTML deliverable. Exploratory visual sketches explicitly started in
+     `engineering/vibe-iterate` waive independent review only (not desktop/mobile browser
+     compatibility) and must clearly disclose their non-audited sketch status and actual checks in
+     the two-line handoff; never relabel an `artifact-build` task as a sketch to bypass a failed
+     gate, and reclassify any sketch that becomes shared, shipping, or relied on through `rc-router`
+     before declaring it complete.
 
    - **Required assurance floor:** the playbook's `required_assurance`. After an escalation it is
      at least the new tier's floor.

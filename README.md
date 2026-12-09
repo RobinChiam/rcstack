@@ -233,13 +233,27 @@ explainers, interactive diagrams, or visual demos. Deliverables belong to the ta
 (recommending `artifacts/README.md` and `artifacts/<slug>/index.html` where no equivalent layout
 exists); rcstack ships no bundled browser, artifacts store, or `rc-init` artifacts scaffold.
 
+Every visual artifact — both `artifact-build` deliverables and explicitly selected
+[vibe-iterate](skills/rc-router/playbooks/engineering/vibe-iterate.md) visual sketches — must
+provide a desktop- and mobile-browser-viewable entry point (or browser-viewable companion),
+declare its supported browser/engine matrix and opening method, use standards-based features with
+usable fallbacks, support desktop pointer/keyboard and mobile touch interaction without hover-only
+or desktop-only essentials, keep essential content readable and reachable across desktop, phone
+portrait (`320` and approximately `390` CSS pixels), and phone landscape without unintended
+page-level horizontal scrolling, preserve browser zoom, provide primary control hit areas of at
+least `44x44` CSS pixels with readable inputs, and retain interaction state across orientation
+changes (`DEC-038`). `vibe-iterate` waives independent review only, not this desktop/mobile
+browser-compatibility baseline.
+
 Feature planning and `artifact-verification.md` stay beside the owning `spec.md`, recording
 behavioral checks (essential interactions, two meaningful variations, a boundary/failure case,
-and reset), real renderer inspection across wide/narrow viewports and changed states, explanation
-accuracy against expected values, and candidate revision/output digest. Every completed artifact
-outside an explicitly selected [vibe-iterate](skills/rc-router/playbooks/engineering/vibe-iterate.md)
-exploratory sketch requires independent review before human review, including artifacts originating
-from research workflows.
+and reset), real desktop and mobile rendering and trusted touch interaction checks across desktop,
+portrait/landscape viewports, and changed states, explanation accuracy against expected values,
+and candidate revision/output digest. A resized desktop viewport alone is not mobile-interaction
+evidence; explicitly labelled mobile-mode emulation with trusted touch events is acceptable when
+its actual engine and untested physical-device or other-engine limits are stated clearly. Every
+completed artifact outside an explicitly selected `vibe-iterate` exploratory sketch requires
+independent review before human review, including artifacts originating from research workflows.
 
 ## Analyzing admired product design (`acquire-taste`)
 

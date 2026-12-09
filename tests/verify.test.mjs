@@ -1819,4 +1819,42 @@ describe('v0.3.6 playbooks, telemetry alignment, and custom root artifacts/ boun
     assert.match(researchReport, /`acquire-taste`/);
     assert.match(researchReport, /`consensus`/);
   });
+
+  test('router, artifact-build, and vibe-iterate enforce the DEC-038 desktop/mobile baseline without adding audit to T1 vibe-iterate', () => {
+    const collapse = (text) => text.replace(/\s+/g, ' ');
+    const router = collapse(fs.readFileSync(path.join(ROOT, 'skills/rc-router/SKILL.md'), 'utf8'));
+    assert.match(router, /desktop and mobile browsers/i);
+    assert.match(router, /320 and approximately 390 CSS pixels[\s\S]*phone landscape/i);
+    assert.match(router, /44 by 44 CSS/i);
+    assert.match(router, /waive independent review only/i);
+
+    const artifact = collapse(fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks/engineering/artifact-build.md'), 'utf8'));
+    assert.match(artifact, /browser-viewable entry point/i);
+    assert.match(artifact, /browser\/engine matrix and opening method/i);
+    assert.match(artifact, /320 and approximately 390 CSS pixels[\s\S]*phone landscape/i);
+    assert.match(artifact, /44 by 44 CSS pixels/i);
+    assert.match(artifact, /preserve browser zoom|preserved browser zoom/i);
+    assert.match(artifact, /orientation/i);
+    assert.match(artifact, /hover-only/i);
+    assert.match(artifact, /resized desktop page alone is insufficient/i);
+    assert.match(artifact, /mobile emulation with trusted touch events/i);
+    assert.match(artifact, /unverified/i);
+
+    const vibeRaw = fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks/engineering/vibe-iterate.md'), 'utf8');
+    const vibe = collapse(vibeRaw);
+    assert.match(vibeRaw, /^default_tier:\s*1$/m);
+    assert.match(vibeRaw, /^required_assurance:\s*A1$/m);
+    assert.match(vibeRaw, /^contracts:\s*\[\]$/m);
+    assert.doesNotMatch(vibeRaw, /independent_reviewer/);
+    assert.match(vibe, /waive independent review only/i);
+    assert.match(vibe, /browser-viewable entry point/i);
+    assert.match(vibe, /320 and approximately 390 CSS pixels[\s\S]*phone landscape/i);
+    assert.match(vibe, /44 by 44 CSS pixels/i);
+    assert.match(vibe, /preserved browser zoom/i);
+    assert.match(vibe, /orientation/i);
+    assert.match(vibe, /exploratory sketch without independent review[\s\S]*first line/i);
+    assert.match(vibe, /second line states the actual checks/i);
+    assert.match(vibe, /Keep the same two-line format/);
+    assert.match(vibe, /without adding independent audit/i);
+  });
 });

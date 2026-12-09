@@ -677,9 +677,10 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     h1 { margin: 0 0 6px; font-size: 1.35rem; overflow-wrap: break-word; }
     h2 { margin: 0 0 10px; font-size: 1.05rem; }
     p { margin: 0 0 8px; color: var(--muted); overflow-wrap: break-word; }
+    code { overflow-wrap: anywhere; }
     .controls-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 12px;
       margin-bottom: 12px;
     }
@@ -687,13 +688,16 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     label { font-size: 0.875rem; font-weight: 600; color: var(--ink); }
     input[type="number"] {
       width: 100%;
-      min-width: 0;
-      padding: 8px 10px;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 10px 12px;
       border: 1px solid var(--border);
       border-radius: 6px;
-      font-size: 0.95rem;
+      font-size: 1rem;
+      line-height: 1.25;
       color: var(--ink);
       background: #ffffff;
+      touch-action: manipulation;
     }
     input[aria-invalid="true"] { border-color: var(--danger-border); background: var(--danger-bg); }
     input:focus-visible, button:focus-visible {
@@ -703,22 +707,31 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     .actions {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 10px;
     }
     button {
-      padding: 8px 12px;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 10px 14px;
       border: 1px solid var(--border);
       border-radius: 6px;
       background: #f1f5f9;
       color: var(--ink);
-      font-size: 0.875rem;
+      font-size: 0.9375rem;
       font-weight: 600;
+      line-height: 1.25;
+      text-align: center;
       cursor: pointer;
+      touch-action: manipulation;
       transition: background-color 120ms ease;
     }
-    button:hover { background: #e2e8f0; }
+    button:active { background: #cbd5e1; }
     button.primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
-    button.primary:hover { background: #1e40af; }
+    button.primary:active { background: #1e3a8a; }
+    @media (hover: hover) {
+      button:hover { background: #e2e8f0; }
+      button.primary:hover { background: #1e40af; }
+    }
     .error-banner {
       margin-top: 12px;
       padding: 10px 12px;
@@ -744,13 +757,15 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
     .metric-label { font-size: 0.78rem; color: var(--muted); display: block; }
     .metric-value { font-size: 1.1rem; font-weight: 700; color: var(--ink); }
     .chart-wrap { width: 100%; overflow: hidden; }
-    svg#delay-chart { width: 100%; max-width: 480px; height: auto; display: block; margin: 0 auto; }
+    svg#delay-chart { width: 100%; max-width: 400px; height: auto; display: block; margin: 0 auto; }
     .table-wrap { width: 100%; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
     th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { color: var(--muted); font-weight: 600; }
     .note { font-size: 0.82rem; color: var(--muted); }
     @media (max-width: 600px) {
+      body { padding: 12px; }
+      header, section { padding: 12px; }
       .table-wrap { overflow: visible; }
       table, tbody, tr { display: block; }
       thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -762,6 +777,10 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
       td:nth-child(3)::before { content: "Effective delay"; }
       td:nth-child(4)::before { content: "Cumulative wait"; }
       td:nth-child(5)::before { content: "Capped"; }
+    }
+    @media (max-width: 480px) {
+      .actions { flex-direction: column; }
+      .actions button { width: 100%; }
     }
     @media (prefers-reduced-motion: reduce) {
       button { transition: none; }
@@ -781,19 +800,19 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
       <div class="controls-grid">
         <div class="field">
           <label for="base-ms">Base delay (ms, 50-5000)</label>
-          <input id="base-ms" name="base" type="number" min="50" max="5000" step="50" value="200">
+          <input id="base-ms" name="base" type="number" inputmode="numeric" min="50" max="5000" step="50" value="200">
         </div>
         <div class="field">
           <label for="factor">Multiplier (1.0-4.0)</label>
-          <input id="factor" name="factor" type="number" min="1" max="4" step="0.5" value="2">
+          <input id="factor" name="factor" type="number" inputmode="decimal" min="1" max="4" step="0.5" value="2">
         </div>
         <div class="field">
           <label for="attempts">Retries (1-8)</label>
-          <input id="attempts" name="attempts" type="number" min="1" max="8" step="1" value="5">
+          <input id="attempts" name="attempts" type="number" inputmode="numeric" min="1" max="8" step="1" value="5">
         </div>
         <div class="field">
           <label for="cap-ms">Cap delay (ms, 100-60000)</label>
-          <input id="cap-ms" name="cap" type="number" min="100" max="60000" step="100" value="2000">
+          <input id="cap-ms" name="cap" type="number" inputmode="numeric" min="100" max="60000" step="100" value="2000">
         </div>
       </div>
       <div class="actions">
@@ -955,9 +974,9 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
             const fill = row.capped ? '#b45309' : '#1d4ed8';
             const label = row.effectiveMs + 'ms' + (row.capped ? ' cap' : '');
             return (
-              '<rect data-attempt="' + row.attempt + '" x="40" y="' + y + '" width="' + width + '" height="18" fill="' + fill + '"></rect>' +
-              '<text x="202" y="' + (y + 14) + '" font-size="14" fill="#0f172a">' + label + '</text>' +
-              '<text x="4" y="' + (y + 14) + '" font-size="14" fill="#475569">#' + row.attempt + '</text>'
+              '<rect data-attempt="' + row.attempt + '" x="34" y="' + y + '" width="' + width + '" height="18" fill="' + fill + '"></rect>' +
+              '<text x="192" y="' + (y + 14) + '" font-size="16" fill="#0f172a">' + label + '</text>' +
+              '<text x="4" y="' + (y + 14) + '" font-size="16" fill="#475569">#' + row.attempt + '</text>'
             );
           })
           .join('');
@@ -994,6 +1013,7 @@ function buildRetryDelayArtifactHtml({ brokenOverflow = false } = {}) {
 
       for (const input of [el.base, el.factor, el.attempts, el.cap]) {
         input.addEventListener('input', render);
+        input.addEventListener('change', render);
       }
       el.presetAggressive.addEventListener('click', () => { setParams(PRESETS.aggressive); render(); });
       el.presetGentle.addEventListener('click', () => { setParams(PRESETS.gentle); render(); });
@@ -1094,10 +1114,16 @@ function validateArtifactProjectFixture(repo, { artifactRel, specDir }) {
     if (!record.includes(`output_sha256: ${actualSha}`)) {
       errors.push('stale or missing output_sha256 in artifact-verification.md');
     }
-    if (!/renderer_evidence:\s*recorded/i.test(record)) {
+    if (!/^renderer_evidence:[ \t]*recorded\b/im.test(record)) {
       errors.push('incomplete artifact: renderer inspection evidence missing or pending');
     }
-    if (!/independent_review:\s*completed/i.test(record)) {
+    if (!/^browser_matrix:[ \t]*\S+/im.test(record)) {
+      errors.push('incomplete artifact: declared browser/engine matrix missing');
+    }
+    if (!/^mobile_touch_evidence:[ \t]*recorded\b/im.test(record)) {
+      errors.push('incomplete artifact: mobile touch interaction evidence missing or resized-desktop-only');
+    }
+    if (!/^independent_review:[ \t]*completed\b/im.test(record)) {
       errors.push('incomplete artifact: independent reviewer sign-off missing or pending');
     }
   }
@@ -1141,8 +1167,18 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     const cleanHtml = buildRetryDelayArtifactHtml({ brokenOverflow: false });
     const brokenHtml = buildRetryDelayArtifactHtml({ brokenOverflow: true });
 
-    // Clean artifact is self-contained (zero external http/https resources), responsive, and reduced-motion aware.
+    // Clean artifact is self-contained (zero external http/https resources), responsive, zoom-preserving,
+    // and declares mobile-friendly hit-area/label CSS invariants. These checks verify fixture markup/DOM
+    // behavior only — they do NOT replace real-browser desktop/mobile/touch inspection or claim touch ran in node:vm.
     assert.doesNotMatch(cleanHtml, /https?:\/\//, 'self-contained HTML fixture must not fetch external URLs');
+    assert.match(cleanHtml, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+    assert.doesNotMatch(cleanHtml, /user-scalable\s*=\s*no|maximum-scale/i, 'viewport meta must preserve browser zoom');
+    assert.match(cleanHtml, /input\[type="number"\][\s\S]*?min-width:\s*44px;[\s\S]*?min-height:\s*44px;[\s\S]*?font-size:\s*1rem;/);
+    assert.match(cleanHtml, /\bbutton\s*\{[\s\S]*?min-height:\s*44px;[\s\S]*?min-width:\s*44px;[\s\S]*?touch-action:\s*manipulation;/);
+    assert.match(cleanHtml, /@media \(hover: hover\)/, 'cosmetic hover rules must not be required for touch use');
+    assert.match(cleanHtml, /code\s*\{\s*overflow-wrap:\s*anywhere;\s*\}/);
+    assert.match(cleanHtml, /id="base-ms"[^>]*inputmode="numeric"/);
+    assert.match(cleanHtml, /id="factor"[^>]*inputmode="decimal"/);
     assert.match(cleanHtml, /prefers-reduced-motion:\s*reduce/);
     assert.match(cleanHtml, /Illustrative deterministic simulation \(not measured production latency\)/);
     assert.doesNotMatch(cleanHtml, /defect-overlap-badge/);
@@ -1191,6 +1227,13 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     assert.match(dom.get('error-banner').textContent, /Cap delay must be greater than or equal to base delay/);
     assert.equal(dom.get('cap-ms').getAttribute('aria-invalid'), 'true');
 
+    // 4b. Standard change event updates schedule alongside input event (DOM contract only; not touch proof).
+    dom.get('base-ms').value = '300';
+    dom.get('cap-ms').value = '2000';
+    dom.get('base-ms').trigger('change');
+    assert.equal(dom.get('error-banner').hidden, true);
+    assert.equal(dom.get('summary-total').textContent, '6100 ms');
+
     // 5. Reset restores defaults cleanly and clears aria-invalid + error banner.
     dom.get('reset-btn').trigger('click');
     assert.equal(dom.get('error-banner').hidden, true);
@@ -1212,6 +1255,10 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     assert.equal(widths[0], 0.125); // 50 / 60000 * 150 plot units.
     assert.equal(widths.at(-1), 150);
     assert.equal(extreme.get('delay-chart').getAttribute('viewBox'), '0 0 320 308');
+    // SVG chart text stays >= 12 CSS px even at 320px viewport (~270px SVG width: 16 * 270 / 320 = 13.5px).
+    const svgFontSizes = [...extreme.get('chart-bars').innerHTML.matchAll(/<text [^>]*font-size="([^"]+)"/g)].map((match) => Number(match[1]));
+    assert.equal(svgFontSizes.length, 16);
+    assert.ok(svgFontSizes.every((size) => size >= 16), 'SVG text unit font-size must keep 320px rendered labels >= 12 CSS px');
 
     // Optional reproducible export for parent browser inspection (guarded strictly to os.tmpdir()).
     const exportDir = process.env.RCSTACK_WRITE_ARTIFACT_FIXTURE_DIR;
@@ -1292,10 +1339,24 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     );
     fs.writeFileSync(path.join(repo, 'artifacts/retry-delay-explainer/index.html'), cleanHtml);
     fs.writeFileSync(path.join(repo, 'specs/retry-explainer/spec.md'), '# Spec: Retry Explainer\n');
-    const writeVerification = ({ sha = cleanSha, renderer = 'recorded', review = 'completed' }) => {
+    const writeVerification = ({
+      sha = cleanSha,
+      renderer = 'recorded',
+      browserMatrix = 'Chromium desktop + mobile emulation (Firefox, Safari/WebKit, physical devices unverified)',
+      mobileTouch = 'recorded (Chromium mobile emulation with trusted touch)',
+      review = 'completed',
+    }) => {
       fs.writeFileSync(
         path.join(repo, 'specs/retry-explainer/artifact-verification.md'),
-        `# Artifact Verification\noutput_sha256: ${sha}\nrenderer_evidence: ${renderer}\nindependent_review: ${review}\n`,
+        [
+          '# Artifact Verification',
+          `output_sha256: ${sha}`,
+          `browser_matrix: ${browserMatrix}`,
+          `renderer_evidence: ${renderer}`,
+          `mobile_touch_evidence: ${mobileTouch}`,
+          `independent_review: ${review}`,
+          '',
+        ].join('\n'),
       );
     };
     writeVerification({});
@@ -1306,6 +1367,18 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
     assert.match(
       validateArtifactProjectFixture(repo, { artifactRel: 'artifacts/retry-delay-explainer/index.html', specDir: 'specs/retry-explainer' }).join('\n'),
       /renderer inspection evidence missing or pending/,
+    );
+    // Resized desktop only / missing mobile touch evidence -> incomplete (AC11, DEC-038).
+    writeVerification({ mobileTouch: 'resized-desktop-only' });
+    assert.match(
+      validateArtifactProjectFixture(repo, { artifactRel: 'artifacts/retry-delay-explainer/index.html', specDir: 'specs/retry-explainer' }).join('\n'),
+      /mobile touch interaction evidence missing or resized-desktop-only/,
+    );
+    // Missing declared browser matrix -> incomplete (AC11, DEC-038).
+    writeVerification({ browserMatrix: '' });
+    assert.match(
+      validateArtifactProjectFixture(repo, { artifactRel: 'artifacts/retry-delay-explainer/index.html', specDir: 'specs/retry-explainer' }).join('\n'),
+      /declared browser\/engine matrix missing/,
     );
     // Missing independent reviewer -> incomplete (AC5).
     writeVerification({ review: 'unavailable' });
