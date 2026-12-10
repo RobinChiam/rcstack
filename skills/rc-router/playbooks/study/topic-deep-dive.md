@@ -30,6 +30,7 @@ Builds durable, cited notes and a study guide for a topic, grounded in sources a
 - The material is already understood and needs practice — use `recall-and-drill`.
 - The learner wants to be questioned rather than taught — use `socratic-session`.
 - The aim is a decision or recommendation, not understanding — use `research-report`.
+- The deliverable is an interactive or visual artifact requiring browser rendering checks rather than prose study notes — hand off through `rc-router` to `artifact-build`.
 
 ## Workflow Phases
 

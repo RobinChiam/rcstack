@@ -44,6 +44,7 @@ export const PLAYBOOKS = Object.freeze([
   { domain: 'engineering', name: 'project-planning', tier: 0, assurance: 'A0' },
   { domain: 'engineering', name: 'tool-iterate', tier: 1, assurance: 'A1' },
   { domain: 'engineering', name: 'tradeoff-review', tier: 2, assurance: 'A2' },
+  { domain: 'engineering', name: 'artifact-build', tier: 2, assurance: 'A2' },
   { domain: 'study', name: 'topic-deep-dive', tier: 2, assurance: 'A2' },
   { domain: 'study', name: 'recall-and-drill', tier: 1, assurance: 'A1' },
   { domain: 'study', name: 'socratic-session', tier: 1, assurance: 'A0' },
@@ -51,6 +52,8 @@ export const PLAYBOOKS = Object.freeze([
   { domain: 'research', name: 'viability-spike', tier: 2, assurance: 'A2' },
   { domain: 'research', name: 'research-report', tier: 2, assurance: 'A2' },
   { domain: 'research', name: 'behavior-to-spec', tier: 2, assurance: 'A2' },
+  { domain: 'research', name: 'acquire-taste', tier: 2, assurance: 'A2' },
+  { domain: 'research', name: 'consensus', tier: 2, assurance: 'A2' },
 ]);
 
 /**

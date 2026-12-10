@@ -30,6 +30,9 @@ Produces a cited decision report from a multi-source investigation, a structured
 - The question can only be answered by building something — use `viability-spike`.
 - The aim is to learn a topic rather than decide something — use `topic-deep-dive`.
 - You are deriving a scenario-level behavior matrix and implementation plan from observable product behavior — use `behavior-to-spec`.
+- You are analyzing an admired product's visible design judgment into a taste guide and application check — use `acquire-taste`.
+- You need a bounded three-model deliberation with blind initial positions and preserved dissent — use `consensus`.
+- You need to deliver a completed visual or interactive artifact (never embed an unreviewed HTML deliverable in a report) — hand off through `rc-router` to `artifact-build`.
 - You need an advocate-vs-adversarial trade-off review pinned to a specific engineering candidate — use `tradeoff-review`.
 - A single fact is needed — ask `rc-router` for a Tier 0 lookup.
 

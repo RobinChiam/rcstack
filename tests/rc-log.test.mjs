@@ -311,6 +311,33 @@ describe('other cross-field rules', () => {
     assert.match(errorsOf({ profile: 'rcstack-engineering', playbook: 'behavior-to-spec' }), /belongs to rcstack-research/);
     assert.equal(errorsOf({ profile: 'rcstack-engineering', playbook: 'tradeoff-review' }), '');
     assert.match(errorsOf({ profile: 'rcstack-research', playbook: 'tradeoff-review' }), /belongs to rcstack-engineering/);
+    assert.equal(errorsOf({ profile: 'rcstack-engineering', playbook: 'artifact-build' }), '');
+    assert.match(errorsOf({ profile: 'rcstack-research', playbook: 'artifact-build' }), /belongs to rcstack-engineering/);
+    assert.equal(errorsOf({ profile: 'rcstack-research', playbook: 'acquire-taste' }), '');
+    assert.match(errorsOf({ profile: 'rcstack-engineering', playbook: 'acquire-taste' }), /belongs to rcstack-research/);
+    assert.equal(
+      errorsOf({
+        profile: 'rcstack-research',
+        playbook: 'consensus',
+        builders: ['Gemini 4 Neon', 'GPT 6.2 Astra', 'Claude Fable 5.2'],
+        reviewers: ['Claude Opus 5.5'],
+        audit_accepted: { 'Claude Opus 5.5': 1 },
+        audit_dismissed: {},
+      }),
+      '',
+    );
+    assert.match(
+      errorsOf({
+        profile: 'rcstack-engineering',
+        playbook: 'consensus',
+        builders: ['Gemini 4 Neon', 'GPT 6.2 Astra', 'Claude Fable 5.2'],
+        reviewers: ['Claude Opus 5.5'],
+        audit_accepted: { 'Claude Opus 5.5': 1 },
+        audit_dismissed: {},
+      }),
+      /belongs to rcstack-research/,
+    );
+    assert.match(errorsOf({ profile: 'rcstack-research', playbook: 'council' }), /must be one of/);
     assert.match(
       errorsOf({ profile: 'rcstack-engineering', playbook: 'tradeoff-review', builders: ['Claude Fable 5.2'], reviewers: ['Claude Fable 5.2'], audit_accepted: {}, audit_dismissed: {} }),
       /self-review/,
@@ -427,5 +454,239 @@ describe('v0.3.5 walkthrough telemetry fixtures (behavior-to-spec, tradeoff-revi
     assert.deepEqual(rows.map((r) => r.playbook), ['behavior-to-spec', 'tradeoff-review', 'tradeoff-review']);
     assert.deepEqual(rows[1].reviewers, ['Gemini 4 Neon']);
     assert.deepEqual(rows[2].reviewers, []);
+  });
+});
+
+describe('v0.3.6 telemetry fixtures and consensus semantic guards (DEC-035, AC8)', () => {
+  const consensusEvent = (overrides = {}) =>
+    event({
+      repo: 'consensus-fixture',
+      branch: 'main',
+      profile: 'rcstack-research',
+      playbook: 'consensus',
+      risk_tier: 2,
+      required_assurance: 'A2',
+      achieved_assurance: 'A2',
+      builders: ['Gemini 4 Neon', 'GPT 6.2 Astra', 'Claude Fable 5.2'],
+      reviewers: ['Claude Opus 5.5'],
+      degraded_single_harness: false,
+      verify_attempts: 1,
+      audit_accepted: { 'Claude Opus 5.5': 1 },
+      audit_dismissed: {},
+      ...overrides,
+    });
+
+  test('validates audited consensus rows (3+ distinct contributors, 1 non-overlapping auditor) and degraded consensus caps', () => {
+    assert.equal(errorsOf(consensusEvent()), '');
+    // Four contributors + one distinct sole formal auditor is valid.
+    assert.equal(
+      errorsOf(
+        consensusEvent({
+          builders: ['Gemini 4 Neon', 'GPT 6.2 Astra', 'Claude Fable 5.2', 'Claude Sonnet 5.5'],
+          reviewers: ['Claude Opus 5.5'],
+        }),
+      ),
+      '',
+    );
+    // Degraded consensus run: 3 distinct contributors completed deliberation, no eligible 4th auditor reachable -> A1 cap, reviewers [].
+    assert.equal(
+      errorsOf(
+        consensusEvent({
+          achieved_assurance: 'A1',
+          reviewers: [],
+          degraded_single_harness: true,
+          audit_accepted: {},
+          audit_dismissed: {},
+          overridden: true,
+        }),
+      ),
+      '',
+    );
+  });
+
+  test('rejects below-minimum contributors, alias collisions, multiple/zero non-degraded auditors, and any builder/reviewer overlap for consensus', () => {
+    // 1 contributor (audited or degraded) -> rejected.
+    assert.match(
+      errorsOf(consensusEvent({ builders: ['Claude Fable 5.2'] })),
+      /consensus requires at least 3 identity-distinct contributors in builders \(got 1\)/,
+    );
+    // 2 contributors (audited) -> rejected.
+    assert.match(
+      errorsOf(consensusEvent({ builders: ['Claude Fable 5.2', 'GPT 6.2 Astra'] })),
+      /consensus requires at least 3 identity-distinct contributors in builders \(got 2\)/,
+    );
+    // 2 contributors (degraded) -> rejected: below-minimum attempt is incomplete and must not be logged as completed consensus.
+    assert.match(
+      errorsOf(
+        consensusEvent({
+          builders: ['Claude Fable 5.2', 'GPT 6.2 Astra'],
+          reviewers: [],
+          degraded_single_harness: true,
+          achieved_assurance: 'A1',
+          audit_accepted: {},
+          audit_dismissed: {},
+          overridden: true,
+        }),
+      ),
+      /consensus requires at least 3 identity-distinct contributors in builders \(got 2\)/,
+    );
+    // 3 strings with alias collision -> rejected as duplicate spelling and < 3 distinct contributors.
+    const aliasErr = errorsOf(consensusEvent({ builders: ['Claude Fable 5.2', 'claude-fable-5-2', 'GPT 6.2 Astra'] }));
+    assert.match(aliasErr, /different spellings/);
+    assert.match(aliasErr, /consensus requires at least 3 identity-distinct contributors in builders \(got 2\)/);
+
+    // Non-degraded run with 2 formal reviewers -> rejected.
+    assert.match(
+      errorsOf(consensusEvent({ reviewers: ['Claude Opus 5.5', 'GPT 6.2 Sol'] })),
+      /consensus requires exactly 1 formal reviewer on a non-degraded audited run \(got 2\)/,
+    );
+    // Non-degraded run with 0 formal reviewers (even at A1) -> rejected.
+    assert.match(
+      errorsOf(consensusEvent({ reviewers: [], achieved_assurance: 'A1', audit_accepted: {}, audit_dismissed: {}, overridden: true })),
+      /consensus requires exactly 1 formal reviewer on a non-degraded audited run \(got 0\)/,
+    );
+    // Contributor serving as sole auditor (exact match and catalog-id alias) -> rejected.
+    assert.match(
+      errorsOf(consensusEvent({ reviewers: ['GPT 6.2 Astra'], audit_accepted: { 'GPT 6.2 Astra': 1 } })),
+      /consensus forbids contributor\/reviewer overlap/,
+    );
+    assert.match(
+      errorsOf(consensusEvent({ reviewers: ['claude-fable-5-2'], audit_accepted: { 'claude-fable-5-2': 1 } })),
+      /consensus forbids contributor\/reviewer overlap/,
+    );
+    // Contributor listed alongside another auditor (would pass general cross-review on other playbooks) -> rejected for consensus.
+    const crossErr = errorsOf(consensusEvent({ reviewers: ['GPT 6.2 Astra', 'Claude Opus 5.5'] }));
+    assert.match(crossErr, /consensus requires exactly 1 formal reviewer/);
+    assert.match(crossErr, /consensus forbids contributor\/reviewer overlap/);
+
+    // Invalid degraded consensus rows (claiming A2, listing reviewers, or listing audit counts) -> rejected.
+    assert.match(
+      errorsOf(consensusEvent({ degraded_single_harness: true, reviewers: [], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A2' })),
+      /impossible for a degraded_single_harness run/,
+    );
+    assert.match(
+      errorsOf(consensusEvent({ degraded_single_harness: true, achieved_assurance: 'A1', reviewers: ['Claude Opus 5.5'], audit_accepted: {} })),
+      /must have empty reviewers/,
+    );
+    assert.match(
+      errorsOf(consensusEvent({ degraded_single_harness: true, achieved_assurance: 'A1', reviewers: [], audit_accepted: { 'Claude Opus 5.5': 1 } })),
+      /must have empty audit_accepted/,
+    );
+  });
+
+  test('effort suffixes cannot inflate a consensus panel or disguise its own auditor (DEC-037)', () => {
+    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']) {
+      const alias = `gemini-4-neon-${effort}`;
+      const duplicates = errorsOf(consensusEvent({ builders: ['Gemini 4 Neon', alias, 'GPT 6.2 Astra'] }));
+      assert.match(duplicates, /different spellings/);
+      assert.match(duplicates, /at least 3 identity-distinct contributors in builders \(got 2\)/);
+      assert.match(errorsOf(consensusEvent({ reviewers: [alias], audit_accepted: { [alias]: 1 } })), /forbids contributor\/reviewer overlap/);
+      assert.match(errorsOf(consensusEvent({ builders: ['Gemini 4 Neon', alias, 'GPT 6.2 Astra'], reviewers: [], degraded_single_harness: true, achieved_assurance: 'A1', audit_accepted: {}, audit_dismissed: {} })), /at least 3 identity-distinct contributors/);
+    }
+    for (const alias of ['Gemini_4_Neon_HIGH', 'Gemini 4 Neon (xhigh)', 'gemini-4-neon-high-high']) {
+      assert.match(errorsOf(consensusEvent({ reviewers: [alias], audit_accepted: { [alias]: 1 } })), /forbids contributor\/reviewer overlap/);
+    }
+    // A duplicate alias cannot hide in a larger panel that otherwise meets the numeric floor.
+    assert.match(errorsOf(consensusEvent({ builders: ['Gemini 4 Neon', 'gemini-4-neon-high', 'GPT 6.2 Astra', 'Claude Fable 5.2'] })), /different spellings/);
+  });
+
+  test('consensus effort matching preserves version order and consistent audit ownership', () => {
+    assert.equal(errorsOf(consensusEvent({
+      builders: ['Gemini 4 Neon HIGH', 'GPT 6.2 Astra (medium)', 'claude-fable-5-2-xhigh'],
+      reviewers: ['claude-opus-5-5-high'],
+      audit_accepted: { 'Claude Opus 5.5': 1 },
+    })), '');
+    assert.equal(errorsOf(consensusEvent({
+      builders: ['Model 5.2 Alpha high', 'Model 2.5 Alpha high', 'Gemini 4 Neon high'],
+    })), '', 'different version-token order must remain distinct');
+    assert.equal(errorsOf(consensusEvent({
+      builders: ['Model 5.2 Alpha high', 'Model 5.2 Alphahigh', 'Gemini 4 Neon high'],
+    })), '', 'effort words inside a model-name token must not be stripped');
+    assert.match(errorsOf(consensusEvent({
+      reviewers: ['claude-opus-5-5-high'], audit_accepted: { 'Claude Fable 5.2 high': 1 },
+    })), /not listed in reviewers/);
+  });
+
+  test('appends artifact-build, acquire-taste, and consensus rows through CLI without breaking other-playbook behavior or altering log bytes on rejection', () => {
+    const file = tmpFile();
+    const artifactRow = event({
+      repo: 'retry-explainer',
+      branch: 'main',
+      profile: 'rcstack-engineering',
+      playbook: 'artifact-build',
+      risk_tier: 2,
+      required_assurance: 'A2',
+      achieved_assurance: 'A2',
+      builders: ['Claude Opus 5.5'],
+      reviewers: ['Gemini 4 Neon'],
+      verify_attempts: 2,
+      audit_accepted: { 'Gemini 4 Neon': 1 },
+      audit_dismissed: {},
+    });
+    const tasteRow = event({
+      repo: 'dashboard-taste',
+      branch: 'main',
+      profile: 'rcstack-research',
+      playbook: 'acquire-taste',
+      risk_tier: 2,
+      required_assurance: 'A2',
+      achieved_assurance: 'A2',
+      builders: ['Claude Fable 5.2'],
+      reviewers: ['Gemini 4 Neon'],
+      verify_attempts: 1,
+      audit_accepted: { 'Gemini 4 Neon': 0 },
+      audit_dismissed: {},
+    });
+    const consensusRow = consensusEvent();
+    const degradedConsensusRow = consensusEvent({
+      branch: 'degraded-consensus',
+      achieved_assurance: 'A1',
+      reviewers: [],
+      degraded_single_harness: true,
+      audit_accepted: {},
+      audit_dismissed: {},
+      overridden: true,
+    });
+    // Existing multi-builder cross-review on non-consensus playbooks remains valid.
+    const crossFeatureRow = event({
+      repo: 'existing-app',
+      branch: 'multi-builder',
+      profile: 'rcstack-engineering',
+      playbook: 'feature-build',
+      builders: ['Claude Opus 5.5', 'Gemini 4 Neon'],
+      reviewers: ['Gemini 4 Neon', 'Claude Opus 5.5'],
+      audit_accepted: { 'Gemini 4 Neon': 1, 'Claude Opus 5.5': 1 },
+      audit_dismissed: {},
+    });
+
+    for (const row of [artifactRow, tasteRow, consensusRow, degradedConsensusRow, crossFeatureRow]) {
+      const res = cli(['--file', file, '--json', JSON.stringify(row)]);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.equal(res.json.status, 'APPENDED');
+    }
+
+    const beforeBytes = fs.readFileSync(file);
+    for (const badRow of [
+      consensusEvent({ builders: ['Claude Fable 5.2', 'GPT 6.2 Astra'] }),
+      consensusEvent({ builders: ['Claude Fable 5.2', 'claude-fable-5-2', 'GPT 6.2 Astra'] }),
+      consensusEvent({ builders: ['Gemini 4 Neon', 'gemini-4-neon-high', 'GPT 6.2 Astra'] }),
+      consensusEvent({ reviewers: ['Claude Opus 5.5', 'GPT 6.2 Sol'] }),
+      consensusEvent({ reviewers: ['Gemini 4 Neon'], audit_accepted: { 'Gemini 4 Neon': 1 } }),
+      consensusEvent({ reviewers: ['gemini-4-neon-high'], audit_accepted: { 'gemini-4-neon-high': 1 } }),
+      consensusEvent({ audit_accepted: { 'Claude Opus 5.5': 1, Participant: 1 } }),
+      event({ profile: 'rcstack-research', playbook: 'council' }),
+    ]) {
+      const rej = cli(['--file', file, '--json', JSON.stringify(badRow)]);
+      assert.equal(rej.status, 1);
+      assert.equal(rej.json.status, 'REJECTED');
+    }
+    assert.deepEqual(fs.readFileSync(file), beforeBytes, 'rejected v0.3.6 rows must not alter telemetry log');
+
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 5);
+    assert.deepEqual(
+      rows.map((r) => r.playbook),
+      ['artifact-build', 'acquire-taste', 'consensus', 'consensus', 'feature-build'],
+    );
   });
 });

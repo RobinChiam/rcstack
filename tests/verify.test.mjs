@@ -45,6 +45,7 @@ function copyTree(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
     if (ent.name === '.git' || ent.name === 'node_modules') continue;
+    if (src === ROOT && ent.name === 'artifacts') continue; // Source-local workspace, not fixture input (DEC-039).
     const from = path.join(src, ent.name);
     const to = path.join(dest, ent.name);
     if (ent.isDirectory()) copyTree(from, to);
@@ -1599,16 +1600,20 @@ describe('shipped profiles match the system spec, section 3.3', () => {
     for (const domain of Object.keys(profiles)) assert.deepEqual(profiles[domain].review_matrix, expected, domain);
   });
 
-  test('the canonical playbook table has 17 entries across 5 skills', () => {
-    assert.equal(PLAYBOOKS.length, 17);
+  test('the canonical playbook table has 20 entries across 5 skills', () => {
+    assert.equal(PLAYBOOKS.length, 20);
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'project-planning'), { domain: 'engineering', name: 'project-planning', tier: 0, assurance: 'A0' });
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tldr-brief'), { domain: 'study', name: 'tldr-brief', tier: 0, assurance: 'A0' });
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tool-iterate'), { domain: 'engineering', name: 'tool-iterate', tier: 1, assurance: 'A1' });
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'tradeoff-review'), { domain: 'engineering', name: 'tradeoff-review', tier: 2, assurance: 'A2' });
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'artifact-build'), { domain: 'engineering', name: 'artifact-build', tier: 2, assurance: 'A2' });
     assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'behavior-to-spec'), { domain: 'research', name: 'behavior-to-spec', tier: 2, assurance: 'A2' });
-    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'engineering').length, 10);
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'acquire-taste'), { domain: 'research', name: 'acquire-taste', tier: 2, assurance: 'A2' });
+    assert.deepEqual(PLAYBOOKS.find((p) => p.name === 'consensus'), { domain: 'research', name: 'consensus', tier: 2, assurance: 'A2' });
+    assert.equal(PLAYBOOKS.find((p) => p.name === 'council'), undefined, 'council must not be registered as a playbook');
+    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'engineering').length, 11);
     assert.equal(PLAYBOOKS.filter((p) => p.domain === 'study').length, 4);
-    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'research').length, 3);
+    assert.equal(PLAYBOOKS.filter((p) => p.domain === 'research').length, 5);
     assert.equal(APPROVED_SKILLS.length, 5);
     for (const pb of PLAYBOOKS) {
       assert.match(spec, new RegExp(`\`${pb.name}\` \\(\`T${pb.tier}\`, \`${pb.assurance}\`\\)`), pb.name);
@@ -1647,7 +1652,7 @@ describe('v0.3.5 playbooks, telemetry alignment, and root-anchored /tools/ bound
 
   test('enforces telemetry-event.schema.json playbook.enum alignment with all tier >= 1 playbooks', () => {
     expectFailure(
-      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('        "behavior-to-spec"\n', '').replace(',\n      ]', '\n      ]')),
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('        "behavior-to-spec",\n', '')),
       /playbook\.enum is missing "behavior-to-spec"/,
       2,
     );
@@ -1712,5 +1717,160 @@ describe('v0.3.5 playbooks, telemetry alignment, and root-anchored /tools/ bound
   test('rc-init does not impose /tools/ or .gitignore rules on target repositories', () => {
     const rcInit = fs.readFileSync(path.join(ROOT, 'skills/rc-init/SKILL.md'), 'utf8');
     assert.doesNotMatch(rcInit, /\/tools\/|\.gitignore/i, 'rc-init must not propagate source-only /tools/ ignore rules');
+  });
+});
+
+describe('v0.3.6 playbooks, telemetry alignment, and custom root artifacts/ boundary', () => {
+  test('fails on missing v0.3.6 playbooks, wrong tiers/floors, or missing T2 profile gates', () => {
+    expectFailure((root) => fs.rmSync(path.join(root, 'skills/rc-router/playbooks/engineering/artifact-build.md')), /artifact-build\.md is missing/, 2);
+    expectFailure((root) => fs.rmSync(path.join(root, 'skills/rc-router/playbooks/research/acquire-taste.md')), /acquire-taste\.md is missing/, 2);
+    expectFailure((root) => fs.rmSync(path.join(root, 'skills/rc-router/playbooks/research/consensus.md')), /consensus\.md is missing/, 2);
+
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/engineering/artifact-build.md', (t) => t.replace('default_tier: 2', 'default_tier: 1')),
+      /default_tier must be 2/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/research/acquire-taste.md', (t) => t.replace('required_assurance: A2', 'required_assurance: A1')),
+      /required_assurance must be "A2"/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/research/consensus.md', (t) => t.replace('default_tier: 2', 'default_tier: 1')),
+      /default_tier must be 2/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/engineering/artifact-build.md', (t) => t.replace('  - independent_reviewer\n', '')),
+      /profile gate require_cross_model_audit \(Tier 2\)/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'skills/rc-router/playbooks/research/consensus.md', (t) => t.replace('  - contracts/audit-findings.md\n', '')),
+      /profile gate require_cross_model_audit \(Tier 2\)/,
+      2,
+    );
+  });
+
+  test('enforces telemetry-event.schema.json playbook.enum alignment for v0.3.6 playbooks and rejects council', () => {
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('        "artifact-build",\n', '')),
+      /playbook\.enum is missing "artifact-build"/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('        "acquire-taste",\n', '')),
+      /playbook\.enum is missing "acquire-taste"/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace(',\n        "consensus"\n', '\n')),
+      /playbook\.enum is missing "consensus"/,
+      2,
+    );
+    expectFailure(
+      (root) => edit(root, 'contracts/telemetry-event.schema.json', (t) => t.replace('"consensus"', '"consensus",\n        "council"')),
+      /playbook\.enum lists unexpected playbook "council"/,
+      2,
+    );
+  });
+
+  test('root artifacts/ is ignored only at source root and remains outside owned validation (DEC-039)', () => {
+    const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+    assert.match(gitignore, /^\/artifacts\/$/m, 'source .gitignore must anchor /artifacts/ at root');
+    const rcInit = fs.readFileSync(path.join(ROOT, 'skills/rc-init/SKILL.md'), 'utf8');
+    assert.doesNotMatch(rcInit, /\bartifacts\b/i, 'rc-init must not mandate an artifacts directory or ignore rule');
+
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    const root = copyRepo();
+    const runGit = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env });
+    assert.equal(runGit('init', '-q').status, 0);
+    assert.equal(runGit('add', '-A').status, 0);
+
+    const write = (rel, text = 'x\n') => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    };
+    write('artifacts/README.md', '# Custom Root Artifacts\n');
+    write('artifacts/demo/index.html', '<!doctype html><title>Demo</title>\n');
+    write('artifacts/playbooks/engineering/bad.md', 'not a playbook\n');
+    write('artifacts/SPEC.md', '# not canonical\n');
+    write('artifacts/package.json', '{"dependencies":{"left-pad":"1"}}\n');
+    write('artifacts/broken.md', 'See `scripts/does-not-exist.mjs`.\n');
+    fs.symlinkSync(os.tmpdir(), path.join(root, 'artifacts', 'escape-link'));
+
+    assert.equal(runGit('check-ignore', '-q', 'artifacts/demo/index.html').status, 0, 'root artifacts/ is ignored');
+    assert.ok(gitIgnoredPaths(root).has('artifacts/'), 'ignored-path discovery sees root artifacts/');
+    assert.equal(runGit('ls-files', '--others', '--exclude-standard', '--', 'artifacts/').stdout.trim(), '', 'root artifacts do not enter ordinary untracked-file staging');
+    assert.equal(failures(root), '', 'hostile custom root artifacts/ passes default verify');
+    assert.equal(runVerify({ root, includeIgnored: true }).ok, true, 'hostile custom root artifacts/ passes --include-ignored verify');
+    assert.equal(cli(root, ['--include-ignored', '--quiet']).status, 0, 'CLI --include-ignored passes with hostile root artifacts/');
+
+    // Explicitly tracked custom root content stays outside owned validation as before.
+    assert.equal(runGit('add', '-f', '--', 'artifacts').status, 0);
+    assert.equal(runGit('ls-files', '--error-unmatch', 'artifacts/demo/index.html').status, 0);
+    assert.equal(failures(root), '', 'force-added root artifacts remain custom content');
+    assert.equal(runVerify({ root, includeIgnored: true }).ok, true);
+
+    write('docs/artifacts/guide.md', '# Nested artifact guide\n');
+    assert.equal(runGit('check-ignore', '-q', 'docs/artifacts/guide.md').status, 1, 'nested artifacts are not ignored');
+    assert.equal(failures(root), '', 'nested docs remain valid owned content');
+    write('skills/rc-setup/artifacts/rogue.md', 'not an allowed skill file\n');
+    assert.equal(runGit('check-ignore', '-q', 'skills/rc-setup/artifacts/rogue.md').status, 1);
+    assert.match(failures(root), /skills\/rc-setup\/artifacts is not part of the system spec's tree/);
+  });
+
+  test('router and adjacent playbooks preserve independent artifact review and the explicit vibe-iterate exception', () => {
+    const router = fs.readFileSync(path.join(ROOT, 'skills/rc-router/SKILL.md'), 'utf8');
+    assert.match(router, /engineering\/artifact-build/);
+    assert.match(router, /research\/acquire-taste/);
+    assert.match(router, /research\/consensus/);
+    assert.match(router, /vibe-iterate/);
+    const vibe = fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks/engineering/vibe-iterate.md'), 'utf8');
+    assert.match(vibe, /`artifact-build`/);
+    assert.match(vibe, /without independent review/);
+    const researchReport = fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks/research/research-report.md'), 'utf8');
+    assert.match(researchReport, /`artifact-build`/);
+    assert.match(researchReport, /`acquire-taste`/);
+    assert.match(researchReport, /`consensus`/);
+  });
+
+  test('router, artifact-build, and vibe-iterate enforce the DEC-038 desktop/mobile baseline without adding audit to T1 vibe-iterate', () => {
+    const collapse = (text) => text.replace(/\s+/g, ' ');
+    const router = collapse(fs.readFileSync(path.join(ROOT, 'skills/rc-router/SKILL.md'), 'utf8'));
+    assert.match(router, /desktop and mobile browsers/i);
+    assert.match(router, /320 and approximately 390 CSS pixels[\s\S]*phone landscape/i);
+    assert.match(router, /44 by 44 CSS/i);
+    assert.match(router, /waive independent review only/i);
+
+    const artifact = collapse(fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks/engineering/artifact-build.md'), 'utf8'));
+    assert.match(artifact, /browser-viewable entry point/i);
+    assert.match(artifact, /browser\/engine matrix and opening method/i);
+    assert.match(artifact, /320 and approximately 390 CSS pixels[\s\S]*phone landscape/i);
+    assert.match(artifact, /44 by 44 CSS pixels/i);
+    assert.match(artifact, /preserve browser zoom|preserved browser zoom/i);
+    assert.match(artifact, /orientation/i);
+    assert.match(artifact, /hover-only/i);
+    assert.match(artifact, /resized desktop page alone is insufficient/i);
+    assert.match(artifact, /mobile emulation with trusted touch events/i);
+    assert.match(artifact, /unverified/i);
+
+    const vibeRaw = fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks/engineering/vibe-iterate.md'), 'utf8');
+    const vibe = collapse(vibeRaw);
+    assert.match(vibeRaw, /^default_tier:\s*1$/m);
+    assert.match(vibeRaw, /^required_assurance:\s*A1$/m);
+    assert.match(vibeRaw, /^contracts:\s*\[\]$/m);
+    assert.doesNotMatch(vibeRaw, /independent_reviewer/);
+    assert.match(vibe, /waive independent review only/i);
+    assert.match(vibe, /browser-viewable entry point/i);
+    assert.match(vibe, /320 and approximately 390 CSS pixels[\s\S]*phone landscape/i);
+    assert.match(vibe, /44 by 44 CSS pixels/i);
+    assert.match(vibe, /preserved browser zoom/i);
+    assert.match(vibe, /orientation/i);
+    assert.match(vibe, /exploratory sketch without independent review[\s\S]*first line/i);
+    assert.match(vibe, /second line states the actual checks/i);
+    assert.match(vibe, /Keep the same two-line format/);
+    assert.match(vibe, /without adding independent audit/i);
   });
 });

@@ -1,0 +1,127 @@
+[
+  {
+    "original_path": "/tmp/rcstack-v036-consensus/brief.md",
+    "retained_file": "consensus-brief.md",
+    "sha256": "dc4fcf77895aea1943a9d7a742a7d81aed78630be84c64267fc86ef4e197b6a0"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-consensus/initial-positions.md",
+    "retained_file": "consensus-initial-positions.md",
+    "sha256": "d39f5dce629621296cf671384250252517016508e66979b8e34fb3951c07e0bf"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-consensus/final-positions.md",
+    "retained_file": "consensus-final-positions.md",
+    "sha256": "5b984e06ba23cd0fb40c2e4bf11f0daadd423c9aa41b82d503447b682fdf164d"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-consensus/report.md",
+    "retained_file": "consensus-report.md",
+    "sha256": "098c2ec4d47a6ca88848496372ff772b74a984b79ca31e96efbdc3b037f766ab"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-consensus/audit.md",
+    "retained_file": "consensus-report-audit.md",
+    "sha256": "98dd32b7c6818617e6ea133758713a7cf522adfb986fba026701defd12f90b0d"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/results.json",
+    "retained_file": "renderer-results.json",
+    "sha256": "656a76bbe04a30bf26a5d14d8599b754faf96a3be1df1f9fa2da5e0f7e31ed59"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final.log",
+    "retained_file": "renderer-run.log",
+    "sha256": "4bbbd8788c9bec4ea4a88263fd23c036896d1a277694bb9907986ea70059b817"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-browser.BsKTB6/artifact-plan-final.json",
+    "retained_file": "renderer-plan.json",
+    "sha256": "42eed07a1330ce53452badd221e088a2f94d50112afd7c16d8c8d1a80ce93f03"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-browser.BsKTB6/renderer-check.mjs",
+    "retained_file": "renderer-check-original.mjs",
+    "sha256": "de457a867b77a483165bb61836a02a5696bcf48092651c559ec213f3982cebe7"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-browser.BsKTB6/candidate-initial/default-narrow.png",
+    "retained_file": "renderer-before-default-narrow.png",
+    "sha256": "7845832de3a899964b97df0c59206be4aada9c3d7df0c40f55263fbbb1890871"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-browser.BsKTB6/initial-run.log",
+    "retained_file": "renderer-initial-run.log",
+    "sha256": "fd6bef9814215ae342ae7746ccbad5b4d6a405b314b33887ea8cd5d49bf02a2d"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/aggressive-narrow.png",
+    "retained_file": "renderer-aggressive-narrow.png",
+    "sha256": "427a914c4c136af47dea9df2db4500e1b55e3a703d1a7d9608e640f4a9f08572"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/broken-narrow.png",
+    "retained_file": "renderer-broken-narrow.png",
+    "sha256": "27fdd1830a61761d1100ba9c56f07f01474aac96aefdb58f7e986d2ea2fd72f5"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/default-narrow.png",
+    "retained_file": "renderer-default-narrow.png",
+    "sha256": "611579d450e23a6fedf3be2e76682e7e66f245d011de79b90057e2924ddc07b3"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/default-wide.png",
+    "retained_file": "renderer-default-wide.png",
+    "sha256": "8f59bb9030eedf6dc3c885ce3f2b4e1ecac15bfdc7d19df96c2043ea97f41848"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/gentle-narrow.png",
+    "retained_file": "renderer-gentle-narrow.png",
+    "sha256": "acd434f1fdb3ce4f471d9729a3ef17e27466cac89a9165da13bed19d957af772"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/invalid-narrow.png",
+    "retained_file": "renderer-invalid-narrow.png",
+    "sha256": "9fdc844b7a98feab66c3673089e6671756a2b84970be1f7488b16c4906ef7595"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/keyboard-change.png",
+    "retained_file": "renderer-keyboard-change.png",
+    "sha256": "04467ae4ed7f0f28b049746a52732e6c7adb9db88cfc2689026705d6b2232833"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/keyboard-preset.png",
+    "retained_file": "renderer-keyboard-preset.png",
+    "sha256": "262efeb9830b6e647bd986e8751f0d4c7527c2b0457e4dd26c5c30f8efad9bf5"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/keyboard-reset.png",
+    "retained_file": "renderer-keyboard-reset.png",
+    "sha256": "bea20f121780faf23d9f8e9ffb71b37cbe129b20bfc8233a87678b481ac840ef"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/keyboard-tab.png",
+    "retained_file": "renderer-keyboard-tab.png",
+    "sha256": "85d581826263ca27ac2fef2fe768286d55fb087973ee725ac95832c9f86b1ed2"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/maximum-narrow.png",
+    "retained_file": "renderer-maximum-narrow.png",
+    "sha256": "2b786ca613f2410a07df3dec1a992bfcdb8f0d582854d3430ecb426a6d9c32c7"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/reduced-motion-narrow.png",
+    "retained_file": "renderer-default-narrow.png",
+    "sha256": "611579d450e23a6fedf3be2e76682e7e66f245d011de79b90057e2924ddc07b3"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-final/reset-narrow.png",
+    "retained_file": "renderer-default-narrow.png",
+    "sha256": "611579d450e23a6fedf3be2e76682e7e66f245d011de79b90057e2924ddc07b3"
+  },
+  {
+    "original_path": "/tmp/rcstack-v036-renderer-cleanup-replay.log",
+    "retained_file": "renderer-cleanup-replay.log",
+    "sha256": "47040cea94162146277c12b8bfc8fb684a7a07d0ec687b09c19e9f0ff96cee4b"
+  }
+]

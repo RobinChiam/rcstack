@@ -556,3 +556,196 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   ignored path, including custom local workspace content, affects installation.
 - **Guardrail:** The canonical owned-tree rules and root-tools fixtures in `tests/verify.test.mjs`
   and `tests/install.test.mjs` continue to enforce this boundary, including include-ignored mode.
+
+## DEC-033 — Register `engineering/artifact-build` with project-owned artifacts and independent review
+
+- **Date:** 2026-12-09
+- **Status:** Accepted (source-repository ignore policy amended by DEC-039)
+- **Decision:** Register `engineering/artifact-build` (`T2`, `A2`) under `rcstack-engineering`
+  using existing capabilities (`systems_research`, `architect_blueprint`, `primary_builder`,
+  `independent_reviewer`) and contracts for human-facing visual and interactive deliverables
+  (with a concrete verification checklist for standalone HTML/CSS/JS/SVG and format-appropriate
+  plans for other formats). Deliverables belong to target projects under their own layout and
+  tracking policy (recommending `artifacts/README.md` and `artifacts/<slug>/index.html` where no
+  equivalent exists); rcstack ships no mandatory root `artifacts/` directory, installed artifacts
+  store, root `.gitignore` rule, or `rc-init` scaffold. Feature planning and
+  `artifact-verification.md` remain beside the owning `spec.md` under `specs/<feature>/`,
+  identifying candidate source revision and output digest for any generated output. Every
+  artifact delivered as completed outside an explicitly selected `vibe-iterate` run requires real
+  behavior checks, real renderer inspection, explanation accuracy checks, independent model review,
+  and human review — including artifacts originating from research workflows, which hand off to
+  `rc-router` for `artifact-build`. `vibe-iterate` retains its T1 exploratory sketch exception
+  with honest status disclosure; relabeling an `artifact-build` task as a sketch to bypass a gate
+  is forbidden, and relied-on, shared, or shipping sketches reclassify through `rc-router`.
+  Unavailable rendering tools, behavioral proof, or independent review leave the artifact
+  incomplete; mechanical `rc-receipt` assurance does not fabricate missing format checks.
+- **Rejected Alternative:** Adding a T1 `artifact-iterate` route without independent review,
+  bundling a browser or artifacts store inside rcstack, adding a blanket `rc-init` ignore rule, or
+  allowing research reports to embed unreviewed HTML deliverables.
+- **Guardrail:** `scripts/verify.mjs` pins `engineering/artifact-build` at `T2`/`A2` within the
+  20-playbook canonical roster and enforces all Tier 2 profile gates; `skills/rc-router/SKILL.md`
+  and adjacent playbooks enforce the independent-review boundary and explicit `vibe-iterate`
+  exception; `tests/verify.test.mjs`, `tests/rc-cli.test.mjs`, `tests/rc-state.test.mjs`,
+  `tests/rc-log.test.mjs`, and `tests/install.test.mjs` verify routing, state, telemetry, HTML/SVG
+  behavioral fixture checks, and custom root `artifacts/` exclusion from owned validation,
+  installation, and release packaging.
+
+## DEC-034 — Register `research/acquire-taste` for evidence-grounded design-principle analysis
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Register `research/acquire-taste` (`T2`, `A2`) under `rcstack-research` using
+  existing capabilities (`deep_grounding`, `systems_research`, `architect_blueprint`,
+  `independent_reviewer`) to analyze an admired product's visible design judgment and apply its
+  principles to a target project. Produce feature-local reference notes, `taste-guide.md` (using
+  stable `T-NNN` identifiers with anchored observations, evidence scope, explicit
+  observed/documented/inferred rationale labels, benefits, costs/trade-offs, applicable and
+  non-applicable contexts, concrete examples and counterexamples with hypothetical labels, target
+  adaptations with assessment criteria, and only stated human preferences), and
+  `application-check.md` applying the guide to at least one case excluded from initial extraction.
+  Screenshots establish visible appearance only — never motion, keyboard behavior, responsiveness,
+  or undisplayed states — and internal architecture is never inferred from visuals. The workflow
+  never auto-promotes extracted principles into global `rules/`, never installs reference-supplied
+  skills or tools, and never extracts product source or implements the reference product; building
+  a visual specimen routes separately through `rc-router` to `artifact-build` (or `vibe-iterate`
+  when explicitly requested as an exploratory sketch). Achieved `A2` measures the verified and
+  audited process, not an objective score for taste.
+- **Rejected Alternative:** Automatically rewriting `rules/*.md` or installing reference skills,
+  presenting inferred designer intent as observed fact, or shipping taste guidance without
+  trade-offs, applicability limits, and a separate application check.
+- **Guardrail:** `scripts/verify.mjs` pins `research/acquire-taste` at `T2`/`A2` with all Tier 2
+  profile gates; `contracts/telemetry-event.schema.json`, `tests/rc-cli.test.mjs`,
+  `tests/rc-state.test.mjs`, and `tests/rc-log.test.mjs` verify static routing, state admission,
+  telemetry validation, and fixture checks catching missing anchors and unsupported
+  motion-from-screenshot claims.
+
+## DEC-035 — Register `research/consensus` with three-model participation, sole-auditor separation, and narrow telemetry validation
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Register `research/consensus` (`T2`, `A2`) under `rcstack-research` using existing
+  capabilities (`deep_grounding`, `systems_research`, `architect_blueprint`,
+  `independent_reviewer`) without adding a panel schema, new abstract capabilities, or extra
+  telemetry fields (`schema_version: 1` retained). The canonical playbook and telemetry name is
+  `consensus` (`council` is not registered, though ordinary user wording may route to `consensus`).
+  Default deliberation resolves three identity-distinct panel seats (`deep_grounding`,
+  `systems_research`, and `architect_blueprint` as report author and participant) via complete
+  eligible-combination preflight using `sameModel` plus executed harness identity, preferring
+  provider/model-family diversity on a best-effort basis without claiming `driver_kind` as vendor
+  or family proof, and reserves one sole formal auditor from the report author's `review_matrix`
+  excluding every panel member and contributor (at least four distinct models for an audited run).
+  Deliberation pins one neutral brief and budget, collects blind initial positions (withholding
+  peer outputs and preventing shared-checkout visibility), preserves initial positions, runs one
+  bounded challenge round, collects reasoned final positions in feature-local `research-brief.md`,
+  `consensus-positions.md`, and `consensus-report.md` with outcome `unanimous`, `conditional`,
+  `majority-with-dissent`, or `unresolved`, undergoes formal fresh-context single-auditor review,
+  and delivers a router-mediated Review Map after integrated receipt admission without a new
+  commit or extra auditor. In `scripts/rc-log.mjs`, add narrow `consensus`-specific semantic
+  validation on `builders` (all panel models and contributors) and `reviewers` (the sole formal
+  auditor): reject fewer than three identity-distinct `builders`, reject any non-degraded audited
+  run with `reviewers.length !== 1`, and reject any `builders`/`reviewers` overlap (disallowing the
+  general multi-builder cross-review overlap exception for `consensus`), while preserving the
+  existing `degraded_single_harness: true` exception (`reviewers: []`, empty audit counts,
+  `achieved_assurance` at most `A1`) and existing behavior for all other playbooks. A
+  below-minimum participant attempt is incomplete and must not be logged as a completed consensus
+  run. Telemetry validation checks declared contributor identities and audit separation only; live
+  subagent dispatch, seat occupancy, round blindness, and faithful synthesis remain router/playbook
+  and independent-audit responsibilities.
+- **Rejected Alternative:** Creating a configurable panel schema or multi-auditor receipt format,
+  adding new telemetry columns, allowing `consensus` to reuse multi-builder cross-review overlap,
+  or letting panel votes or router mediation clear formal auditor `Blocker`s.
+- **Guardrail:** `scripts/verify.mjs` pins `research/consensus` at `T2`/`A2` with all Tier 2
+  profile gates and excludes `council`; `scripts/rc-log.mjs` enforces the consensus contributor
+  distinctness, sole-auditor cardinality, and zero builder/reviewer overlap rules while preserving
+  degraded caps and other-playbook semantics; `tests/rc-log.test.mjs`, `tests/rc-cli.test.mjs`,
+  `tests/rc-state.test.mjs`, and `tests/verify.test.mjs` cover positive, alias-collision,
+  below-minimum, multi-auditor, overlap, degraded, and stale-brief/HEAD cases.
+
+## DEC-036 — Preserve effect-based artifact routing and real rendered fixture fidelity
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** Apply the existing router's actual-effect classification to artifacts: persistent
+  data or external access is a classification input, not automatically a protected boundary.
+  Only a Tier 3 path or security-sensitive effect requires `security-critical`. The live v0.3.6
+  renderer walkthrough also requires correcting fixture defects that DOM-only tests cannot see:
+  retain legible narrow-screen labels, expose all table quantities, and keep chart dimensions
+  proportional to the displayed values. Describe multiplicative growth accurately. Preserve all
+  previous numerical, error, and reset assertions while adapting presentation assertions to the
+  repaired markup. Temporary fixture export must reject symlink escapes and symlink output files.
+- **Rejected Alternative:** Escalating every network read or persistent write to Tier 3, accepting
+  tiny labels because document overflow checks pass, drawing a minimum-sized bar that distorts
+  the quantity, or treating a lexical `/tmp/` prefix as proof of a safe fixture destination.
+- **Guardrail:** The artifact playbook defers effect classification to the existing router;
+  automated fixture tests preserve expected values and exercise proportional rendering and
+  temporary export refusal, while actual browser evidence covers readability, layout, and
+  keyboard interaction. These fixture checks remain test-only and introduce no new runtime API.
+
+## DEC-037 — Close consensus effort-alias bypasses without changing legacy model matching
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Decision:** For consensus telemetry only, compare names through existing `sameModel` after
+  normalizing trailing whole-word effort markers (`minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`, `ultra`, `ultrathink`). Apply that identity consistently to duplicate detection,
+  contributor cardinality, reviewer exclusion, and audit-count ownership. Preserve version-token
+  order and genuine distinct model names. Do not change the shared matcher or other playbooks'
+  existing telemetry semantics. This closes the effort-suffixed executed-name bypass observed
+  by the independent release audit while preserving the approved compatibility boundary.
+  Also clarify that vibe's sketch-status disclosure belongs in the first of its two response
+  lines, and refuse pre-existing hard-linked fixture output files in addition to symlinks.
+  Preserve original renderer-driver and report-audit evidence; the replay driver now cleans up
+  its own temporary profile after browser exit, and contextual notes state the report audit's
+  metadata, filename mapping, and unexercised repair/re-audit loop.
+- **Rejected Alternative:** Downgrading the finding or documenting a bypass in the new consensus
+  guard; changing identity behavior for every existing playbook; silently rewriting historical
+  audit evidence; or truncating a pre-existing multiply-linked fixture file.
+- **Guardrail:** Production consensus telemetry tests reject both the inflated-panel and
+  contributor-as-auditor effort aliases, including degraded and CLI rejection/no-write cases;
+  positive cases retain distinct version identities and existing non-consensus behavior.
+  Fixture export refusal tests preserve hard-link targets. Replay proves browser profile cleanup;
+  evidence hashes keep the original payloads identifiable.
+
+## DEC-038 — Require desktop and mobile browser compatibility for all visual artifacts
+
+- **Date:** 2026-12-09
+- **Status:** Accepted (human-requested amendment after approval of candidate `88ca186`)
+- **Decision:** Every visual artifact provides a browser-viewable entry point and supports
+  desktop pointer/keyboard and mobile touch use. Apply the same compatibility baseline to
+  visual vibe-iterate sketches while preserving their independent-review exception. Declare
+  browser/engine and opening-method support; verify desktop, 320px and approximately 390px phone
+  portrait, and phone landscape layouts, readable/reachable content, orientation-state retention,
+  zoom availability, and primary control hit areas of at least 44 by 44 CSS pixels. Exercise
+  real browser touch events rather than treating a narrow screenshot as interaction evidence.
+  Clearly labelled mobile emulation is acceptable but cannot certify another engine or physical
+  device; required unverified platforms remain incomplete. Preserve prior raw verification
+  evidence and record new fixture digests and mobile observations separately.
+- **Rejected Alternative:** Desktop-only artifacts, an implicit mobile exception for sketches,
+  equating viewport resizing with touch testing, or claiming every browser/device was tested
+  from one Chromium run.
+- **Guardrail:** Playbook/router guidance and regression fixtures pin the compatibility and
+  sketch boundaries. Actual renderer checks exercise portrait/landscape layouts, trusted touch
+  interactions, inputs, error/reset behavior, hit geometry and orientation-state preservation;
+  the evidence record names the real engine and untested platform limits. Existing independent
+  review, assurance and source/target ownership gates remain unchanged.
+
+## DEC-039 — Ignore source-root artifacts before authorized integration and push
+
+- **Date:** 2026-12-10
+- **Status:** Accepted (explicit human request after approval of the mobile Review Map)
+- **Decision:** Add root-anchored `/artifacts/` to this rcstack repository's `.gitignore`, beside
+  `/tools/`, as local workspace space. This supersedes DEC-033's original no-source-ignore
+  choice only. Nested directories named `artifacts` remain unaffected, and target projects
+  retain their own tracking policy; `rc-init` gains no ignore rule. Root artifacts remain outside
+  owned validation, installation and release selection, including when explicitly tracked in a
+  test fixture. Replace the old assertions forbidding the root ignore rule and requiring an
+  absent local directory with root-anchoring and source-only boundary checks. The human also
+  authorized committing the completed work, merging it into main and pushing to GitHub after
+  verification/review; release tags, publication and activation remain separate actions.
+- **Rejected Alternative:** An unanchored `artifacts/` rule that hides nested project content,
+  imposing this repository's ignore policy on target repositories, weakening owned-tree checks,
+  removing locally generated artifacts, or silently losing tracked-artifact packaging coverage.
+- **Guardrail:** Hermetic tests prove root ignoring, nested non-ignoring and owned validation,
+  unchanged `rc-init`, and package/install exclusion for both ignored and deliberately force-added
+  root artifacts. The tracked packaging fixture explicitly proves its hostile artifacts entered
+  Git before testing exclusion. Existing live evidence bytes and browser requirements are unchanged.

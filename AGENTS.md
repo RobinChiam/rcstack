@@ -21,12 +21,12 @@ Binding rules for every agent or human changing this repository. The system spec
 ## Layout Invariants
 
 - `skills/` holds exactly 5 directories: `rc-router`, `rc-setup`, `rc-init`, `rc-doctor`, `rc-retro`.
-- The 17 playbooks plus `TEMPLATE.md` live only under `skills/rc-router/playbooks/`, split into
-  `engineering/` (10), `study/` (4), and `research/` (3). No `playbooks/` at the root.
+- The 20 playbooks plus `TEMPLATE.md` live only under `skills/rc-router/playbooks/`, split into
+  `engineering/` (11), `study/` (4), and `research/` (5). No `playbooks/` at the root.
 - `docs/` permits more documentation and requires a valid `decisions.md`.
 - `scripts/`, `contracts/`, `profiles/`, `rules/`, `adapters/` and `tests/` are closed
   sets fixed by the system spec. Adding a skill, playbook, script, or contract changes that spec.
-  The root is open. Custom entries are never judged; local `/tools/` is gitignored. The installer alone checks ignored, untracked paths within owned inputs (DEC-015, DEC-029, DEC-032).
+  The root is open. Custom entries are never judged; local `/tools/` and `/artifacts/` are gitignored. The installer alone checks ignored, untracked paths within owned inputs (DEC-015, DEC-029, DEC-032, DEC-039).
 - `specs/` holds every spec, the system spec included, and no spec lives anywhere else. Every
   directory under it contains a `spec.md`, so a sub-spec sits inside its parent spec's directory,
   with the feature's other documents (`requirements.md`, `planning.md`, ...) beside it.

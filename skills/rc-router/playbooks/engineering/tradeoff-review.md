@@ -29,6 +29,7 @@ Evaluates a pinned engineering candidate and its alternatives through separate e
 - You are implementing an approved feature or fix — use `feature-build` or `bug-root-cause`.
 - You are shaping a brand-new project idea in chat before any pinned candidate exists — use `project-planning`.
 - You need a broad multi-source investigation without a pinned engineering candidate — use `research-report`.
+- You need a bounded three-model panel deliberation with blind initial positions and preserved dissent — use `consensus`.
 - You need a throwaway prototype to test whether an approach works at all — use `viability-spike`.
 - Any touched path matches `tier3_path_patterns` — escalate to `security-critical`.
 
