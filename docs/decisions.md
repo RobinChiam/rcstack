@@ -560,7 +560,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-033 — Register `engineering/artifact-build` with project-owned artifacts and independent review
 
 - **Date:** 2026-12-09
-- **Status:** Accepted
+- **Status:** Accepted (source-repository ignore policy amended by DEC-039)
 - **Decision:** Register `engineering/artifact-build` (`T2`, `A2`) under `rcstack-engineering`
   using existing capabilities (`systems_research`, `architect_blueprint`, `primary_builder`,
   `independent_reviewer`) and contracts for human-facing visual and interactive deliverables
@@ -728,3 +728,24 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   interactions, inputs, error/reset behavior, hit geometry and orientation-state preservation;
   the evidence record names the real engine and untested platform limits. Existing independent
   review, assurance and source/target ownership gates remain unchanged.
+
+## DEC-039 — Ignore source-root artifacts before authorized integration and push
+
+- **Date:** 2026-12-10
+- **Status:** Accepted (explicit human request after approval of the mobile Review Map)
+- **Decision:** Add root-anchored `/artifacts/` to this rcstack repository's `.gitignore`, beside
+  `/tools/`, as local workspace space. This supersedes DEC-033's original no-source-ignore
+  choice only. Nested directories named `artifacts` remain unaffected, and target projects
+  retain their own tracking policy; `rc-init` gains no ignore rule. Root artifacts remain outside
+  owned validation, installation and release selection, including when explicitly tracked in a
+  test fixture. Replace the old assertions forbidding the root ignore rule and requiring an
+  absent local directory with root-anchoring and source-only boundary checks. The human also
+  authorized committing the completed work, merging it into main and pushing to GitHub after
+  verification/review; release tags, publication and activation remain separate actions.
+- **Rejected Alternative:** An unanchored `artifacts/` rule that hides nested project content,
+  imposing this repository's ignore policy on target repositories, weakening owned-tree checks,
+  removing locally generated artifacts, or silently losing tracked-artifact packaging coverage.
+- **Guardrail:** Hermetic tests prove root ignoring, nested non-ignoring and owned validation,
+  unchanged `rc-init`, and package/install exclusion for both ignored and deliberately force-added
+  root artifacts. The tracked packaging fixture explicitly proves its hostile artifacts entered
+  Git before testing exclusion. Existing live evidence bytes and browser requirements are unchanged.

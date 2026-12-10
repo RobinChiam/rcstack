@@ -355,6 +355,13 @@ Supports `--slice=1`, `--slice=2`, or `--slice=3` (default `3`). Exits `0` on fu
 - **Slice 2+ Checks:** `profiles/schema.json` valid JSON; `profiles/rcstack-main.yaml` parses via the strict zero-dependency YAML parser and all three projections satisfy `profiles/schema.json` and the **`reviewer != builder` invariant**; all 6 `contracts/*` exist (`telemetry-event.schema.json` valid JSON with `playbook.enum` aligned to all `tier >= 1` canonical playbooks); all 3 `rules/*.md` exist; `skills/rc-router/SKILL.md` passes skill contract + negative-boundary + zero-model-name checks; `skills/rc-router/playbooks/` contains `TEMPLATE.md` and ONLY the exact 20 approved playbooks, each passing frontmatter, `entry_mode === "router_only"`, verbatim `ROUTER-ONLY:` boundary, `## Do NOT Use When`, valid `required_capabilities` & `contracts` refs, profile tier-gate enforcement (with `study/socratic-session` at default `T1`/`A0` as the sole exception to `require_verify`, never by `A0` label alone), and zero hardcoded model names.
 - **Slice 3 (Full Default) Checks:** All 5 exact top-level skills exist and pass frontmatter, headings, negative boundaries, and zero-model-name checks; `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-log.mjs` exist and pass `node --check`; `adapters/install.sh` exists, is executable (`chmod +x`), and passes `bash -n`; `tests/*.test.mjs` exist; all cross-references across skills, playbooks, contracts, scripts, and profiles resolve to real files.
 
+Source workspace amendment (DEC-039): root-anchored `/artifacts/` joins `/tools/` in rcstack's
+own `.gitignore`. These local root directories may exist without affecting source validation,
+installation or release selection. Nested `artifacts/` paths are not ignored by that rule and
+remain subject to their owning subtree's checks. This does not change target-project tracking
+or add any ignore rule to `rc-init`; even explicitly tracked custom root artifacts remain outside
+the existing package allowlist.
+
 ### 5.2 `scripts/rc-state.mjs`
 The state CLI rejects initialization for `project-planning` before any runtime writes.
 

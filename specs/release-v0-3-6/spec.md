@@ -14,6 +14,14 @@ to artifact-build and visual vibe-iterate sketches; the latter still waive indep
 only. The prior candidate's approval is preserved, and the amended candidate receives fresh
 verification and independent audit before its refreshed Review Map.
 
+On 2026-12-10 the human approved the mobile Review Map at
+`64fc5a39fb095016bc308de57252d056288825d0`, then explicitly requested a source-root
+`/artifacts/` ignore rule and authorized commit, merge into main and push to GitHub once done.
+DEC-039 records this bounded amendment. It supersedes the earlier source-ignore restriction and
+the earlier exclusion of those Git actions; release tagging, publication and activation remain
+outside the request. Verification and independent review precede the already-authorized merge
+and push, without a second routine permission request.
+
 ## Problem Statement
 
 Agents need a repeatable process for delivering visual and interactive artifacts whose behavior, presentation, and explanation have been checked before human review. They also need a process for studying an admired product's design judgment and applying its principles to another project. Decisions that warrant several model perspectives need bounded deliberation with a minimum of three distinct participating models, visible disagreement, and independent formal review.
@@ -25,12 +33,12 @@ Version 0.3.6 adds `engineering/artifact-build`, `research/acquire-taste`, and `
 - Implementing beyond this approved scope without an agreed specification revision.
 - Shipping generated user artifacts inside rcstack's installed runtime or release archive.
 - A bundled browser, renderer, artifact server, third-party runtime dependency, new CLI command, or automatic publishing service.
-- Enforcing an artifacts directory or ignore policy through `rc-init`; changing rcstack's root `.gitignore` for this release.
+- Enforcing an artifacts directory or ignore policy through `rc-init`; the source-only root `/artifacts/` rule is explicitly authorized under DEC-039.
 - Automatically modifying global taste rules, installing a new skill from a reference, or treating inferred design intent as an observed fact.
 - Product source extraction, a complete product clone, or product implementation inside `acquire-taste`.
 - Fine-tuning models, aesthetic scores presented as objective quality, universal guarantees of visual correctness, or guaranteed agreement between models.
 - A configurable panel schema, new abstract capabilities, general multi-auditor receipt aggregation, extra telemetry fields, or changes to assurance formulas.
-- Pushes, merges to main, tags, publication, or live activation. These remain separate requested actions.
+- Tags, release publication, or live activation. Commit, merge to main and push are now explicitly authorized by the human's 2026-12-10 instruction.
 
 ## Data Shapes & Interfaces
 
@@ -72,7 +80,7 @@ Feature planning and verification documents remain beside the owning `spec.md`; 
 
 The target project decides tracking and generated-output policy. Prefer versioned deliverable sources and reproducible outputs. If the reviewed output is generated outside the tracked tree, its verification record must identify the exact output digest and generating source revision; reviewers must be able to inspect that same output. Never assume a receipt over tracked source proves an unrelated generated file. Ignored paths retain the router's existing explicit-authorization boundary.
 
-rcstack ships the playbook and convention, not a mandatory source-root directory or installed artifacts store. Existing installer and archive allowlists should remain sufficient; test their exclusion of a custom root artifacts directory. No blanket ignore rule or `rc-init` scaffold is introduced.
+rcstack ships the playbook and convention, not a mandatory source-root directory or installed artifacts store. Existing installer and archive allowlists exclude custom root artifacts. DEC-039 adds `/artifacts/` to this source repository's `.gitignore` only; it neither ignores nested artifact directories nor changes target-project tracking or `rc-init` scaffolding. Test both ignored local content and deliberately tracked custom root artifacts without depending on the actual local workspace directory's existence or contents.
 
 ### Desktop and mobile browser compatibility (human-requested amendment)
 
@@ -210,7 +218,7 @@ Update release metadata and user documentation to 0.3.6 after implementation app
 | --- | --- | --- | --- |
 | S0 Approval and governance | `specs/release-v0-3-6/**`, `specs/initialization-build/spec.md`, `docs/decisions.md` | Human approval before implementation; current draft writes only the feature directory | `architect_blueprint` for drafting; `security_builder` after approval |
 | S1 Playbooks and routing guidance | `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/**` | Approved S0 guardrail decisions | `security_builder` |
-| S2 Registry, telemetry, and regression checks | `scripts/verify.mjs`, `scripts/rc-log.mjs`, `contracts/telemetry-event.schema.json`, `tests/*.test.mjs` | S0; coordinated integration with S1 | `security_builder` |
+| S2 Registry, telemetry, and regression checks | `.gitignore` (DEC-039), `scripts/verify.mjs`, `scripts/rc-log.mjs`, `contracts/telemetry-event.schema.json`, `tests/*.test.mjs` | S0; coordinated integration with S1 | `security_builder` |
 | S3 Release metadata and user documentation | `AGENTS.md`, `adapters/install.sh`, `README.md`, `CHANGELOG.md` | S1 and S2 | `security_builder` |
 
 Paths belong to exactly one slice. Broad playbook/test globs authorize only edits required by this spec. Do not change `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-cli.mjs`, `profiles/schema.json`, active profiles, or installer behavior to accommodate an unplanned design. If implementation establishes a need beyond these slices, revise the spec before proceeding with that change. Governance is committed before changed checks; integrate the closed-set playbook and registry additions coherently and validate the complete release before handoff.
@@ -244,6 +252,13 @@ Paths belong to exactly one slice. Broad playbook/test globs authorize only edit
 - [x] AC11. All visual artifacts, including vibe-iterate sketches, have an explicit desktop/mobile browser-compatibility baseline. The fixture demonstrates desktop operation plus mobile portrait/landscape rendering, trusted touch control/input interactions, usable hit areas, error/reset behavior, and state preservation across orientation change. New evidence identifies the tested engine/mode and clearly excludes untested physical devices and browser engines; all earlier raw evidence remains intact.
 
 ## Verification Plan
+
+DEC-039 acceptance: this source repository ignores `/artifacts/` at the root only; nested owned
+paths remain visible and validated; target-project `rc-init` policy remains unchanged; tracked
+and ignored custom root artifacts stay outside installed/release content. Preserve existing
+artifacts rather than deleting or untracking unrelated files. After passing gates and a fresh
+audit, close the approved workflow, merge the pinned source into main, verify the combined tree
+and push the authorized refs. Do not tag, publish a release or activate the installation.
 
 ### Draft handoff
 
