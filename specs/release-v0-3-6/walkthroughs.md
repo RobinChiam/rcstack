@@ -4,6 +4,12 @@ This document records the automated hermetic fixture walkthroughs implemented an
 
 ## Evidence Boundaries and Enforcement Layers
 
+The human's 2026-12-10 integration request adds root-anchored `/artifacts/` to this source
+repository's ignore policy (DEC-039). Current regressions cover ignored root content, nested
+non-ignoring and owned validation, and deliberately force-added root content excluded from
+installation/release packaging. Earlier raw browser/model evidence is unchanged; `rc-init`
+still imposes no target-project artifacts policy.
+
 The human-requested DEC-038 desktop/mobile amendment is now exercised by the current
 [25-scenario browser record](mobile-evidence.md) (AC11). It supersedes the earlier fixture
 captures for the current source while leaving all earlier raw evidence unchanged. Arithmetic,
@@ -41,7 +47,7 @@ node --test tests/*.test.mjs
 - **Suites & tests:**
   - `tests/rc-cli.test.mjs`: `route resolves all three v0.3.6 playbooks...`, `v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (AC2, AC3, AC4, AC5)`
   - `tests/rc-state.test.mjs`: `artifact-build T2 state enforces blocker caps, stale HEAD reset, and Tier 3 escalation (AC2, AC5, AC9)`
-  - `tests/verify.test.mjs` & `tests/install.test.mjs`: hostile custom root `artifacts/` exclusion from owned validation (`--include-ignored`), `install.sh`, and `build-release.sh` release archives; unchanged `rc-init` and `.gitignore`.
+  - `tests/verify.test.mjs` & `tests/install.test.mjs`: root-only `/artifacts/` ignoring, nested owned validation, hostile ignored and force-added custom root `artifacts/` exclusion from validation (`--include-ignored`), `install.sh`, and `build-release.sh` archives; unchanged `rc-init` target policy (DEC-039).
 - **Reproducible HTML/SVG Fixture (`Retry-Delay Explainer`):**
   - Tracked source: `buildRetryDelayArtifactHtml({ brokenOverflow })` in `tests/rc-cli.test.mjs`.
   - Formula (explicitly labeled as an illustrative deterministic simulation, not measured production latency):

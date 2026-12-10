@@ -6,6 +6,10 @@ browser compatibility for all visual artifacts, including sketches. DEC-038 and 
 [spec.md](spec.md) capture that request; [mobile-evidence.md](mobile-evidence.md) records actual
 desktop/mobile-mode and touch coverage, with other engines and physical devices explicitly
 unverified.
+Integration authorization: on 2026-12-10 the human approved the mobile Review Map, requested
+source-only root `/artifacts/` ignoring, and authorized commit, merge to main and push. DEC-039
+supersedes the earlier source-ignore choice without changing target-project policy or authorizing
+release publication/activation.
 Date: 2026-12-08. Repository baseline: `90377b444beb36be273265f3c170f115d073cfdb`.
 
 ## Goal

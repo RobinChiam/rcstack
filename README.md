@@ -74,7 +74,7 @@ never installed, and it never holds task state or telemetry. Check any repositor
 The validator enforces the listed contents of closed directories such as `skills/`, `profiles/`,
 `contracts/`, and `scripts/`. The `docs/` directory can hold additional documentation alongside
 the required decisions log. The root allows custom entries such as `.archive/`, `LICENSE`, and
-local gitignored `/tools/` workspace space (root-anchored in `.gitignore`, excluded from owned
+local gitignored `/tools/` and `/artifacts/` workspace space (root-anchored in this repository's `.gitignore`, excluded from owned
 validation, installation, and release archives, and never imposed on target repos by `rc-init`).
 The reserved root entries `playbooks`, `SPEC.md`, `spec.md`, and `node_modules` fail verification.
 

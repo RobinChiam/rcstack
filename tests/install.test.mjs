@@ -89,6 +89,7 @@ function copyTree(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
     if (ent.name === '.git' || ent.name === 'node_modules') continue;
+    if (src === ROOT && ent.name === 'artifacts') continue; // Source-local workspace, not fixture input (DEC-039).
     const from = path.join(src, ent.name);
     const to = path.join(dest, ent.name);
     if (ent.isDirectory()) copyTree(from, to);
@@ -108,7 +109,7 @@ function copySource() {
 }
 
 /** Create a clean committed git repo from the current checkout and tag it. */
-function createTaggedRepo(tag = TAG, mutate = null) {
+function createTaggedRepo(tag = TAG, mutate = null, { forceAdd = [] } = {}) {
   const repo = copySource();
   if (mutate) mutate(repo);
   const env = gitEnv();
@@ -119,6 +120,7 @@ function createTaggedRepo(tag = TAG, mutate = null) {
   };
   runGit(['init', '-q', '-b', 'main']);
   runGit(['add', '-A']);
+  if (forceAdd.length) runGit(['add', '-f', '--', ...forceAdd]);
   runGit(['commit', '-q', '-m', `release ${tag}`]);
   if (tag) runGit(['tag', '-a', tag, '-m', `Release ${tag}`]);
   const commit = runGit(['rev-parse', 'HEAD']);
@@ -1434,7 +1436,12 @@ describe('custom root artifacts/ exclusion in install and release packaging (DEC
       fs.writeFileSync(path.join(artifactsDir, 'playbooks/engineering/bad.md'), 'not a playbook\n');
       fs.writeFileSync(path.join(artifactsDir, 'package.json'), '{"dependencies":{"left-pad":"1"}}\n');
       fs.symlinkSync(SANDBOX, path.join(artifactsDir, 'escape-link'));
-    });
+    }, { forceAdd: ['artifacts'] });
+
+    const tracked = spawnSync('git', ['-C', repo, 'ls-files', '--error-unmatch', 'artifacts/README.md'], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(tracked.status, 0, 'packaging fixture must contain explicitly tracked root artifacts');
+    const ignoredByRule = spawnSync('git', ['-C', repo, 'check-ignore', '--no-index', '-q', 'artifacts/README.md'], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(ignoredByRule.status, 0, 'root ignore rule exists even though fixture content was force-added');
 
     // 1. install.sh --dry-run and real local promotion succeed and exclude artifacts/.
     const home = freshHome();

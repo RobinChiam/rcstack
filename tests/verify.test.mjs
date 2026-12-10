@@ -45,6 +45,7 @@ function copyTree(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
   for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
     if (ent.name === '.git' || ent.name === 'node_modules') continue;
+    if (src === ROOT && ent.name === 'artifacts') continue; // Source-local workspace, not fixture input (DEC-039).
     const from = path.join(src, ent.name);
     const to = path.join(dest, ent.name);
     if (ent.isDirectory()) copyTree(from, to);
@@ -1775,12 +1776,11 @@ describe('v0.3.6 playbooks, telemetry alignment, and custom root artifacts/ boun
     );
   });
 
-  test('hostile custom root artifacts/ is outside owned validation; rc-init and .gitignore impose no artifacts policy', () => {
+  test('root artifacts/ is ignored only at source root and remains outside owned validation (DEC-039)', () => {
     const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
-    assert.doesNotMatch(gitignore, /artifacts/i, 'v0.3.6 must not add a blanket artifacts ignore rule to root .gitignore');
+    assert.match(gitignore, /^\/artifacts\/$/m, 'source .gitignore must anchor /artifacts/ at root');
     const rcInit = fs.readFileSync(path.join(ROOT, 'skills/rc-init/SKILL.md'), 'utf8');
     assert.doesNotMatch(rcInit, /\bartifacts\b/i, 'rc-init must not mandate an artifacts directory or ignore rule');
-    assert.equal(fs.existsSync(path.join(ROOT, 'artifacts')), false, 'rcstack source checkout must not ship a production artifacts/ dir');
 
     const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
     const root = copyRepo();
@@ -1800,9 +1800,25 @@ describe('v0.3.6 playbooks, telemetry alignment, and custom root artifacts/ boun
     write('artifacts/broken.md', 'See `scripts/does-not-exist.mjs`.\n');
     fs.symlinkSync(os.tmpdir(), path.join(root, 'artifacts', 'escape-link'));
 
+    assert.equal(runGit('check-ignore', '-q', 'artifacts/demo/index.html').status, 0, 'root artifacts/ is ignored');
+    assert.ok(gitIgnoredPaths(root).has('artifacts/'), 'ignored-path discovery sees root artifacts/');
+    assert.equal(runGit('ls-files', '--others', '--exclude-standard', '--', 'artifacts/').stdout.trim(), '', 'root artifacts do not enter ordinary untracked-file staging');
     assert.equal(failures(root), '', 'hostile custom root artifacts/ passes default verify');
     assert.equal(runVerify({ root, includeIgnored: true }).ok, true, 'hostile custom root artifacts/ passes --include-ignored verify');
     assert.equal(cli(root, ['--include-ignored', '--quiet']).status, 0, 'CLI --include-ignored passes with hostile root artifacts/');
+
+    // Explicitly tracked custom root content stays outside owned validation as before.
+    assert.equal(runGit('add', '-f', '--', 'artifacts').status, 0);
+    assert.equal(runGit('ls-files', '--error-unmatch', 'artifacts/demo/index.html').status, 0);
+    assert.equal(failures(root), '', 'force-added root artifacts remain custom content');
+    assert.equal(runVerify({ root, includeIgnored: true }).ok, true);
+
+    write('docs/artifacts/guide.md', '# Nested artifact guide\n');
+    assert.equal(runGit('check-ignore', '-q', 'docs/artifacts/guide.md').status, 1, 'nested artifacts are not ignored');
+    assert.equal(failures(root), '', 'nested docs remain valid owned content');
+    write('skills/rc-setup/artifacts/rogue.md', 'not an allowed skill file\n');
+    assert.equal(runGit('check-ignore', '-q', 'skills/rc-setup/artifacts/rogue.md').status, 1);
+    assert.match(failures(root), /skills\/rc-setup\/artifacts is not part of the system spec's tree/);
   });
 
   test('router and adjacent playbooks preserve independent artifact review and the explicit vibe-iterate exception', () => {
