@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
+- Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
+
 - Add focused delegation, plan checks, goal-level evidence, optional chat handoffs and diagnosis of repeated failures (DEC-049).
 - Load specialist instructions on demand, distinguish simulated spikes from protected work and review the full prototype range on promotion (DEC-050).
 - Add workflow readiness and partial adoption guidance, protect diagnostic baselines and distinguish telemetry observations from hypotheses (DEC-051).

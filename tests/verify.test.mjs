@@ -2147,3 +2147,15 @@ describe('phase two execution quality and portability', () => {
     assert.doesNotMatch(skill('retro'), /mean a rubber stamp|means triage under-classified/);
   });
 });
+
+describe('deterministic enforcement guidance', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
+  test('router and publisher require the independent record and separate roster', () => {
+    const router = read('skills/rc-router/SKILL.md');
+    assert.match(router, /--contributor.*--audit <file>.*--restore-review/);
+    assert.match(router, /--ack-assurance-gap.*--accept-gap-for.*--gap-reason.*SHIPPED/);
+    assert.doesNotMatch(router, /--ack-assurance-gap` for `SHIPPED/);
+    assert.match(read('skills/rc-router/playbooks/engineering/ship-and-babysit.md'), /--audit <file>.*--contributor/);
+    assert.match(read('README.md'), /Older installations cannot read version 2/);
+  });
+});

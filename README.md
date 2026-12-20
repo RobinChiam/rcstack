@@ -396,7 +396,8 @@ for admitted receipts using this ladder.
 Audit counts stay `null` until an independent audit runs. That caps unaudited work at A1.
 The router checks the audit range against the verified revision and excludes authors of committed
 code, documents and evidence from independent review. The receipt gate
-computes the level from the recorded check classes and finding counts.
+checks the declared identities, reviewed range, verification head, verdict and counts.
+It cannot authenticate the operator or prove a command or independent review actually ran.
 
 ### How the floor is enforced
 
@@ -406,12 +407,52 @@ For stateful work, only an integrated receipt spanning the task's base commit to
 new integrated receipt for the new head.
 
 `rc-state.mjs` requires a clean tree and zero open state blockers before entering
-`AWAITING_REVIEW` or `SHIPPED`. Below the required floor, it blocks the transition unless the
-gap is explicitly acknowledged with `--ack-assurance-gap`. The router brings that decision to
-the human, records the lower achieved level, puts an **ASSURANCE GAP** banner on the Review
-Map, and logs the gap at closeout when the tier requires telemetry. Disclosure for inspection
-does not authorize shipping. Only explicit human acceptance for that revision permits shipping
-with an allowed gap. Mandatory checks cannot be waived.
+`AWAITING_REVIEW` or `SHIPPED`. Review disclosure and below-floor shipping use separate flags.
+The operator must obtain explicit human acceptance for that exact revision before shipping.
+
+### Providing independent evidence
+
+Keep the [reviewer's JSON summary](contracts/audit-findings.md) in a regular file outside
+the target checkout. Supply the contributor roster separately, repeating the flag for all
+authors, including committed evidence and repairs. Here the variables point to the repository,
+receipt, reviewer summary, actual author identities and current revision counter.
+
+```bash
+rcstack gate --repo "$repo" --receipt "$receipt" --min-assurance A2 \
+  --audit "$audit" --contributor "$author" --contributor "$coauthor"
+rcstack state transition --repo "$repo" --expected-rev "$rev" --to AWAITING_REVIEW \
+  --admit-receipt "$receipt" --audit "$audit" --contributor "$author" --contributor "$coauthor"
+```
+
+The second example assumes AUDITING and an integrated receipt. Direct `rcstack receipt`
+takes the same evidence flags. Receipt stdin remains available with `--receipt -`.
+Legacy receipts without a separate audit can earn at most A1. Invalid supplied evidence
+is rejected. A3 also requires hardened checks and affirmative cross-family evidence.
+For unchanged publication retain the summary, independent roster and original receipt.
+
+Use `--degraded-reason single-harness` or `--degraded-reason no-reviewer` on state init or
+transition. Degraded assurance stays capped at A1. Restore it only with `--restore-review`
+alongside fresh integrated audit evidence covering all known authors on the current head.
+
+For an allowed gap, disclose it with `--ack-assurance-gap` entering AWAITING_REVIEW.
+Inspect `state show --json` for the disclosed head, revision and reason. After explicit consent
+for that exact disclosure, a permitted transition can use:
+
+```bash
+rcstack state transition --repo "$repo" --to SHIPPED --expected-rev "$disclosed_rev" \
+  --accept-gap-for "$disclosed_head" --gap-reason "$disclosed_reason"
+```
+
+Any intervening revision invalidates disclosure. Return to execution and review again.
+The override never raises assurance, satisfies a higher CLI minimum or waives mandatory
+review, blockers, Tier 3, artifact, publication or consensus requirements.
+
+### Before upgrading or rolling back
+
+Version 1 state remains readable. Old audit levels are historical, with effective credit
+capped at A1 and reason `legacy-unknown`. The next successful transition writes version 2.
+Older installations cannot read version 2. Finish or explicitly resolve active tasks on the
+new runtime before rolling back. Never edit state by hand or rewind task history.
 
 ## State management
 

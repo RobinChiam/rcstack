@@ -303,9 +303,15 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      counts phase visits, including successes. Never weaken checks.
    - **Receipt admission:** every Work Receipt must pass `rc-receipt.mjs` before it counts.
      `rc-state.mjs transition --to <PHASE> --expected-rev <rev> --admit-receipt <file>
-     --allowed-paths <slice globs>` runs the gate and records the result in one atomic step. A
+     --allowed-paths <slice globs> --contributor <identity>` runs the gate and records the result in one atomic step. A
      `REJECTED` receipt goes back to the builder with the gate's reasons, never into state or the
      Review Map.
+     Repeat `--contributor` for every actual author, including earlier slice authors on
+     integration. Keep the reviewer's JSON summary outside the repository. Supply it with
+     `--audit <file>` for audited submissions. Without it the gate caps assurance at A1.
+     Record `--degraded-reason single-harness` or `--degraded-reason no-reviewer` at init
+     or transition when applicable. On resume check effective status and historical credit.
+     Use `--restore-review` only with fresh current integrated independent evidence.
    - **Audit:** dispatch the reviewer in a fresh context with the diff range, the spec, and
      `contracts/audit-findings.md` — not the builder's transcript. A `Blocker` returns the run to
      `EXECUTING`. Before crediting counts, match the fresh audit's `diff_scope` to the exact
@@ -321,7 +327,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      an uncommitted change in the working tree. Where a gap is allowed, disclose missing
      evidence, risk and actual assurance in the **`ASSURANCE GAP`** banner. Use `--ack-assurance-gap` only to expose the gap for review at that stage. Acknowledgment for
      inspection at `AWAITING_REVIEW` is not permission to ship. Before using
-     `--ack-assurance-gap` for `SHIPPED`, obtain explicit human acceptance of that gap on
+     `--accept-gap-for <full-head-sha> --gap-reason <disclosed-code>` for `SHIPPED`, obtain explicit human acceptance of that gap on
      that exact revision. Record the decision in the Review Map and `overridden: true` in
      required telemetry. Silence or generic approval is insufficient. Never raise the recorded
      level, bypass blockers or waive a mandatory playbook condition.

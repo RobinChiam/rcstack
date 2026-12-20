@@ -51,7 +51,8 @@ Publishes an approved revision, checks its evidence and follows the pull request
    original fresh `contracts/audit-findings.md` against the exact range, verified head and
    eligible reviewer. Stop on a failed check or mismatch. Revalidate and re-admit the
    original integrated `contracts/work-receipt.md` via `rc-state.mjs transition --admit-receipt`
-   (the `rc-receipt.mjs` gate). A prior assurance label alone is insufficient.
+   with the original `--audit <file>` and independently supplied `--contributor` for each
+   author (the `rc-receipt.mjs` gate). A prior assurance label alone is insufficient.
 4. **Changed candidate** — any edit invalidates approval. For authorized cleanup or a CI nit,
    work in `EXECUTING` (return there first if already verifying, auditing or reviewing).
    The `primary_builder` commits a scoped slice. In `VERIFYING` rerun checks and admit the
@@ -63,7 +64,7 @@ Publishes an approved revision, checks its evidence and follows the pull request
    Require explicit human authorization for the exact head, destination and action before
    pushing or opening a PR. Recheck for drift before each action. Use the Review Map verbatim
    as the PR body. Triage CI and comments, retry flaky checks only when permitted, and use
-   step 4 for any change. Obtain any required gap acceptance for publication before pushing.
+   step 4 for any change. Do not publish below the required floor.
    Push permission alone never authorizes a merge.
 6. **SHIPPED** — after confirming the approved PR head passed CI and was merged, transition
    the publication task on its original branch and pinned head. Append one publication row
@@ -77,7 +78,6 @@ Publishes an approved revision, checks its evidence and follows the pull request
 - The approved revision passed canonical verify and CI and the PR was merged.
 - The integrated receipt for the exact published range was `ADMITTED` by `rc-receipt.mjs`.
   All new changes were receipted and independently audited with zero open Blockers.
-- The effective assurance floor holds or an allowed `ASSURANCE GAP` was explicitly accepted
-  for publication. Mandatory gates remain binding.
+- The effective assurance floor holds. A delivery gap cannot authorize publication.
 - The PR body is the Review Map. Every external action had explicit authorization.
 - One publication event was logged and its state closed.
