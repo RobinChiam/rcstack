@@ -43,7 +43,11 @@ Find where a repository has drifted from its own rules, and fix only what the hu
      listed paths are committed but read-only and non-authoritative: never report doc drift in
      them, never treat them as a source of rules, and never propose pruning or editing them.
      A top-level directory the law does not mention is not a finding by itself.
-   - Run the canonical verify command and record its exit code and failures.
+   - Before running any check, read what it invokes (scripts, hooks, generators). Skip a check
+     that would write, install, reach the network, or touch protected paths, and report it as
+     skipped with the reason. Run the canonical verify command when it is safe and record its exit
+     code and failures as the pre-existing baseline.
+   - If the human asked for diagnosis only, stop after step 2.
    - Check each rule in `AGENTS.md` against the tree, and each `Guardrail` in the decisions log
      against the check it names: does that check exist, and does it run?
    - If the repository has a `specs/` directory, run
@@ -61,19 +65,24 @@ Find where a repository has drifted from its own rules, and fix only what the hu
 5. **Route what must be routed.** Substantive cures and any cure on a Tier 3 path go back to
    `rc-router`. Standalone, apply only approved mechanical cures.
 6. **Cure atomically.** One approved cure per commit. Run the canonical verify command after each
-   one; a cure that turns it red is reverted, not patched forward. When invoked by `rc-router`,
+   one and compare it to the baseline: a cure that adds a failure is reverted, not patched forward.
+   Pre-existing failures may stay red during incremental cures, but they never count as passing,
+   and no gate is weakened or skipped to get green. When invoked by `rc-router`,
    return one `contracts/work-receipt.md` per cure and leave admission to the router.
 7. **Prune by superseding.** A stale decision gets a new entry and is marked superseded. Never
    delete an entry.
 8. **Promote repeat mistakes.** A mistake seen more than once becomes a deterministic check: a
    test, a lint rule, or a line in the verify command. Show that the new check fails on the
    mistake before relying on it.
-9. **Report:** cures applied with commit ids, cures declined, cures routed, and the verify result.
+9. **Report:** cures applied with commit ids, cures declined, cures routed, checks skipped and
+   why, and the verify result against the baseline.
 
 ## Definition of Done
 
 - Diagnosis changed no file.
 - Every finding has a `file:line`, an `impact`, and a `concrete_fix`.
-- Every applied cure was approved, is exactly one commit, and left the verify command passing.
+- No check ran before what it invokes was inspected; unsafe checks were skipped and reported.
+- Every applied cure was approved, is exactly one commit, and added no failure beyond the
+  baseline; the final verify result is reported as is, with no gate weakened.
 - Substantive and Tier 3 cures were handed to `rc-router`, not applied standalone.
 - No decision entry was deleted, and each promoted check was shown to fail on its target mistake.

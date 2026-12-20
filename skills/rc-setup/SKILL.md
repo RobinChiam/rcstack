@@ -83,19 +83,32 @@ Prove that this machine can run rcstack as its profiles describe: every primary/
    reviewer `available`, `unavailable`, or `unverified` (when catalog discovery is unavailable).
    Flag any builder whose reviewers are all unreachable or unverified: Tier 2 and Tier 3 work built
    by it cannot reach its assurance floor on this machine without a verified independent reviewer.
-7. **Check harness links.** For each of `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`,
+7. **Derive workflow readiness.** Using only validated effective profiles and the statuses from
+   steps 5 and 6, mark each playbook per domain `ready`, `degraded`, `blocked`, or `unknown`:
+   - `ready`: every role it loads resolves with its configured options, its reviewer is
+     available and independent of every contributor, and every paired model, companion, or tool
+     it needs (for example a browser or device check) is `available`.
+   - `degraded`: it can run only through a fallback, a reduced option set, or a single harness;
+     name what is lost, and note that degraded runs top out at `A1`.
+   - `blocked`: a required role, reviewer, paired model, companion, or tool is `unavailable`, or
+     the only reviewer would review its own builder. `consensus` needs four distinct models (three
+     panel seats plus one auditor outside the panel); fewer is `blocked`, never `ready`.
+   - `unknown`: a required item is `unverified` or its profile failed validation. Never round
+     `unknown` up to `ready` from configuration alone.
+8. **Check harness links.** For each of `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`,
    `~/.gemini/skills`, and `~/.cursor/skills`, and each of the five skills, the entry must be a
    symlink to `~/.rcstack/dist/skills/<skill>`. Report missing links, links pointing anywhere else
    (especially into a source checkout), dangling rcstack links, and non-symlink collisions.
-8. **Repair only with approval.** Missing or misdirected links are fixed by re-running the
+9. **Repair only with approval.** Missing or misdirected links are fixed by re-running the
    installer, which the human starts. Never replace a non-symlink, never edit files under
    `~/.rcstack/dist/`, and never write a provider instance id into a profile.
-9. **Print the setup report:** install metadata, one line per profile (valid or the error), the
+10. **Print the setup report:** install metadata, one line per profile (valid or the error), the
    primary/chain resolution table, a separate table of configured `paired` models and external
    `companion` dependencies (each naming profile, capability, dependency role and name, status
    `available` / `unavailable` / `unverified`, and the exact evidence observed or missing, noting
-   live environment vs. fixture), reviewer reachability, link status, and the exact next action for
-   each `unavailable` or `unverified` item.
+   live environment vs. fixture), reviewer reachability, the workflow readiness table with the
+   reason for each non-`ready` status, link status, and the exact next action for each
+   `unavailable`, `unverified`, `blocked`, or `unknown` item.
 
 ## Definition of Done
 
@@ -107,5 +120,7 @@ Prove that this machine can run rcstack as its profiles describe: every primary/
   checked.
 - Every builder model has a reachable reviewer that is not itself, or the `unavailable`/`unverified`
   gap is flagged.
+- Every playbook has a per-domain readiness of `ready`, `degraded`, `blocked`, or `unknown`,
+  derived from observed availability, never from configuration alone.
 - All 25 harness links were checked against `~/.rcstack/dist/skills/<skill>`.
 - Nothing under `~/.rcstack/` or any harness directory was changed without explicit approval.

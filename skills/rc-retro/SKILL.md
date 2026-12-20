@@ -53,7 +53,9 @@ Turn the telemetry of past runs into specific proposed diffs to profiles and ski
      and for which capability or gate. Count degraded rows (including historical ones) here rather
      than as audited runs.
 4. **Separate signal from noise.** For each pattern give the count, the denominator, and the rows.
-   Label a pattern with thin evidence as a hypothesis, not a finding.
+   Telemetry records what happened, not why: state measured counts as findings and every cause as
+   a hypothesis, with what would confirm it. Never invent a cause, and never fill in a field a row
+   does not carry; count rows missing it and report that gap.
 5. **Write concrete tuning diffs.** Every recommendation is a unified diff against a real file:
    a binding, chain, tier gate, or `tier3_path_patterns` entry in the selected routing file,
    or a step in a skill or playbook. In `~/.rcstack/profiles/rcstack-main.yaml`, scope a
@@ -71,7 +73,8 @@ Turn the telemetry of past runs into specific proposed diffs to profiles and ski
 ## Definition of Done
 
 - The window, row count, and number of skipped lines are stated.
-- Every finding cites its count, denominator, and rows.
+- Every finding cites its count, denominator, and rows; every cause is labelled a hypothesis, and
+  missing fields were reported, not inferred.
 - Every recommendation is a concrete diff, and every profile diff passed `verify.mjs --profile`.
 - No proposal weakens `reviewer != builder` or an assurance floor, and degraded rows (including
   historical ones) were excluded from independent reviewer evidence.

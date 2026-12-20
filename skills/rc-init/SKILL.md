@@ -33,9 +33,12 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
 ## Procedure
 
 1. **Survey, read-only.** Detect the languages, package managers, existing formatters, linters,
-   type checkers, test runners, and CI. List which modules already exist. Change nothing yet.
+   type checkers, test runners, and CI. List which modules already exist, fully or partly, and the
+   conventions they set (file names, doc layout, commands). Change nothing yet.
 2. **Offer the modules.** Each is opt-in; present all six with what would be created and wait for
-   the human to choose. Never install a module that was not chosen.
+   the human to choose. Never install a module that was not chosen. In an existing repository,
+   adopt before adding: extend what is there in its own conventions, never replace or rename it,
+   and offer only the missing parts. Adding a dependency or tool is its own opt-in.
    - **Repo law** — `AGENTS.md`: under 100 lines, stating the prime directive, layout invariants,
      authoring rules, safety rules, and the verify command.
    - **Decisions log** — `docs/decisions.md`, seeded with one real entry. Every entry carries
@@ -60,7 +63,9 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
    repository, and no reference to a machine-local path. Task state lives in
    `~/.rcstack/runtime/`; contracts stay in `~/.rcstack/dist/`. The only rcstack documents a
    repository holds are its feature specs under `specs/`.
-5. **Run the canonical verify command** and report its real exit code and output.
+5. **Run the canonical verify command** and report its real exit code and output. Name only
+   commands that exist and ran. If no canonical verify was chosen or it covers only part of the
+   checks, say so and list what it leaves out; never cite a command that does not exist.
 6. **State the assurance the repository can now support.** With mechanical checks only, work tops
    out at `A1`; behavioral tests on changed paths are needed for `A2`; Tier 3 work needs hardened
    evidence for `A3`. Name what is missing, so later runs surface an honest `ASSURANCE GAP`.
@@ -69,10 +74,12 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
 
 ## Definition of Done
 
-- Only the modules the human chose were created, one commit each.
+- Only the modules the human chose were created, one commit each, following the repository's
+  existing conventions; no dependency was added without its own approval.
 - `AGENTS.md` (if chosen) is under 100 lines and names the canonical verify command.
 - `docs/decisions.md` (if chosen) has at least one entry with all five fields.
 - `specs/` (if chosen and present) passes `verify.mjs --specs`.
-- The canonical verify command ran, and its real exit code was reported.
+- The canonical verify command ran, and its real exit code was reported, or its absence or
+  partial coverage was stated; no named command is missing from the repository.
 - CI (if chosen) runs that same command and nothing else.
 - No rcstack runtime state, telemetry, or Work Receipt exists anywhere in the target repository.
