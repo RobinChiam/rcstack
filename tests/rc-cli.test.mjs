@@ -412,6 +412,32 @@ describe('rcstack gate (scripts/rc-cli.mjs)', () => {
     });
     assert.equal(stdinOk.status, 0, `${stdinOk.stdout}\n${stdinOk.stderr}`);
     assert.equal(JSON.parse(stdinOk.stdout).achieved_assurance, 'A1');
+
+    const audited = receiptText.replace('audit_blockers: null','audit_blockers: 0')
+      .replace('audit_majors: null','audit_majors: 0').replace('checks_passed:', 'checks_passed:\n  - "behavioral"');
+    fs.writeFileSync(receiptFile, audited);
+    const auditFile = path.join(path.dirname(receiptFile), 'audit.json');
+    fs.writeFileSync(auditFile, JSON.stringify({
+      schema_version: 1, base_sha: baseSha, head_sha: headSha, verified_head: headSha,
+      contributors: ['writer', 'author'], reviewer: 'independent', fresh_context: true,
+      verdict: 'APPROVE', cross_family: false, audit_blockers: 0, audit_majors: 0,
+    }));
+    const gate = ['gate', '--repo', repo, '--min-assurance', 'A2', '--json'];
+    const proof = ['--audit', auditFile, '--contributor','author','--contributor','writer'];
+    const file = [...gate, '--receipt', receiptFile];
+    assert.equal(runCli(cli,home,file).status, 1);
+    assert.equal(runCli(cli,home,[...file,...proof]).status, 0);
+    assert.equal(runCli(cli,home,[...gate,...proof]).status, 1);
+    assert.equal(runCli(cli,home,[...file,...proof,'--audit',auditFile]).status, 1);
+    assert.equal(runCli(cli,home,[...file,...proof.slice(0,-2)]).status, 1);
+    const stdin = spawnSync(cli,[...gate,'--receipt','-',...proof],{
+      encoding:'utf8',input:audited,env:{...gitEnv(),HOME:home},
+    });
+    assert.equal(stdin.status,0,stdin.stderr + stdin.stdout);
+    runGit(['commit','--allow-empty','-qm','new head']);
+    const stale = runCli(cli,home,[...file,...proof]);
+    assert.equal(stale.status,1);
+    assert.match(stale.stdout,/current HEAD/);
   });
 });
 

@@ -34,7 +34,7 @@ const USAGE = `Usage: node scripts/rc-cli.mjs <route|who-reviews|stats|gate> [op
   route <playbook>       [--domain <engineering|study|research>] [--tier <0-3>] [--home <dir>] [--rcstack-home <dir>] [--json]
   who-reviews <builder>  [--domain <engineering|study|research>] [--tier <0-3>] [--home <dir>] [--rcstack-home <dir>] [--json]
   stats                  [--since <Nd|Nh|YYYY-MM-DD>] [--repo <name>] [--profile <id>] [--runtime-dir <dir>] [--home <dir>] [--rcstack-home <dir>] [--json]
-  gate                   [--repo <dir>] [--runtime-dir <dir>] [--receipt <file|->] [--min-assurance <A0-A3>] [--require-state] [--home <dir>] [--rcstack-home <dir>] [--json]`;
+  gate                   [--repo <dir>] [--runtime-dir <dir>] [--receipt <file|-> [--audit <file>] [--contributor <identity> ...]] [--min-assurance <A0-A3>] [--require-state] [--home <dir>] [--rcstack-home <dir>] [--json]`;
 
 function fail(message, asJson = false) {
   if (asJson) {
@@ -148,6 +148,7 @@ function resolveReviewerFor(profile, builderModel, tier) {
 function parseCommonFlags(argv, { positionalMax = 0, allow = [] } = {}) {
   const opts = { positional: [], json: false };
   const allowSet = new Set([...allow, '--home', '--rcstack-home', '--json', '-h', '--help']);
+  const seen = new Set();
   const boolFlags = new Set(['--json', '--require-state', '-h', '--help']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -155,6 +156,8 @@ function parseCommonFlags(argv, { positionalMax = 0, allow = [] } = {}) {
       const eq = arg.indexOf('=');
       const flag = eq === -1 ? arg : arg.slice(0, eq);
       if (!allowSet.has(flag)) throw new Error(`unknown flag: ${flag}`);
+      if (flag !== '--contributor' && seen.has(flag)) throw new Error('duplicate flag: ' + flag);
+      seen.add(flag);
       if (boolFlags.has(flag)) {
         if (eq !== -1) throw new Error(`${flag} takes no value`);
         if (flag === '-h' || flag === '--help') opts.help = true;
@@ -163,7 +166,7 @@ function parseCommonFlags(argv, { positionalMax = 0, allow = [] } = {}) {
         continue;
       }
       const val = eq !== -1 ? arg.slice(eq + 1) : argv[++i];
-      if (val === undefined) throw new Error(`${flag} needs a value`);
+      if (val === undefined || val === '' || val.startsWith('--')) throw new Error(`${flag} needs a value`);
       if (flag === '--home') opts.home = val;
       else if (flag === '--rcstack-home') opts.rcstackHome = val;
       else if (flag === '--domain') opts.domain = val;
@@ -172,6 +175,8 @@ function parseCommonFlags(argv, { positionalMax = 0, allow = [] } = {}) {
       else if (flag === '--repo') opts.repo = val;
       else if (flag === '--profile') opts.profile = val;
       else if (flag === '--runtime-dir') opts.runtimeDir = val;
+      else if (flag === '--audit') opts.audit = val;
+      else if (flag === '--contributor') (opts.contributors ??= []).push(val);
       else if (flag === '--receipt') opts.receipt = val;
       else if (flag === '--min-assurance') opts.minAssurance = val;
     } else {
@@ -530,7 +535,7 @@ function cmdGate(argv) {
   try {
     opts = parseCommonFlags(argv, {
       positionalMax: 0,
-      allow: ['--repo', '--runtime-dir', '--receipt', '--min-assurance', '--require-state'],
+      allow: ['--repo', '--runtime-dir', '--receipt', '--audit', '--contributor', '--min-assurance', '--require-state'],
     });
   } catch (err) {
     return fail(err.message);
@@ -547,6 +552,9 @@ function cmdGate(argv) {
       return fail(`invalid --min-assurance "${opts.minAssurance}" (expected A0..A3)`, opts.json);
     }
 
+    if (!opts.receipt && (opts.audit || opts.contributors)) return fail('audit evidence requires --receipt', opts.json);
+    if (opts.receipt && opts.runtimeDir) return fail('--runtime-dir applies to state mode only', opts.json);
+
     // Mode A: explicit receipt verification
     if (opts.receipt !== undefined) {
       if (opts.requireState) {
@@ -557,7 +565,10 @@ function cmdGate(argv) {
       if (opts.receipt === '-') {
         spawnOpts.input = fs.readFileSync(0, 'utf8');
       }
-      const res = spawnSync(process.execPath, [receiptScript, '--receipt', opts.receipt, '--repo', repoDir], spawnOpts);
+      const args = [receiptScript, '--receipt', opts.receipt, '--repo', repoDir];
+      if (opts.audit) args.push('--audit', opts.audit);
+      for (const author of opts.contributors ?? []) args.push('--contributor', author);
+      const res = spawnSync(process.execPath, args, spawnOpts);
       let parsed;
       try {
         parsed = JSON.parse(res.stdout);
@@ -566,11 +577,14 @@ function cmdGate(argv) {
       }
       const floor = opts.minAssurance ?? 'A1';
       const admitted = res.status === 0 && parsed.status === 'ADMITTED';
-      const metFloor = admitted && (ASSURANCE_RANK[parsed.assurance] ?? -1) >= ASSURANCE_RANK[floor];
+      const head = spawnSync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' });
+      const stale = admitted && (head.status !== 0 || head.stdout.trim() !== parsed.head_sha);
+      if (stale) parsed.reasons = ['receipt does not cover current HEAD'];
+      const metFloor = admitted && !stale && (ASSURANCE_RANK[parsed.assurance] ?? -1) >= ASSURANCE_RANK[floor];
       const out = {
         mode: 'receipt',
         status: metFloor ? 'PASS' : 'FAIL',
-        achieved_assurance: parsed.assurance ?? null,
+        achieved_assurance: stale ? null : parsed.assurance ?? null,
         required_assurance: floor,
         reasons: metFloor ? [] : (parsed.reasons?.length ? parsed.reasons : [`achieved ${parsed.assurance ?? 'none'} is below required floor ${floor}`]),
       };
@@ -609,6 +623,10 @@ function cmdGate(argv) {
     const state = JSON.parse(show.stdout);
 
     const reasons = [];
+    if (state.rev !== recData.state.rev || state.head_sha !== recData.state.head_sha) {
+      reasons.push('state changed during gate check');
+    }
+    if (state.audit?.audit_blockers > 0 || state.audit?.verdict === 'CHANGES_REQUESTED') reasons.push('unresolved audit findings');
     if (!recData.in_sync) {
       reasons.push(`git drift detected (${(recData.drift ?? []).join('; ') || 'working tree or HEAD moved'})`);
     }
@@ -628,6 +646,9 @@ function cmdGate(argv) {
       status: passed ? 'PASS' : 'FAIL',
       phase: state.phase,
       achieved_assurance: state.achieved_assurance,
+      degraded_single_harness: state.degraded_single_harness,
+      degraded_reason: state.degraded_reason,
+      overridden: state.overridden,
       required_assurance: floor,
       in_sync: recData.in_sync,
       reasons,
