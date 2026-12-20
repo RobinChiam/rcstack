@@ -26,7 +26,7 @@ limitations forward. At a pause or finish compare the original outcomes with sta
 
 | Slice | Owns | Depends on | Capability |
 | --- | --- | --- | --- |
-| S1 | `specs/task-routing/spec.md`, `specs/task-routing/research-brief.md`, `specs/initialization-build/spec.md` §2.2, `docs/decisions.md` DEC-040, `skills/rc-router/SKILL.md`, `README.md`, `CHANGELOG.md`, `tests/verify.test.mjs` | None | primary_builder |
+| S1 | `specs/task-routing/spec.md`, `specs/task-routing/research-brief.md`, `specs/initialization-build/spec.md` §2.2, `docs/decisions.md` DEC-040 and DEC-041, `skills/rc-router/SKILL.md`, `README.md`, `CHANGELOG.md`, `tests/verify.test.mjs` | None | primary_builder |
 
 ## Failure Modes
 

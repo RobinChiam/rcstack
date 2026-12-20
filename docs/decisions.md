@@ -776,3 +776,15 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   rule, no approval bypass and the chat-only persistence limit, and checks the README worked
   example and the research brief's routing trials against real playbook metadata. Existing
   state, receipt, escalation and review gates are unchanged.
+
+## DEC-041 — Reload the task's context at each handoff
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Apply the split once to the request. Before dispatching each row, load the
+  selected domain's profile and rules, applicable specs and current Git and state context.
+  Recheck the route against that context and revise the remaining plan if needed.
+- **Rejected Alternative:** Starting again at classification alone risks applying engineering
+  rules to a study task or missing a spec added by the preceding task.
+- **Guardrail:** The router contract tests check that context loading precedes per-task
+  classification and that dispatch does not recursively split an existing row.

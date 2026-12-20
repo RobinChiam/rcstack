@@ -95,8 +95,10 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      Surface consequential assumptions, check that the rows cover every requested outcome and
      that prerequisites come first, and ask only when ambiguity changes the work. The plan is not
      an approval step and adds no confirmation the playbooks do not already require.
-   - **Dispatch one task at a time.** Each task runs exactly one playbook. At dispatch, run steps
-     2-4 again for that task on this device with the current profile and live catalog, and apply
+   - **Dispatch one task at a time.** Each task runs exactly one playbook. Split the request
+     once. For each row, reload step 1 with the task's domain rules, profile and applicable specs.
+     Reconcile Git and state. Update the remaining plan if the evidence changes it. At dispatch, run steps
+     2-4 again for that task on this device without repeating the split. Use the live catalog and apply
      its own gates, escalation, review, receipts, and evidence boundary. A Tier 3 match escalates
      that task and keeps its human sign-off. No task inherits another's assurance, approval, or
      authorization, and an earlier task never relaxes a later task's gates. Start a task only when

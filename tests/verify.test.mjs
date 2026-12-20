@@ -1911,6 +1911,10 @@ describe('one playbook per task (DEC-040)', () => {
   test('router resolves and gates each task at dispatch without inheritance or approval bypass', () => {
     const router = collapse(readSource('skills/rc-router/SKILL.md'));
     assert.match(router, /Dispatch one task at a time/);
+    const context = router.indexOf("reload step 1 with the task's domain rules, profile and applicable specs");
+    const dispatch = router.indexOf('At dispatch, run steps 2-4');
+    assert.ok(context >= 0 && context < dispatch, 'refresh the selected domain before routing the row');
+    assert.match(router, /for that task on this device without repeating the split/);
     assert.match(router, /At dispatch, run steps 2-4 again for that task on this device/);
     assert.match(router, /A Tier 3 match escalates that task and keeps its human sign-off/);
     assert.match(router, /No task inherits another's assurance, approval, or authorization/);
@@ -1935,6 +1939,7 @@ describe('one playbook per task (DEC-040)', () => {
     const section = spec.slice(spec.indexOf('### 2.2 '), spec.indexOf('### 2.3 '));
     const s = collapse(section);
     assert.match(s, /One playbook per task \(DEC-040\)/);
+    assert.match(s, /For each row reload step 1 in the selected domain/);
     assert.match(s, /single outcome[^.]*keeps the existing one-playbook route/i);
     assert.match(s, /adds no confirmation the playbooks do not already require/);
     assert.match(s, /No task inherits another's assurance, approval or authorization/);
