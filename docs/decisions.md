@@ -848,3 +848,27 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Use direct initialization (DEC-016) for publication at the delivery tier or higher, minimum T2. Revalidate the exact unchanged Tier 3 range at T3/A3 with its original sign-off, hardened evidence and cross-family audit. Before any edit stop and route through security-critical with new sign-off. Record identities without counting prior findings twice.
 - **Rejected Alternative:** Repeating escalation on a task already at Tier 3 would lose the publication route or fail the transition. A higher assurance floor alone does not preserve the tier.
 - **Guardrail:** Publication tests cover direct Tier 3 state, prior evidence, changed-head rejection, reviewer attribution and renewed authorization.
+
+## DEC-049 — Focus planning, delegation and verification on outcomes
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Check plans before execution, pass only role-relevant context and map goals to observed evidence. Diagnose recurring failures by cause. Offer optional chat handoffs for dependencies and device changes.
+- **Rejected Alternative:** New persistent packet formats and hard limits based on verification visits.
+- **Guardrail:** Contract tests check plan coverage, delegation boundaries, handoffs, evidence and repeated failure handling.
+
+## DEC-050 — Load specialized workflows while preserving risk boundaries
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Keep specialized checks in selected playbooks. T2 experiments use the ordinary builder only. Real protected effects or paths require the full T3 route. Promotion covers all retained work or rebuilds cleanly.
+- **Rejected Alternative:** Duplicating all instructions in the router or treating a security builder as a substitute for sign-off.
+- **Guardrail:** Routing scenarios and contract tests cover experiments, promotion, consensus and browser requirements.
+
+## DEC-051 — Report machine and repository limits honestly
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Derive workflow readiness, support partial adoption, protect read-only diagnosis, compare cures to the existing baseline and label causal hypotheses in retrospectives.
+- **Rejected Alternative:** Assuming availability from configuration, forcing optional bootstrap modules or diagnosing causes directly from counts.
+- **Guardrail:** Supporting skill regression tests and scenario walkthroughs preserve missing-evidence reporting and existing delivery gates.
