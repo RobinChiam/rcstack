@@ -44,13 +44,14 @@ Find where a repository has drifted from its own rules, and fix only what the hu
      them, never treat them as a source of rules, and never propose pruning or editing them.
      A top-level directory the law does not mention is not a finding by itself.
    - Before running any check, read what it invokes (scripts, hooks, generators). Skip a check
-     that would write, install, reach the network, or touch protected paths, and report it as
+     with unknown effects or one that would write, install or reach the network. Report it as
      skipped with the reason. Run the canonical verify command when it is safe and record its exit
      code and failures as the pre-existing baseline.
-   - If the human asked for diagnosis only, stop after step 2.
+   - Compare before and after Git status without refreshing the index. Report any drift.
+   - For diagnosis only, include skipped checks and baseline failures in the report and stop after step 2.
    - Check each rule in `AGENTS.md` against the tree, and each `Guardrail` in the decisions log
      against the check it names: does that check exist, and does it run?
-   - If the repository has a `specs/` directory, run
+   - If safe and the repository has a `specs/` directory, run
      `node ~/.rcstack/dist/scripts/verify.mjs --specs <repo>/specs` and report every violation.
      Also flag feature documents that sit outside their feature's spec directory.
    - Look for stale decisions, dead or missing checks, undocumented conventions, files the law
@@ -64,11 +65,14 @@ Find where a repository has drifted from its own rules, and fix only what the hu
 4. **Wait for approval.** The human chooses which cures run. Nothing is cured without approval.
 5. **Route what must be routed.** Substantive cures and any cure on a Tier 3 path go back to
    `rc-router`. Standalone, apply only approved mechanical cures.
-6. **Cure atomically.** One approved cure per commit. Run the canonical verify command after each
-   one and compare it to the baseline: a cure that adds a failure is reverted, not patched forward.
+6. **Cure atomically.** One approved cure per commit. First establish a safe, comparable baseline.
+   Pause if checks are missing or require unauthorized effects. Run the same checks after each
+   cure. Confirm the target is fixed and compare failure identities against the previous run.
+   Revert only that cure if ineffective or regressive. Update the baseline after each improvement.
    Pre-existing failures may stay red during incremental cures, but they never count as passing,
    and no gate is weakened or skipped to get green. When invoked by `rc-router`,
-   return one `contracts/work-receipt.md` per cure and leave admission to the router.
+   require a passing verify for each `contracts/work-receipt.md`. If still red, report the
+   remaining failures and stop without a successful receipt. Leave admission to the router.
 7. **Prune by superseding.** A stale decision gets a new entry and is marked superseded. Never
    delete an entry.
 8. **Promote repeat mistakes.** A mistake seen more than once becomes a deterministic check: a
@@ -83,6 +87,6 @@ Find where a repository has drifted from its own rules, and fix only what the hu
 - Every finding has a `file:line`, an `impact`, and a `concrete_fix`.
 - No check ran before what it invokes was inspected; unsafe checks were skipped and reported.
 - Every applied cure was approved, is exactly one commit, and added no failure beyond the
-  baseline; the final verify result is reported as is, with no gate weakened.
+  baseline. Report remaining failures as incomplete until final verification passes.
 - Substantive and Tier 3 cures were handed to `rc-router`, not applied standalone.
 - No decision entry was deleted, and each promoted check was shown to fail on its target mistake.

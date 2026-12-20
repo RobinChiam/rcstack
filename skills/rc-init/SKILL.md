@@ -17,13 +17,13 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
 
 ## When to Use
 
-- A repository is about to be worked on through rcstack and has no `AGENTS.md`.
+- A new or existing repository needs initial adoption or missing modules.
 - A repository has no single command that says whether it is healthy.
 - The human asks to add one specific module (for example, only the decisions log).
 
 ## Do NOT Use When
 
-- The repository is already bootstrapped and needs upkeep — use `rc-doctor`.
+- The repository needs routine upkeep rather than missing modules — use `rc-doctor`.
 - There is a feature, fix, or refactor to deliver — use `rc-router`. Bootstrapping never changes
   product behavior.
 - Adding a module means editing existing source, a Tier 3 path, or CI that already gates
@@ -35,12 +35,12 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
 1. **Survey, read-only.** Detect the languages, package managers, existing formatters, linters,
    type checkers, test runners, and CI. List which modules already exist, fully or partly, and the
    conventions they set (file names, doc layout, commands). Change nothing yet.
-2. **Offer the modules.** Each is opt-in; present all six with what would be created and wait for
+2. **Offer the modules.** Each is opt-in; account for all six with what would be created and wait for
    the human to choose. Never install a module that was not chosen. In an existing repository,
    adopt before adding: extend what is there in its own conventions, never replace or rename it,
    and offer only the missing parts. Adding a dependency or tool is its own opt-in.
-   - **Repo law** — `AGENTS.md`: under 100 lines, stating the prime directive, layout invariants,
-     authoring rules, safety rules, and the verify command.
+   - **Repo law** — `AGENTS.md`: under 100 lines when new, stating the prime directive, layout invariants,
+     authoring rules, safety rules, and the verify command or its absence.
    - **Decisions log** — `docs/decisions.md`, seeded with one real entry. Every entry carries
      `Date`, `Status`, `Decision`, `Rejected Alternative`, and `Guardrail`.
    - **Feature specs** — the `specs/` layout, recorded in `AGENTS.md`: one directory per feature
@@ -53,6 +53,10 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
    - **Canonical verify** — one command that runs format, lint, static and type checks, and tests,
      and exits non-zero on any failure. It is named in `AGENTS.md`.
    - **CI workflow** — runs exactly the canonical verify command on every push and pull request.
+
+   If CI needs a missing verify command, defer CI until that command exists. If another
+   module requires editing an unchosen file, explain the dependency and defer that part.
+   Never truncate existing instructions to meet the new-file length target.
 3. **Write only the chosen modules**, one commit per module. Do not reformat or fix existing code
    to satisfy a new check in the same commit; record the failures instead.
    Never impose a fixed list of allowed root entries on a target repository: its top-level
@@ -63,9 +67,9 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
    repository, and no reference to a machine-local path. Task state lives in
    `~/.rcstack/runtime/`; contracts stay in `~/.rcstack/dist/`. The only rcstack documents a
    repository holds are its feature specs under `specs/`.
-5. **Run the canonical verify command** and report its real exit code and output. Name only
-   commands that exist and ran. If no canonical verify was chosen or it covers only part of the
-   checks, say so and list what it leaves out; never cite a command that does not exist.
+5. **Run the canonical verify command if present** and report its real exit code and output. Name only
+   commands that exist and ran. If unavailable, report verification as unrun and assurance as A0.
+   For partial coverage list missing checks. Never cite a command that does not exist.
 6. **State the assurance the repository can now support.** With mechanical checks only, work tops
    out at `A1`; behavioral tests on changed paths are needed for `A2`; Tier 3 work needs hardened
    evidence for `A3`. Name what is missing, so later runs surface an honest `ASSURANCE GAP`.
@@ -76,10 +80,10 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
 
 - Only the modules the human chose were created, one commit each, following the repository's
   existing conventions; no dependency was added without its own approval.
-- `AGENTS.md` (if chosen) is under 100 lines and names the canonical verify command.
+- `AGENTS.md` (if chosen) is under 100 lines when newly created and names the actual verify command or states it is missing.
 - `docs/decisions.md` (if chosen) has at least one entry with all five fields.
 - `specs/` (if chosen and present) passes `verify.mjs --specs`.
 - The canonical verify command ran, and its real exit code was reported, or its absence or
   partial coverage was stated; no named command is missing from the repository.
-- CI (if chosen) runs that same command and nothing else.
+- CI (if installed) runs that same command and nothing else.
 - No rcstack runtime state, telemetry, or Work Receipt exists anywhere in the target repository.

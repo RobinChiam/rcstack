@@ -38,20 +38,19 @@ Turn the telemetry of past runs into specific proposed diffs to profiles and ski
 2. **Fix the window and the question.** State the date range, the row count, and what is being
    compared. If the sample is too small to support a conclusion, say so and stop.
 3. **Compute the signals,** per profile, playbook, builder, and reviewer:
-   - **Assurance gaps:** runs where `achieved_assurance` is below `required_assurance`, and which
-     evidence was missing.
-   - **Verify churn:** the distribution of `verify_attempts`. High counts point at weak specs or
-     a builder mismatched to the work.
-   - **Audit signal:** per reviewer, `audit_accepted` against `audit_dismissed` on non-degraded
-     audited runs only. Many dismissed findings mean noise; near-zero accepted findings on risky
-     work mean a rubber stamp. A row with `degraded_single_harness: true` supplies no independent
+   - **Assurance gaps:** compare achieved with required levels. The row alone cannot
+     identify which evidence was missing.
+   - **Verification:** `verify_attempts` counts phase visits, including successful slices.
+     Inspect actual failures before attributing retries to the builder or spec.
+   - **Audit signal:** compare accepted and dismissed findings only for non-degraded audits.
+     Examine the reviewed change and findings before judging reviewer quality.
+     A row with `degraded_single_harness: true` supplies no independent
      reviewer evidence: even if a historical degraded row lists reviewers or audit counts, exclude
      those fields from reviewer metrics and independent-audit totals.
-   - **Escalations:** `escalated_from_tier` set means triage under-classified; look for the path
-     patterns that should have matched earlier.
-   - **Degraded runs and overrides:** how often `degraded_single_harness` or `overridden` is true,
-     and for which capability or gate. Count degraded rows (including historical ones) here rather
-     than as audited runs.
+   - **Escalations:** compare initial and final tiers. Test whether scope changed or the
+     earlier classification missed an existing risk.
+   - **Degraded runs and overrides:** count both flags, including historical degraded rows.
+     Identify a cause or affected gate only when corroborated by separate evidence.
 4. **Separate signal from noise.** For each pattern give the count, the denominator, and the rows.
    Telemetry records what happened, not why: state measured counts as findings and every cause as
    a hypothesis, with what would confirm it. Never invent a cause, and never fill in a field a row

@@ -48,7 +48,7 @@ Prove that this machine can run rcstack as its profiles describe: every primary/
 4. **Discover live models.** In T3 Code, call `orchestrator_capabilities` once per thread (use the
    ACP shell bridge when the orchestration tools are absent). When catalog discovery is unavailable
    (such as in a standalone CLI harness or a failed discovery call), report
-   `degraded_single_harness` and still run steps 5 through 7: mark every catalog-dependent primary,
+   `degraded_single_harness` and still run steps 5 through 8: mark every catalog-dependent primary,
    `secondary`, `fallback`, `paired`, and `review_matrix` binding as `unverified` (never
    `unavailable`, because discovery could not check them), and still check configured external
    `companion` dependencies against observable evidence in the current environment.
@@ -83,18 +83,22 @@ Prove that this machine can run rcstack as its profiles describe: every primary/
    reviewer `available`, `unavailable`, or `unverified` (when catalog discovery is unavailable).
    Flag any builder whose reviewers are all unreachable or unverified: Tier 2 and Tier 3 work built
    by it cannot reach its assurance floor on this machine without a verified independent reviewer.
-7. **Derive workflow readiness.** Using only validated effective profiles and the statuses from
-   steps 5 and 6, mark each playbook per domain `ready`, `degraded`, `blocked`, or `unknown`:
-   - `ready`: every role it loads resolves with its configured options, its reviewer is
-     available and independent of every contributor, and every paired model, companion, or tool
-     it needs (for example a browser or device check) is `available`.
-   - `degraded`: it can run only through a fallback, a reduced option set, or a single harness;
-     name what is lost, and note that degraded runs top out at `A1`.
-   - `blocked`: a required role, reviewer, paired model, companion, or tool is `unavailable`, or
-     the only reviewer would review its own builder. `consensus` needs four distinct models (three
-     panel seats plus one auditor outside the panel); fewer is `blocked`, never `ready`.
-   - `unknown`: a required item is `unverified` or its profile failed validation. Never round
-     `unknown` up to `ready` from configuration alone.
+7. **Derive workflow readiness.** Read each playbook's required roles, gates and tools against
+   the validated effective profile and observed inventory. Check configured options, paired
+   models, companions and tools where required. Use direct observations for tool availability.
+   Check reviewer independence from all prospective
+   contributors when required, including cross-family eligibility at T3. For `consensus`,
+   search allowed chains for three distinct panelists plus a fourth independent auditor.
+   Evaluate the full allowed chain before declaring a role missing.
+   Apply the first matching status per workflow and report the evidence and missing items.
+   - `unknown` for invalid profiles. Otherwise a confirmed missing mandatory prerequisite is
+     `blocked` (including an impossible consensus roster or missing required renderer).
+   - `unknown` for unresolved evidence, including an unchecked catalogue. Never infer readiness
+     from configuration alone.
+   - `degraded` if only a reduced run is possible under the playbook, such as no eligible
+     reviewer where a gap is allowed. Single-harness assurance tops out at A1.
+   - `ready` when all applicable requirements are observed. A valid fallback with full
+     capability is ready. Never drop configured options. Recheck at dispatch.
 8. **Check harness links.** For each of `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`,
    `~/.gemini/skills`, and `~/.cursor/skills`, and each of the five skills, the entry must be a
    symlink to `~/.rcstack/dist/skills/<skill>`. Report missing links, links pointing anywhere else
