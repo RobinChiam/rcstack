@@ -2137,7 +2137,7 @@ describe('phase two execution quality and portability', () => {
 
   test('setup and initialization distinguish observed readiness from optional adoption', () => {
     assert.match(skill('setup'), /workflow readiness.*cross-family.*fourth independent auditor.*unknown.*blocked.*degraded.*valid fallback/);
-    assert.match(skill('setup'), /exact next action for each .*unavailable.*unverified.*degraded.*blocked.*unknown/);
+    assert.match(skill('setup'), /exact next action for each [^.]*unavailable[^.]*unverified[^.]*degraded[^.]*blocked[^.]*unknown/);
     assert.match(skill('init'), /existing repository.*defer CI.*if present.*unrun.*A0/);
   });
 
