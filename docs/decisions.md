@@ -800,3 +800,43 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   reclassified as an engineering deliverable at Tier 2 using the wrong profile.
 - **Guardrail:** The router and system spec tests require the reload before model resolution.
   The routing trials cover a same-tier change from research to engineering.
+
+## DEC-043 — Separate delivery approval from publication
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Close delivery once. Publish only on separate authority for the pinned revision and destination. Initialize publication against the original base and re-admit the approved integrated receipt after revalidation if unchanged. Reopen review for any new change.
+- **Rejected Alternative:** Sharing a terminal state across runs or creating an empty commit to earn a new receipt.
+- **Guardrail:** Routing contract tests cover all four handoffs, the publication lifecycle and invalidation after edits.
+
+## DEC-044 — Require current, independent evidence and explicit gap consent
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** The sole integrated auditor must be independent of all authors in scope, including committed evidence. Match the verified revision and audit range before counting findings. Disclosing a gap for review never grants shipping permission. Require explicit acceptance for that revision where allowed and retain the measured level.
+- **Rejected Alternative:** Inferring eligibility from the last builder or consent from silence. The receipt parser cannot establish either fact.
+- **Guardrail:** Router and handoff contract tests pin the evidence checks. Keep the receipt and historical telemetry formats unchanged.
+
+## DEC-045 — Preserve active work and reconstruct missing context
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Separate later outcomes from blocking dependencies and reclassification. Keep single-writer ownership. Reconstruct an interrupted task on a second machine using a confirmed original base and fresh local checks.
+- **Rejected Alternative:** Discarding active state to make room, or treating current HEAD as the start of earlier work.
+- **Guardrail:** Routing trials and contract tests cover missing state, uncertain bases, prerequisite pauses and the analysis playbook handoff.
+
+## DEC-046 — Apply intent and provider checks to every task
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Surface material assumptions before dispatch. Allow read-only chat investigations at T0/A0 without writes. Distinguish unavailability from refusals, configuration issues and missing tools across all task shapes.
+- **Rejected Alternative:** Starting a committed report for every investigation or trying a different provider whenever dispatch fails.
+- **Guardrail:** Routing contract tests check the direct investigation boundary and common preflight and failure rules.
+
+## DEC-047 — Project the registered Socratic exception in the CLI
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Apply DEC-018 to the default T1/A0 Socratic session, including an explicit T1 request. Preserve the other gates and restore normal floors and verification on escalation.
+- **Rejected Alternative:** Always taking the higher tier floor or exempting arbitrary A0 playbooks.
+- **Guardrail:** CLI tests exercise default, explicit, raised and neighboring routes against the existing verifier exemption.
