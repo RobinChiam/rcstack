@@ -32,6 +32,7 @@ import {
   APPROVED_SKILLS,
   PLAYBOOKS,
   ROUTER_ONLY_RULE,
+  splitFrontmatter,
 } from '../scripts/verify.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1872,5 +1873,124 @@ describe('v0.3.6 playbooks, telemetry alignment, and custom root artifacts/ boun
     assert.match(vibe, /second line states the actual checks/i);
     assert.match(vibe, /Keep the same two-line format/);
     assert.match(vibe, /without adding independent audit/i);
+  });
+});
+
+describe('one playbook per task (DEC-040)', () => {
+  const readSource = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const collapse = (text) => text.replace(/\s+/g, ' ');
+
+  // Real metadata: the playbook file's own frontmatter, cross-checked with the canonical roster.
+  const playbookMeta = (route) => {
+    const [domain, name] = route.split('/');
+    const canonical = PLAYBOOKS.find((pb) => pb.domain === domain && pb.name === name);
+    assert.ok(canonical, `${route} is a canonical playbook`);
+    const split = splitFrontmatter(readSource(`skills/rc-router/playbooks/${domain}/${name}.md`));
+    assert.ok(split, `${route} has frontmatter`);
+    const fm = parseYaml(split.frontmatter);
+    assert.equal(fm.name, name);
+    assert.equal(fm.profile, `rcstack-${domain}`);
+    assert.equal(fm.default_tier, canonical.tier, `${route} frontmatter tier matches the roster`);
+    assert.equal(fm.required_assurance, canonical.assurance, `${route} frontmatter floor matches the roster`);
+    return { tier: fm.default_tier, floor: fm.required_assurance };
+  };
+
+  test('router keeps one playbook per task with a single-outcome fast path and no extra confirmation', () => {
+    const router = collapse(readSource('skills/rc-router/SKILL.md'));
+    assert.match(router, /exactly one playbook per independently checkable outcome/);
+    assert.match(router, /\*\*Playbook:\*\* exactly one per task\./);
+    assert.match(router, /Several outcomes \(DEC-040\)/);
+    assert.match(router, /A single outcome keeps one route and skips the task plan/);
+    assert.match(router, /a fix with its regression test[^.]*is one task/);
+    assert.match(router, /A direct lookup stays direct/);
+    assert.match(router, /ID \| Outcome \| Playbook \(provisional\) \| Tier\/Floor \| Needs \| Done when/);
+    assert.match(router, /cover every requested outcome and that prerequisites come first/);
+    assert.match(router, /not an approval step and adds no confirmation the playbooks do not already require/);
+  });
+
+  test('router resolves and gates each task at dispatch without inheritance or approval bypass', () => {
+    const router = collapse(readSource('skills/rc-router/SKILL.md'));
+    assert.match(router, /Dispatch one task at a time/);
+    assert.match(router, /At dispatch, run steps 2-4 again for that task on this device/);
+    assert.match(router, /A Tier 3 match escalates that task and keeps its human sign-off/);
+    assert.match(router, /No task inherits another's assurance, approval, or authorization/);
+    assert.match(router, /never relaxes a later task's gates/);
+    assert.match(router, /every prerequisite met its completion condition and the previous stateful task finished its approval and close-out/);
+    assert.match(router, /only when the human permits it and no active state holds this repository and branch/);
+  });
+
+  test('router reports partial work, separates refusal from outage, and persists no queue', () => {
+    const router = collapse(readSource('skills/rc-router/SKILL.md'));
+    assert.match(router, /hold its dependents, and never mark the request complete or silently drop a task/);
+    assert.match(router, /A provider refusal is a limitation, not an outage: never retry it through `secondary`, `fallback`, or another chain/);
+    assert.match(router, /`done`, `partial`, `blocked`, `refused`, `not started`/);
+    assert.match(router, /The plan lives in chat only: no queue, scheduler, state format, or telemetry event/);
+    assert.match(router, /reconcile active state and Git first/);
+    assert.match(router, /Never infer completion from a proposed route/);
+    assert.match(router, /For several outcomes, the task plan was shown/, 'Definition of Done covers multi-outcome requests');
+  });
+
+  test('system spec section 2.2, DEC-040, and the changelog stay aligned', () => {
+    const spec = readSource(SYSTEM_SPEC);
+    const section = spec.slice(spec.indexOf('### 2.2 '), spec.indexOf('### 2.3 '));
+    const s = collapse(section);
+    assert.match(s, /One playbook per task \(DEC-040\)/);
+    assert.match(s, /single outcome[^.]*keeps the existing one-playbook route/i);
+    assert.match(s, /adds no confirmation the playbooks do not already require/);
+    assert.match(s, /No task inherits another's assurance, approval or authorization/);
+    assert.match(s, /never an outage to retry through a fallback chain/);
+    assert.match(s, /no queue, scheduler, state format or telemetry event/);
+
+    const decisions = readSource('docs/decisions.md');
+    const start = decisions.indexOf('## DEC-040 ');
+    assert.ok(start >= 0, 'DEC-040 exists');
+    const next = decisions.indexOf('\n## DEC-', start + 1);
+    const dec = decisions.slice(start, next === -1 ? decisions.length : next);
+    assert.match(dec, /\*\*Date:\*\* 2026-12-20/);
+    assert.match(dec, /specs\/task-routing\/spec\.md/);
+
+    const changelog = readSource('CHANGELOG.md');
+    const unreleased = changelog.slice(changelog.indexOf('## Unreleased'), changelog.indexOf('\n## ', changelog.indexOf('## Unreleased') + 1));
+    assert.match(unreleased, /DEC-040/);
+  });
+
+  test('README worked example routes match real playbook metadata and dependencies', () => {
+    const readme = readSource('README.md');
+    const start = readme.indexOf('## Several outcomes in one request');
+    assert.ok(start >= 0, 'README documents several outcomes');
+    const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
+    assert.match(collapse(section), /Persistence limit:\*\* the plan lives only in chat/);
+    const block = section.match(/```text\n([\s\S]*?)```/);
+    assert.ok(block, 'worked example has a plan block');
+    const [header, ...rows] = block[1].trim().split('\n').map((line) => line.split(' | '));
+    assert.deepEqual(header, ['ID', 'Outcome', 'Playbook (provisional)', 'Tier/Floor', 'Needs', 'Done when']);
+    assert.equal(rows.length, 2, 'worked example has two independently checkable outcomes');
+    const ids = new Set();
+    for (const row of rows) {
+      assert.equal(row.length, 6, `row ${row[0]} has six columns`);
+      const [id, outcome, route, tierFloor, needs, doneWhen] = row;
+      const meta = playbookMeta(route);
+      assert.equal(tierFloor, `T${meta.tier}/${meta.floor}`, `${route} tier/floor in the README matches its frontmatter`);
+      assert.ok(outcome.trim() && doneWhen.trim(), `row ${id} names an outcome and a completion condition`);
+      if (needs !== '-') for (const dep of needs.split(/,\s*/)) assert.ok(ids.has(dep), `row ${id} depends only on earlier tasks`);
+      ids.add(id);
+    }
+    assert.deepEqual(rows.map((r) => r[2]), ['engineering/bug-root-cause', 'study/tldr-brief']);
+  });
+
+  test('research brief routing trials name real playbooks with their real tier and floor', () => {
+    const brief = readSource('specs/task-routing/research-brief.md');
+    const trials = brief.slice(brief.indexOf('## Routing trials'));
+    const routes = [...trials.matchAll(/`((?:engineering|study|research)\/[a-z-]+)`(?: (T\d)\/(A\d))?/g)];
+    assert.ok(routes.length >= 4, 'trials name playbooks');
+    let pinned = 0;
+    for (const [, route, tier, floor] of routes) {
+      const meta = playbookMeta(route);
+      if (tier) {
+        assert.equal(`${tier}/${floor}`, `T${meta.tier}/${meta.floor}`, `${route} trial tier/floor matches its frontmatter`);
+        pinned += 1;
+      }
+    }
+    assert.ok(pinned >= 3, 'trials pin tier and floor for the cross-domain and Tier 3 routes');
   });
 });

@@ -20,7 +20,7 @@ invokes_scripts:
 
 ## Single Job
 
-Turn one request into a classified, model-resolved run of exactly one playbook, and refuse to call it done until that playbook's exit gate holds.
+Turn one request into classified, model-resolved runs of exactly one playbook per independently checkable outcome, and refuse to call any outcome done until its playbook's exit gate holds.
 
 ## When to Use
 
@@ -81,6 +81,39 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      actual file changes when requested. Active state uses the normal resume or change route.
      Feature additions, plan changes for projects underway, and implementation requests use
      the applicable delivery route.
+   - **Several outcomes (DEC-040):** split only by independently checkable outcome. A single
+     outcome keeps one route and skips the task plan: a fix with its regression test, or a
+     feature with its research, tests, and review, is one task; phases, tests, and inseparable
+     changes stay together at the highest applicable tier. A direct lookup stays direct. For two
+     or more outcomes, show this plan in chat before any work, one row per task:
+
+     ```text
+     ID | Outcome | Playbook (provisional) | Tier/Floor | Needs | Done when
+     ```
+
+     `Needs` lists prerequisite IDs or `-`; `Done when` is an observable completion condition.
+     Surface consequential assumptions, check that the rows cover every requested outcome and
+     that prerequisites come first, and ask only when ambiguity changes the work. The plan is not
+     an approval step and adds no confirmation the playbooks do not already require.
+   - **Dispatch one task at a time.** Each task runs exactly one playbook. At dispatch, run steps
+     2-4 again for that task on this device with the current profile and live catalog, and apply
+     its own gates, escalation, review, receipts, and evidence boundary. A Tier 3 match escalates
+     that task and keeps its human sign-off. No task inherits another's assurance, approval, or
+     authorization, and an earlier task never relaxes a later task's gates. Start a task only when
+     every prerequisite met its completion condition and the previous stateful task finished its
+     approval and close-out. An independent task may start earlier only when the human permits it
+     and no active state holds this repository and branch. Pass forward only the facts,
+     references, and limitations the next outcome needs.
+   - **Partial results and refusals.** A failed check, unmet prerequisite, or refusal leaves its
+     task incomplete: report it, hold its dependents, and never mark the request complete or
+     silently drop a task. A provider refusal is a limitation, not an outage: never retry it
+     through `secondary`, `fallback`, or another chain. At a pause or finish, compare every
+     original outcome with its status (`done`, `partial`, `blocked`, `refused`, `not started`) and
+     evidence.
+   - **Persistence limit.** The plan lives in chat only: no queue, scheduler, state format, or
+     telemetry event. On resume, reconcile active state and Git first, finish or close the active
+     task, then recover the remaining outcomes from chat or ask for them, and resolve roles on the
+     current device. Never infer completion from a proposed route.
    - **Save an agreed spec:** treat an explicit spec-only request as a separate writing action.
      Confirm which milestone and feature-local path the prior handoff covers. Apply the
      repository's rules and report the scope, risk tier, and verification before writing.
@@ -104,7 +137,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      that profile, its domain rules, and `engineering/security-critical` (and load them on resume),
      and observe the Tier 3 human spec sign-off pause before continuing implementation. Escalation
      is one-way: only the human de-escalates.
-   - **Playbook:** exactly one.
+   - **Playbook:** exactly one per task.
 
      | Request | Playbook |
      | :--- | :--- |
@@ -254,6 +287,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
 ## Definition of Done
 
 - The 3-line routing plan was printed before any work, with profile, tier, floor, and playbook.
+- For several outcomes, the task plan was shown, each task was routed and gated on its own at
+  dispatch, and the final report compares every requested outcome with its status and evidence.
 - When independent review is required, `reviewer != builder` was proven from the live
   catalog, or the run is flagged
   `degraded_single_harness` with an `ASSURANCE GAP`.

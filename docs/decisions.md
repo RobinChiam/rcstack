@@ -749,3 +749,30 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   unchanged `rc-init`, and package/install exclusion for both ignored and deliberately force-added
   root artifacts. The tracked packaging fixture explicitly proves its hostile artifacts entered
   Git before testing exclusion. Existing live evidence bytes and browser requirements are unchanged.
+
+## DEC-040 — Route each independently checkable outcome through its own playbook
+
+- **Date:** 2026-12-20
+- **Status:** Accepted (feature spec `specs/task-routing/spec.md`, slice S1)
+- **Decision:** `rc-router` splits one request into tasks only by independently checkable
+  outcome and runs exactly one playbook per task. A single outcome keeps the existing route, a
+  direct lookup stays direct, and phases, tests and inseparable changes stay in one task at the
+  highest applicable tier. Several outcomes get a compact chat plan (ID, outcome, provisional
+  playbook, tier and floor, prerequisite IDs, observable completion condition) checked for
+  coverage and dependency order; it adds no confirmation the playbooks do not already require.
+  Tasks run one at a time; each is re-classified and model-resolved at dispatch and keeps its own
+  gates, Tier 3 escalation, review, receipts and evidence boundary. Dependents wait for their
+  prerequisites' completion conditions and for the previous stateful task's approval and
+  close-out. Missing, partial, blocked and refused outcomes are reported, never rounded up to
+  complete, and a provider refusal is never retried as an outage through a fallback chain. The
+  plan lives in chat only; resume reconciles active state and Git, then recovers the remaining
+  outcomes from chat or asks.
+- **Rejected Alternative:** One playbook for the whole request, which hides later outcomes or
+  stretches one workflow's gates over unrelated work; a persisted cross-device queue, scheduler,
+  new state format or telemetry event; concurrent writers on one branch; a mandatory plan
+  approval step; letting an earlier task's assurance or authorization cover a later task.
+- **Guardrail:** `tests/verify.test.mjs` pins the router's single-outcome fast path, per-task
+  dispatch, prerequisite and outcome checks, partial and refused reporting, refusal-versus-outage
+  rule, no approval bypass and the chat-only persistence limit, and checks the README worked
+  example and the research brief's routing trials against real playbook metadata. Existing
+  state, receipt, escalation and review gates are unchanged.

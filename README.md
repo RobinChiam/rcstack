@@ -26,6 +26,34 @@ You ask `/rcstack` for something. `rc-router` then:
 
 Skills and playbooks never name a model. Only `profiles/*.yaml` binds capabilities to models.
 
+## Several outcomes in one request
+
+One prompt can ask for several things that can each be checked on their own. `rc-router` then
+gives every outcome its own task and exactly one playbook (`DEC-040`). A single outcome, such as
+a fix with its regression test, keeps one route, and a direct lookup stays direct.
+
+Worked example: *"Fix the CSV parser, then give me a separate plain-English explanation of the
+final diff."* Before any work, the router shows a compact plan in chat:
+
+```text
+ID | Outcome | Playbook (provisional) | Tier/Floor | Needs | Done when
+1 | CSV parser fixed with a regression test | engineering/bug-root-cause | T2/A2 | - | failing test passes, audit settled, human approved the Review Map
+2 | Plain-English explanation of the accepted diff | study/tldr-brief | T0/A0 | 1 | summary describes the approved diff only
+```
+
+The plan is not an extra approval step. Task 1 runs first with its own routing plan, state,
+receipts, audit and human review. Task 2 waits until task 1 is approved and closed, then
+re-resolves its own route and models and summarizes the accepted diff. Neither task inherits the
+other's assurance or authorization: an explanation never lets a later installer change skip
+`engineering/security-critical` and its human sign-off. A failed check, unmet prerequisite or
+provider refusal leaves that outcome incomplete, holds its dependents, and is reported as such; a
+refusal is never retried as an outage through a fallback model. At a pause or finish the router
+compares every requested outcome with its status and evidence.
+
+**Persistence limit:** the plan lives only in chat. There is no queue, scheduler or new state.
+Resuming, including on another device, reconciles active state and Git first, then recovers the
+remaining outcomes from chat or asks for them, and resolves models on that device.
+
 ## Three directories
 
 | Where | What | Who writes it |
