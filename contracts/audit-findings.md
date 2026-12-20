@@ -14,7 +14,7 @@ repo's rules. It does not see the builder's reasoning. It reports; it never edit
 
 ## Metadata
 
-- builder_model: <model that produced the diff>
+- builder_model: <all models that authored committed content in this range>
 - reviewer_model: <model that reviewed it — must differ from builder_model>
 - fresh_context: true
 - diff_scope: <base_sha>..<head_sha> (<n> files)
@@ -54,8 +54,11 @@ APPROVE | CHANGES_REQUESTED
 
 ## Rules
 
-- Metadata is mandatory. `fresh_context` must be `true`, and `reviewer_model` must not equal
-  `builder_model`; otherwise the audit does not count.
+- Metadata is mandatory. Require `fresh_context: true`. The sole reviewer must differ from
+  every author of committed content, including specifications, evidence and repairs. A read-only
+  lookup does not make a helper an author. Apply any stricter playbook exclusions.
+- Resolve both ends of `diff_scope` to full commit IDs. For integrated review they must equal
+  the task base and verified HEAD. A later edit requires fresh verification and re-audit.
 - Group findings strictly under `Blocker`, `Major`, and `Nit`. Write `None.` under an empty group.
 - Every finding has an exact `file:line`, an `impact`, and a `concrete_fix`. "Consider improving"
   is not a finding.

@@ -2016,3 +2016,63 @@ describe('one playbook per task (DEC-040)', () => {
     assert.ok(pinned >= 3, 'trials pin tier and floor for the cross-domain and Tier 3 routes');
   });
 });
+
+describe('routing reliability (DEC-043 through DEC-047)', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
+  const router = read('skills/rc-router/SKILL.md');
+  const playbook = (name) => read('skills/rc-router/playbooks/' + name + '.md');
+
+  test('delivery closes before publication and the publisher verifies a real pinned range', () => {
+    for (const name of ['feature-build', 'bug-root-cause', 'refactor-pinned', 'garden-maintenance']) {
+      const flow = playbook('engineering/' + name);
+      assert.match(flow, /SHIPPED.*rc-log\.mjs.*rc-state\.mjs close.*ship-and-babysit.*after closeout/, name);
+    }
+    const publish = playbook('engineering/ship-and-babysit');
+    assert.match(publish, /no active task.*--base-sha <approved-base>.*--required-assurance/);
+    assert.match(publish, /unchanged work.*never invent a commit or a new receipt.*re-admit the original integrated/);
+    assert.match(publish, /any edit invalidates approval.*fresh full-range audit.*fresh approval/);
+    assert.match(publish, /explicit human authorization for the exact head, destination and action/);
+    assert.match(router, /For publication, stay at review through CI and merge/);
+    assert.match(publish, /one publication row.*Never log delivery a second time/);
+  });
+
+  test('a review covers all authors and the verified revision, including later fixes', () => {
+    assert.match(router, /all committed content.*Exclude every contributor.*Read-only helpers remain eligible/);
+    assert.match(router, /diff_scope.*integrated base and HEAD.*post-audit edit requires fresh verification and independent re-audit/);
+    assert.match(read('contracts/audit-findings.md'), /every author of committed content.*task base and verified HEAD/);
+    assert.match(read('contracts/work-receipt.md'), /Missing or stale evidence leaves both audit counts null/);
+    assert.match(read('contracts/review-map.md'), /Audited range.*Verified head/);
+  });
+
+  test('disclosing a gap does not authorize shipping or raise the computed level', () => {
+    assert.match(router, /AWAITING_REVIEW.*not permission to ship.*SHIPPED.*explicit human acceptance.*exact revision.*overridden: true/);
+    assert.match(router, /Never raise the recorded level, bypass blockers or waive a mandatory playbook condition/);
+    assert.match(read('contracts/review-map.md'), /different head requires a new decision/);
+  });
+
+  test('follow-ups, prerequisites and reclassification preserve single-writer ownership', () => {
+    assert.match(router, /follow-up after closeout.*blocking prerequisite.*BLOCKED.*Never open competing state or implicitly abandon/);
+    assert.match(router, /reclassification.*supported escalation.*preserving the original base/);
+    assert.match(playbook('research/behavior-to-spec'), /required tool.*BLOCKED.*Never start a second task/);
+  });
+
+  test('cross-device recovery establishes the original review range before resuming', () => {
+    assert.match(router, /Resume without local state.*original task base.*pause for evidence.*--base-sha <original-base>.*ancestry.*Reverify and audit the whole range/);
+  });
+
+  test('direct investigations avoid writes and uninspected commands', () => {
+    const intake = router.slice(0, router.indexOf('**Classify and route.'));
+    assert.match(intake, /Read-only investigation \(T0\/A0\).*hooks for side effects.*Skip uncertain checks.*No writes, commits, task transitions, receipts, telemetry/);
+    assert.match(intake, /durable report, fix or formal audit needs its normal route/);
+  });
+
+  test('material assumptions and distinct dispatch failures cover single tasks too', () => {
+    const split = router.indexOf('**Several outcomes');
+    assert.ok(split > 0);
+    assert.match(router.slice(0, split), /including a single outcome.*material assumptions.*unresolved intent/);
+    const discovery = router.slice(router.indexOf('**Discover live models.'), router.indexOf('**Print the 3-line'));
+    assert.match(discovery, /single or multiple tasks.*outage or rate limit.*secondary.*fallback/);
+    assert.match(discovery, /Authentication failure or unsupported options.*Missing tool or permission/);
+    assert.match(discovery, /Refusal:.*never retry the refused action/);
+  });
+});

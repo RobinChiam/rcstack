@@ -46,7 +46,8 @@ Profile: <profile> | Tier: T<n> | Assurance: achieved A<n> vs. required A<n> | S
 | `file:line` <summary> | Blocker | <reviewer_model> | Fixed in `<sha>` | <test or check> |
 | `file:line` <summary> | Nit | <reviewer_model> | Dismissed | <reason> |
 
-Builder: <builder_model> | Reviewer: <reviewer_model> | Fresh context: yes | Verdict: <verdict>
+Audited range: <base_sha>..<head_sha> | Verified head: <head_sha>
+Builders: <all committed content authors> | Reviewer: <reviewer_model> | Fresh context: yes | Verdict: <verdict>
 
 ## Verification Matrix
 
@@ -73,6 +74,9 @@ Builder: <builder_model> | Reviewer: <reviewer_model> | Fresh context: yes | Ver
 - **Header Bar** reports the achieved assurance computed by `scripts/rc-receipt.mjs`, never an
   estimate. Below the floor, the `ASSURANCE GAP` banner is mandatory and says what evidence is
   missing.
+- A gap banner discloses the missing evidence and consequence. It does not authorize shipping.
+  Record explicit acceptance, scope and revision for a permitted gap before shipping. Do not
+  include personal data. A different head requires a new decision.
 - **TLDR - Summary** gives a plain-English, layman-friendly overview (2–4 short sentences) of what
   changed and why it matters before the technical details begin. It explains the outcome clearly
   for a smart non-specialist without condescending analogies or unexplained jargon.

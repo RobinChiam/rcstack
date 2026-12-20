@@ -2184,3 +2184,50 @@ describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthr
     assert.equal(closeRes.phase, 'CLOSED');
   });
 });
+
+describe('routing reliability handoffs', () => {
+  test('publication can re-admit approved evidence after delivery closes without creating a new diff', () => {
+    const f = fixture();
+    const delivery = toExecuting(f);
+    const head = commitFile(f.repo, 'widget.txt', 'ready', 'deliver');
+    const receipt = writeReceipt(f, f.base, head, ['widget.txt'], { audit_blockers: 0, audit_majors: 0 });
+
+    function finish(rev) {
+      const verifying = move(f, 'VERIFYING', rev);
+      const auditing = move(f, 'AUDITING', verifying.rev);
+      const review = move(f, 'AWAITING_REVIEW', auditing.rev, '--admit-receipt', receipt);
+      assert.equal(review.achieved_assurance, 'A2');
+      const shipped = move(f, 'SHIPPED', review.rev);
+      ok(f, 'close', '--expected-rev', String(shipped.rev));
+    }
+
+    finish(delivery);
+    const publish = ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'ship-and-babysit',
+      '--tier', '2', '--goal', 'Publish the approved widget', '--base-sha', f.base, '--required-assurance', 'A2');
+    assert.equal(publish.achieved_assurance, 'A0');
+    const research = move(f, 'RESEARCHING', publish.rev);
+    const plan = move(f, 'PLANNING', research.rev);
+    finish(move(f, 'EXECUTING', plan.rev).rev);
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD'), head);
+    assert.equal(ok(f, 'reconcile').state, null);
+  });
+
+  test('a second device preserves the original range through a blocked prerequisite', () => {
+    const f = fixture();
+    toExecuting(f);
+    const head = commitFile(f.repo, 'widget.txt', 'in progress', 'partial delivery');
+    const second = { ...f, runtime: path.join(path.dirname(f.repo), 'second-runtime') };
+    assert.equal(ok(second, 'reconcile').state, null);
+    const resumed = init(second, '--base-sha', f.base);
+    assert.equal(resumed.achieved_assurance, 'A0');
+    const blocked = move(second, 'BLOCKED', resumed.rev, '--blocker', 'Missing prerequisite');
+    const competing = run(second, 'init', '--profile', 'rcstack-engineering', '--playbook', 'bug-root-cause',
+      '--tier', '2', '--goal', 'Prerequisite');
+    assert.match(competing.stderr, /STATE_EXISTS/);
+    move(second, 'TRIAGE', blocked.rev);
+    const saved = ok(second, 'show', '--json');
+    assert.equal(saved.base_sha, f.base);
+    assert.equal(saved.head_sha, head);
+    assert.equal(saved.playbook, 'feature-build');
+  });
+});

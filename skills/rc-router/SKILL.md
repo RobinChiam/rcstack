@@ -20,11 +20,12 @@ invokes_scripts:
 
 ## Single Job
 
-Turn one request into classified, model-resolved runs of exactly one playbook per independently checkable outcome, and refuse to call any outcome done until its playbook's exit gate holds.
+Handle read-only inquiries directly and route delivery through exactly one playbook per independently checkable outcome, enforcing each exit gate.
 
 ## When to Use
 
 - The human invokes `/rcstack`, or asks for work that will change code, notes, or a decision.
+- The human asks for a read-only investigation with findings in chat.
 - A task is being resumed and state may exist for this repository and branch.
 - Work in progress turns out riskier than it was classified and must be re-routed.
 
@@ -37,7 +38,7 @@ Turn one request into classified, model-resolved runs of exactly one playbook pe
   never route, re-classify, or touch state.
 - The machine needs model discovery, profile validation, or harness links checked — use `rc-setup`.
 - A repository needs its `AGENTS.md`, decisions log, checks, or CI created — use `rc-init`.
-- The request is a repository health check with no task attached — use `rc-doctor`.
+- For a repository health check use `rc-doctor` unless explicitly restricted to read-only inspection.
 - The request is to learn from past runs — use `rc-retro`.
 
 ## Procedure
@@ -47,6 +48,15 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
 `~/.rcstack/dist/skills/rc-router/playbooks/<domain>/<playbook>.md`. Run scripts with `node`.
 
 1. **Load context.**
+   - **Read-only investigation (T0/A0).** For an explicit chat-only inspection, comparison or
+     diagnosis, check material assumptions and report findings in chat with evidence anchors,
+     uncertainty and suggested next steps. Use the relevant rules and read-only tools.
+     Inspect commands and their hooks for side effects first. Skip uncertain checks and report them as unrun. No writes, commits,
+     task transitions, receipts, telemetry, activation or publication. Never initialize state. Leave existing work
+     untouched. This direct path, like lookup, skips the delivery plan and ends in chat.
+     Apply the same refusal and availability rules as step 3. A durable report, fix
+     or formal audit needs its normal route and authorization. In a mixed request, keep the
+     investigation row read-only (mark it direct T0/A0) and route later authorized changes separately.
    - Pick the domain, then select the routing file in this order: local
      `~/.rcstack/profiles/rcstack-main.yaml`, the legacy local file for that domain, and
      `~/.rcstack/dist/defaults/profiles/rcstack-main.yaml`. Report when you use shipped defaults.
@@ -68,8 +78,20 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      from what git shows. When active state exists, read it with `rc-state.mjs show --json` and
      load the profile, domain rules, and playbook selected by that committed state on resume.
      Never edit a state file by hand.
+   - **Resume without local state.** Distinguish new work from a continuation. Rebuild the
+     objective, decisions, completed and remaining work, risk, gaps, blockers and next action
+     from the handoff, specs, decisions and Git history. Confirm repository, branch, original
+     task base and current head. Inspect the entire range for protected paths. If the base,
+     scope, approvals or unresolved work are unclear, pause for evidence. Resolve roles locally.
+     Preserve the highest applicable tier and floor, including prior escalation and sign-off
+     requirements. For a resumed stateful task pass `--base-sha <original-base>` to init after confirming
+     ancestry. Reverify and audit the whole range. Never import assurance from chat. A genuinely
+     new task starts at current HEAD unless its playbook requires a pinned earlier base.
 
 2. **Classify and route.** Assign all four before any work starts.
+   - **Every task, including a single outcome.** Before dispatch, check assumptions that could
+     change scope, risk or what counts as success. Resolve factual uncertainty from evidence.
+     State material assumptions and ask only about consequential unresolved intent.
    - **Profile:** `rcstack-engineering` for software changes, `rcstack-study` for learning,
      `rcstack-research` for investigations and viability questions.
    - **Initial project planning:** when the user wants to shape a new project and reconcile
@@ -95,7 +117,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      Surface consequential assumptions, check that the rows cover every requested outcome and
      that prerequisites come first, and ask only when ambiguity changes the work. The plan is not
      an approval step and adds no confirmation the playbooks do not already require.
-   - **Dispatch one task at a time.** Each task runs exactly one playbook. Split the request
+   - **Dispatch one task at a time.** Each delivery task runs exactly one playbook. Split the request
      once. For each row, reload step 1 with the task's domain rules, profile and applicable specs.
      Reconcile Git and state. Update the remaining plan if the evidence changes it. At dispatch, run steps
      2-4 again for that task on this device without repeating the split. If step 2 changes the
@@ -108,6 +130,13 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      approval and close-out. An independent task may start earlier only when the human permits it
      and no active state holds this repository and branch. Pass forward only the facts,
      references, and limitations the next outcome needs.
+   - **New dependencies.** Schedule a follow-up after closeout. For a blocking prerequisite,
+     pause the parent, record `BLOCKED` with the reason when stateful and hold its dependents.
+     Only with human permission, use a separate branch with no active state for the prerequisite,
+     or ask for a scope decision. Never open competing state or implicitly abandon a task. Confirm the prerequisite,
+     reconcile Git and resume the saved phase. For reclassification update the provisional row
+     before init. With active state use supported escalation, otherwise pause for explicit
+     replanning while preserving the original base, evidence and gates.
    - **Partial results and refusals.** A failed check, unmet prerequisite, or refusal leaves its
      task incomplete: report it, hold its dependents, and never mark the request complete or
      silently drop a task. A provider refusal is a limitation, not an outage: never retry it
@@ -202,13 +231,24 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      equal after lowercasing and dropping every non-alphanumeric character, comparing the profile
      name with the live model's label, its id, or the provider's display name followed by the
      label. Pass the binding's `options` through unchanged. Never persist a provider instance id.
-   - Walk each chain in order: the binding itself, then `secondary`, then `fallback`. A chain
-     that runs out makes the run `BLOCKED`. Never fill a builder capability from outside its own
-     chain, and never with a model that only appears as a reviewer.
+   - **Dispatch failures, single or multiple tasks.** Preserve completed permitted work and
+     hold dependents. Classify using the provider's actual response. If unclear, stop and report.
+     - Unavailable model, outage or rate limit: retry within budget or walk the configured
+       binding, `secondary`, then `fallback` in order. An exhausted required chain blocks work.
+       Never borrow a reviewer-only model or leave the builder's chain.
+     - Authentication failure or unsupported options: report the configuration issue without
+       secrets. Missing tool or permission: identify the missing capability. Do not silently
+       change settings or switch providers to resolve either case.
+     - Refusal: report the limitation, preserve allowed results and never retry the refused
+       action through a different model or provider.
    - **Reviewer:** the builder of record is the model that actually produced the diff. The
      `independent_reviewer` is `review_matrix[<builder>].primary` (`tier1_primary` at Tier 1 when
-     present); if unreachable, that entry's `fallback`, else `default_fallback`. One audit has
-     exactly one reviewer.
+     present). If unreachable or ineligible, use that entry's `fallback`, else `default_fallback`.
+     One audit has exactly one reviewer. Track actual authors of all committed content in the
+     range, including specs, briefs, tests and fixes. Exclude every contributor from integrated
+     review, even across aliases and effort settings. Read-only helpers remain eligible unless
+     the playbook is stricter. Recheck after any contributor change and before counting findings.
+     If no eligible reviewer remains, apply the degraded rules below.
    - **Consensus panel preflight (`research/consensus`):** before starting deliberation, resolve a
      complete eligible combination in configured preference order for the three panel seats
      (`deep_grounding`, `systems_research`, and `architect_blueprint` as report author and
@@ -220,7 +260,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      incomplete and surface the shortfall for a human scope decision rather than running or
      logging a completed consensus run.
    - Prove `reviewer != builder` before dispatching anything. If no reviewer other than the
-     builder is reachable, set `degraded_single_harness: true`. On the Work Receipt, both
+     builder is reachable, or every candidate is ineligible, set `degraded_single_harness: true`.
+     On the Work Receipt, both
      `audit_blockers` and `audit_majors` are `null`. In telemetry, record `reviewers: []`,
      `audit_accepted: {}` and `audit_dismissed: {}`. The result tops out at `A1`. Carry an
      `ASSURANCE GAP` when the required floor is higher.
@@ -245,7 +286,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
    ```
 
    - **Open:** `rc-state.mjs init --repo <repo> --profile <profile> --playbook <playbook>
-     --tier <n> --goal "<one line>"`. Pass the playbook name without the domain prefix.
+     --tier <n> [--base-sha <original-base>] --goal "<one line>"`. Pass the playbook name without the domain prefix.
      For `engineering/feature-build`, use `--profile rcstack-engineering --playbook feature-build`.
      The playbook and tier set the minimum floor. Use `--required-assurance <A>` to raise it.
    - **Move:** `rc-state.mjs transition --repo <repo> --to <PHASE> --expected-rev <rev>`. A
@@ -270,27 +311,40 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      Review Map.
    - **Audit:** dispatch the reviewer in a fresh context with the diff range, the spec, and
      `contracts/audit-findings.md` — not the builder's transcript. A `Blocker` returns the run to
-     `EXECUTING`. When the audit is settled, write the integrated receipt for the whole range with
-     the open finding counts and admit it. Only an integrated receipt — the task's base commit to
+     `EXECUTING`. Before crediting counts, match the fresh audit's `diff_scope` to the exact
+     integrated base and HEAD, its reviewer to an eligible identity, and the verified head to
+     that same HEAD. Any post-audit edit requires fresh verification and independent re-audit of
+     the updated range. Missing or stale audit evidence leaves both counts null. The router
+     checks provenance before submitting the integrated receipt with the open findings.
+     Only an integrated receipt — the task's base commit to
      the current `HEAD` — sets the achieved assurance; slice receipts are recorded but prove
      nothing about the whole, and any commit after it resets the achieved assurance to `A0`.
    - **Assurance shipping invariant:** achieved assurance must be at least the required floor.
      `rc-state.mjs` refuses `AWAITING_REVIEW` and `SHIPPED` below it, with open blockers, or with
-     an uncommitted change in the working tree. If the repository lacks the
-     checks to reach the floor, never fake confidence: tell the human, pass
-     `--ack-assurance-gap`, put the **`ASSURANCE GAP`** banner on the Review Map, and log it.
+     an uncommitted change in the working tree. Where a gap is allowed, disclose missing
+     evidence, risk and actual assurance in the **`ASSURANCE GAP`** banner. Use `--ack-assurance-gap` only to expose the gap for review at that stage. Acknowledgment for
+     inspection at `AWAITING_REVIEW` is not permission to ship. Before using
+     `--ack-assurance-gap` for `SHIPPED`, obtain explicit human acceptance of that gap on
+     that exact revision. Record the decision in the Review Map and `overridden: true` in
+     required telemetry. Silence or generic approval is insufficient. Never raise the recorded
+     level, bypass blockers or waive a mandatory playbook condition.
 
 6. **Close out.** At `AWAITING_REVIEW`, synthesize `contracts/review-map.md` (for
    `engineering/tradeoff-review` and `research/consensus`, mediate the preserved perspectives or
    deliberation positions and dissent in the Review Map after integrated receipt admission without
    adding a source commit, extra auditor, or extra audit count) and stop for the
-   human. After approval: `--to SHIPPED`, append one row with `rc-log.mjs --json '<event>'`
+   human. For publication, stay at review through CI and merge as the playbook requires.
+   After approval and all pre-shipping gates, transition with `--to SHIPPED`, append one row with `rc-log.mjs --json '<event>'`
    (fields in `contracts/telemetry-event.schema.json`) when the tier sets `log_telemetry`, then
-   `rc-state.mjs close --repo <repo> --expected-rev <rev>`.
+   `rc-state.mjs close --repo <repo> --expected-rev <rev>`. Close delivery exactly once.
+   Retain the approved range, integrated receipt, audit and Review Map outside the target
+   repository for later publication. Publication is a separate `engineering/ship-and-babysit`
+   task after closeout. Follow its pinned-range entry and authorization rules. Never treat
+   delivery approval as permission to push.
 
 ## Definition of Done
 
-- The 3-line routing plan was printed before any work, with profile, tier, floor, and playbook.
+- For routed work the 3-line routing plan was printed before any work, with profile, tier, floor, and playbook.
 - For several outcomes, the task plan was shown, each task was routed and gated on its own at
   dispatch, and the final report compares every requested outcome with its status and evidence.
 - When independent review is required, `reviewer != builder` was proven from the live

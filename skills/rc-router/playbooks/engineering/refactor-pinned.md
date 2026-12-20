@@ -51,8 +51,10 @@ Changes structure without changing behavior, by pinning the behavior with tests 
    move. It returns `contracts/audit-findings.md`; a `Blocker` returns to `EXECUTING`. Then admit
    the integrated receipt with the open finding counts.
 8. **AWAITING_REVIEW** — synthesize `contracts/review-map.md` and stop for the human.
-9. **SHIPPED** — after approval, append the telemetry row with `rc-log.mjs`, then hand off to
-   `ship-and-babysit` or close the state.
+9. **SHIPPED** — after human approval, append one delivery row with `rc-log.mjs` and
+   close with `rc-state.mjs close`. For later publication retain the approved range, Review Map,
+   audit and integrated receipt outside the repository. Route separately authorized publication
+   to `ship-and-babysit` only after closeout.
 
 ## Exit Gate & Definition of Done
 

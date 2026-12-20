@@ -16,7 +16,7 @@ contracts:
 
 # Ship and Babysit
 
-Takes approved work across the line: a final verify, an unslop pass, a pull request built from the Review Map, and safe CI and review triage until it lands.
+Publishes an approved revision, checks its evidence and follows the pull request through CI and review.
 
 ## Router-Only Invocation Boundary
 
@@ -31,27 +31,46 @@ Takes approved work across the line: a final verify, an unslop pass, a pull requ
 
 ## Workflow Phases
 
-1. **Entry check** — `rc-state.mjs show` reports this branch at `AWAITING_REVIEW` with the human's
-   approval, and `rc-state.mjs reconcile` reports no drift. Re-read the approved
-   `contracts/spec.md`: every acceptance criterion still holds.
-2. **Final verify** — run the repo's canonical verify command on the exact head being shipped.
-3. **Unslop pass** — `primary_builder` removes debug output, dead code, narrating comments, and
-   generated noise. If anything changes, the delta is a slice: back through `EXECUTING`, then
-   `VERIFYING` with its `contracts/work-receipt.md` admitted by `rc-receipt.mjs`, then `AUDITING`,
-   where the `independent_reviewer` returns `contracts/audit-findings.md` on the delta.
-4. **Pull request** — the body is `contracts/review-map.md`, verbatim. Push and open the pull
-   request only on the human's explicit go-ahead.
-5. **Babysit** — triage CI and review comments. Safe actions only: rerun a flaky job, fix lint,
-   apply a reviewer's nit. Each fix is a slice with a receipt. Anything that changes behavior or
-   touches a Tier 3 path stops this playbook and goes back to `rc-router`.
-6. **SHIPPED** — once merged: `rc-state.mjs transition --to SHIPPED`, append the telemetry row
-   with `rc-log.mjs`, then `rc-state.mjs close`.
+1. **TRIAGE** — start a separate publication task only after delivery closes. Require a clean
+   tree, `rc-state.mjs reconcile` showing no active task, the approved nonempty base..HEAD,
+   delivery Review Map, independent findings and admitted integrated receipt. Check the target
+   branch, destination and exact head against the user's request. Stop on missing or stale
+   evidence. To resume an existing publication, reconcile and continue its saved phase instead.
+   Run `rc-state.mjs init` for `ship-and-babysit` with `--base-sha <approved-base>` and
+   `--required-assurance` at least the delivery floor and A2. Never reopen terminal delivery.
+2. **RESEARCHING and PLANNING** — follow both transitions. Check the approved spec against
+   `contracts/spec.md`, inspect the range, CI and destination, and retain every stricter
+   delivery condition. Identify all contributors and confirm reviewer eligibility.
+3. **EXECUTING and VERIFYING** — inspect for debug output or generated noise without editing
+   by default. Run canonical verify on the pinned head and confirm the acceptance criteria.
+   For unchanged work, never invent a commit or a new receipt. In `AUDITING`, check the
+   original fresh `contracts/audit-findings.md` against the exact range, verified head and
+   eligible reviewer. Stop on a failed check or mismatch. Revalidate and re-admit the
+   original integrated `contracts/work-receipt.md` via `rc-state.mjs transition --admit-receipt`
+   (the `rc-receipt.mjs` gate). A prior assurance label alone is insufficient.
+4. **Changed candidate** — any edit invalidates approval. For authorized cleanup or a CI nit,
+   work in `EXECUTING` (return there first if already verifying or reviewing).
+   The `primary_builder` commits a scoped slice. In `VERIFYING` rerun checks and admit the
+   slice receipt. In `AUDITING` obtain a fresh full-range audit from
+   the eligible `independent_reviewer` and admit the new integrated receipt. Regenerate the
+   Review Map and obtain fresh approval. Stop and route changed behavior or Tier 3 work back
+   through `rc-router` before editing. Preserve active state under its prerequisite rules.
+5. **AWAITING_REVIEW** — present the publication Review Map per `contracts/review-map.md`.
+   Require explicit human authorization for the exact head, destination and action before
+   pushing or opening a PR. Recheck for drift before each action. Use the Review Map verbatim
+   as the PR body. Triage CI and comments, retry flaky checks only when permitted, and use
+   step 4 for any change. Obtain any required gap acceptance for publication before pushing.
+   Push permission alone never authorizes a merge.
+6. **SHIPPED** — after confirming the approved PR head passed CI and was merged, transition
+   the publication task on its original branch and pinned head. Append one publication row
+   with `rc-log.mjs` and close with `rc-state.mjs close`. Never log delivery a second time.
 
 ## Exit Gate & Definition of Done
 
-- The canonical verify command exits `0` on the shipped head, and CI is green on it.
-- Every change made here has a receipt `ADMITTED` by `rc-receipt.mjs` and was audited by a
-  reviewer that is not its builder; `0` open `Blocker`s.
-- Achieved assurance is at least `A2`, or the pull request body carries the `ASSURANCE GAP` banner.
-- The pull request body is the Review Map; nothing was pushed without the human's go-ahead.
-- The telemetry row was appended by `rc-log.mjs` and the state was closed with `rc-state.mjs close`.
+- The approved revision passed canonical verify and CI and the PR was merged.
+- The integrated receipt for the exact published range was `ADMITTED` by `rc-receipt.mjs`.
+  All new changes were receipted and independently audited with zero open Blockers.
+- The effective assurance floor holds or an allowed `ASSURANCE GAP` was explicitly accepted
+  for publication. Mandatory gates remain binding.
+- The PR body is the Review Map. Every external action had explicit authorization.
+- One publication event was logged and its state closed.

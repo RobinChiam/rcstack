@@ -18,7 +18,7 @@ Retain the chat plan (DEC-040). Use the existing audit metadata, Review Map and 
 | --- | --- | --- | --- |
 | S0 | `specs/routing-reliability/**`, `specs/initialization-build/spec.md`, `docs/decisions.md` | None | architect_blueprint |
 | S1 | `scripts/rc-cli.mjs`, `tests/rc-cli.test.mjs` | S0 | primary_builder |
-| S2 | `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/engineering/{feature-build,bug-root-cause,refactor-pinned,garden-maintenance,ship-and-babysit}.md`, `skills/rc-router/playbooks/research/behavior-to-spec.md`, `contracts/{audit-findings,work-receipt,review-map}.md`, `tests/verify.test.mjs`, `README.md`, `CHANGELOG.md` | S0 | primary_builder |
+| S2 | `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/engineering/{feature-build,bug-root-cause,refactor-pinned,garden-maintenance,ship-and-babysit}.md`, `skills/rc-router/playbooks/research/behavior-to-spec.md`, `contracts/{audit-findings,work-receipt,review-map}.md`, `tests/verify.test.mjs`, `tests/rc-state.test.mjs`, `README.md`, `CHANGELOG.md` | S0 | primary_builder |
 
 ## Failure Modes
 

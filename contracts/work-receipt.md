@@ -80,6 +80,10 @@ The gate prints JSON and exits `0` on `ADMITTED`, `1` on `REJECTED` with every f
 - A builder never audits itself. Its own receipt carries `audit_blockers: null` and
   `audit_majors: null`, so it tops out at `A1`. Only the main thread writes audit counts, after the
   `independent_reviewer` has returned `contracts/audit-findings.md`.
+- Before using independent findings, the router matches the audit's `diff_scope` with
+  `base_sha..head_sha`, checks every contributor against the reviewer, and confirms that
+  verification ran on that head. Missing or stale evidence leaves both audit counts null.
+  These checks happen before admission. The script validates recorded fields, not audit provenance.
 - Never write `0` for an audit that did not happen, and never list a check class that did not run.
 - A **slice** receipt covers one slice's commits. An **integrated** receipt runs from the task's
   base commit to the current `HEAD`, and is the only kind that sets a task's achieved assurance.

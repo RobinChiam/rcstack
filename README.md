@@ -54,6 +54,28 @@ compares every requested outcome with its status and evidence.
 Resuming, including on another device, reconciles active state and Git first, then recovers the
 remaining outcomes from chat or asks for them, and resolves models on that device.
 
+## Investigation, handoffs and publication
+
+Ask for a **read-only investigation in chat** to inspect a design or diagnose a failure without
+creating files, commits, state or telemetry. Findings include evidence and limits at T0/A0.
+The router skips checks with uncertain side effects. A saved report or fix needs a delivery route.
+
+The router checks material assumptions even for one outcome. A provider refusal holds affected
+work. Only availability failures can trigger automatic fallback. Configuration or missing tool
+errors are reported separately. Later tasks wait for closeout. A blocking prerequisite pauses
+the current task without discarding its progress.
+
+To continue unfinished work on another device, identify the original base and current head,
+applicable specs, decisions and remaining work. The router checks ancestry and uses
+`--base-sha` when rebuilding missing local state. It pauses if the range is uncertain and
+checks the full range again. The remaining plan still lives in chat.
+
+**Approving delivery does not authorize publication.** Retain the approved range, integrated
+receipt, audit and Review Map outside the target repository for a later publishing request.
+After delivery closes, `ship-and-babysit` checks this evidence against the exact revision and
+destination. It re-admits unchanged evidence after verification. Changes require a fresh audit
+and approval. Explicit permission is required for external actions.
+
 ## Three directories
 
 | Where | What | Who writes it |
@@ -357,7 +379,8 @@ for admitted receipts using this ladder.
 | **A3** | A2 plus passing `hardened` checks and a cross-family audit with zero open Blockers or Majors. Hardened checks target edge cases, security, or runtime behavior. |
 
 Audit counts stay `null` until an independent audit runs. That caps unaudited work at A1.
-The router enforces reviewer independence and records the audit result. The receipt gate
+The router checks the audit range against the verified revision and excludes authors of committed
+code, documents and evidence from independent review. The receipt gate
 computes the level from the recorded check classes and finding counts.
 
 ### How the floor is enforced
@@ -371,7 +394,9 @@ new integrated receipt for the new head.
 `AWAITING_REVIEW` or `SHIPPED`. Below the required floor, it blocks the transition unless the
 gap is explicitly acknowledged with `--ack-assurance-gap`. The router brings that decision to
 the human, records the lower achieved level, puts an **ASSURANCE GAP** banner on the Review
-Map, and logs the gap at closeout when the tier requires telemetry.
+Map, and logs the gap at closeout when the tier requires telemetry. Disclosure for inspection
+does not authorize shipping. Only explicit human acceptance for that revision permits shipping
+with an allowed gap. Mandatory checks cannot be waived.
 
 ## State management
 

@@ -58,8 +58,10 @@ Delivers a new capability from a grounded brief through sliced implementation to
    finding counts, which sets the achieved assurance.
 7. **AWAITING_REVIEW** — synthesize `contracts/review-map.md`, propose a decision entry for any
    durable choice, and stop for the human.
-8. **SHIPPED** — after approval, append the telemetry row with `rc-log.mjs`, then hand the branch
-   to `ship-and-babysit` or close the state.
+8. **SHIPPED** — after human approval, append one delivery row with `rc-log.mjs` and
+   close with `rc-state.mjs close`. For later publication retain the approved range, Review Map,
+   audit and integrated receipt outside the repository. Route separately authorized publication
+   to `ship-and-babysit` only after closeout.
 
 ## Exit Gate & Definition of Done
 
