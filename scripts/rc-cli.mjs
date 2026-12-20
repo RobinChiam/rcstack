@@ -240,7 +240,8 @@ function cmdRoute(argv) {
       tier,
       assurance: fm.required_assurance,
     };
-    const verifyExempt = isGateExempt('require_verify', pbMeta) && isGateExempt('require_verify', installed);
+    const verifyExempt = tier === fm.default_tier &&
+      isGateExempt('require_verify', pbMeta) && isGateExempt('require_verify', installed);
     const requiredAssurance = verifyExempt
       ? fm.required_assurance
       : ASSURANCE_RANK[tierPolicy.required_assurance] >= ASSURANCE_RANK[fm.required_assurance]

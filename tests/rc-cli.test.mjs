@@ -245,6 +245,13 @@ describe('rcstack route & who-reviews (scripts/rc-cli.mjs)', () => {
       assert.equal(data.required_assurance, 'A1', `${to} floor`);
       assert.equal(data.gates.require_verify, true, `${to} keeps require_verify`);
     }
+    // An explicit tier must not mask a different default in the installed playbook.
+    fs.writeFileSync(pbPath, original.replace('default_tier: 1', 'default_tier: 0'));
+    const forced = runCli(cli, home, ['route', 'socratic-session', '--tier', '1', '--home', home, '--json']);
+    assert.equal(forced.status, 0, forced.stderr);
+    const projected = JSON.parse(forced.stdout);
+    assert.equal(projected.required_assurance, 'A1');
+    assert.equal(projected.gates.require_verify, true);
     fs.writeFileSync(pbPath, original);
     fs.chmodSync(pbPath, mode);
   });
