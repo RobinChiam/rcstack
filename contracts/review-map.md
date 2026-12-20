@@ -51,12 +51,17 @@ Builders: <all committed content authors> | Reviewer: <reviewer_model> | Fresh c
 
 ## Verification Matrix
 
-| Check | Command | Result |
-| :--- | :--- | :--- |
-| Mechanical | `<command>` | exit 0 |
-| Behavioral | `<command>` | <n> passed, 0 failed |
-| Hardened | `<command>` | <result, or "not run"> |
-| Receipts | `rc-receipt.mjs` | <n> admitted, 0 rejected |
+Map every requested outcome or acceptance criterion to the check that demonstrates it.
+Include direct evidence and the observed result, or mark it unverified with the reason.
+A passing build alone does not establish user-visible behavior.
+
+| Goal or criterion | Check | Command or evidence | Result |
+| :--- | :--- | :--- | :--- |
+| <observable outcome> | <scenario> | <test or observation> | <observed result or gap> |
+| Repository checks | Mechanical | `<command>` | exit 0 |
+| Repository checks | Behavioral | `<command>` | <n> passed, 0 failed |
+| Repository checks | Hardened | `<command>` | <result, or "not run"> |
+| Repository checks | Receipts | `rc-receipt.mjs` | <n> admitted, 0 rejected |
 
 ## Proposed `docs/decisions.md` Entry
 

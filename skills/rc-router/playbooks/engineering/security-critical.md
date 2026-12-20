@@ -29,8 +29,9 @@ The auto-escalated track for auth, sandboxing, containers, symlinks, infrastruct
 
 - No path matches `tier3_path_patterns` and nothing touches a trust boundary — use
   `feature-build` or `bug-root-cause`.
-- You want to try a risky idea — build it in a throwaway location with `viability-spike` first.
-  Never use `vibe-iterate` on a Tier 3 path.
+- Only an isolated simulation with no protected path or real Tier 3 effect may use
+  `viability-spike`. Real protected experiments stay here with sign-off, the original time box,
+  kill criteria and disposal plan. Never use `vibe-iterate` on a Tier 3 path.
 - The change is a behavior-preserving restructure of non-critical code — use `refactor-pinned`.
 
 ## Workflow Phases

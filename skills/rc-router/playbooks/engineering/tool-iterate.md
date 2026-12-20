@@ -38,6 +38,9 @@ Creates or refines a small, reusable project-owned helper tool through a fast, v
 5. **Verify** — run at least two meaningful input variations and one failure case against the tool, plus the target project's applicable mechanical `verify` checks. Report the real commands, exit codes, and observed outcomes. The usage examples demonstrate supported reuse without raising achieved assurance above the evidence admitted by the active route.
 6. **Reclassify / Escalate** — a small implementation or MCP label never reduces the risk of its effects. The moment the work affects shared interfaces, persistent data, CI or team reliance, shipping paths, or `tier3_path_patterns`, stop and return to `rc-router` to reclassify into `feature-build` (Tier 2) or `security-critical` (Tier 3).
 
+When promoting work, apply the router's promotion rule. Review all retained prototype
+commits from the original base or rebuild cleanly.
+
 ## Exit Gate & Definition of Done
 
 - Existing project tools were inspected first; one-off work stayed task-local, and any new reusable tool states its second use, variable inputs or conditions, and future savings.

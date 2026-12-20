@@ -65,6 +65,9 @@ Runs a fast, low-ceremony loop for prototypes, UI polish, and exploratory sketch
    `feature-build`, or `security-critical`) and satisfy independent review before declaring it
    complete.
 
+When promoting work, apply the router's promotion rule. Review all retained prototype
+commits from the original base or rebuild cleanly.
+
 ## Exit Gate & Definition of Done
 
 - The mechanical verify exits `0`, which is `A1`. If the repository has no mechanical check, say

@@ -76,6 +76,21 @@ After delivery closes, `ship-and-babysit` checks this evidence against the exact
 destination. It re-admits unchanged evidence after verification. Changes require a fresh audit
 and approval. Explicit permission is required for external actions.
 
+## Planning and portability
+
+Ask for a handoff when moving to another device. Copy the branch, original base, current and
+verified revisions, settled facts, pending outcomes and next action into the receiving chat.
+Exclude secrets and local paths. The receiving router checks Git and resolves roles locally.
+Use the setup skill to see which workflows are ready, degraded, blocked or still unknown.
+
+Before building, check the plan for overlapping files and unresolved dependencies. The Review
+Map connects each acceptance criterion to observed evidence. Two failures with the same cause
+on one slice trigger diagnosis. Multiple successful checks are normal.
+
+A simulation cannot establish real integration. Real protected effects require Tier 3 review
+and sign-off even for a throwaway experiment. Include all retained prototype changes when
+promoting a sketch to a deliverable. See the [routing trials](docs/routing-scenarios.md).
+
 ## Three directories
 
 | Where | What | Who writes it |

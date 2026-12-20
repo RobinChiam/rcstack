@@ -2080,3 +2080,65 @@ describe('routing reliability (DEC-043 through DEC-047)', () => {
     assert.match(discovery, /Refusal:.*never retry the refused action/);
   });
 });
+
+describe('phase two execution quality and portability', () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
+  const skill = (name) => read(`skills/rc-${name}/SKILL.md`);
+  const router = skill('router');
+  const book = (name) => read(`skills/rc-router/playbooks/${name}.md`);
+
+  test('routing scenarios specify canonical playbooks, floors and stopping conditions', () => {
+    const table = fs.readFileSync(path.join(ROOT, 'docs/routing-scenarios.md'), 'utf8');
+    const rows = table.split('\n').filter((line) => line.startsWith('| R'));
+    const ids = new Set();
+    for (const row of rows) {
+      const [id, prompt, route, floor, expected] = row.slice(1, -1).split('|').map((cell) => cell.trim());
+      assert.match(id, /^R\d{2}$/);
+      assert.ok(prompt && expected && !ids.has(id), id);
+      ids.add(id);
+      const pb = route === 'direct' ? { tier: 0, assurance: 'A0' }
+        : PLAYBOOKS.find((p) => p.domain + '/' + p.name === route);
+      assert.ok(pb, route);
+      assert.equal(floor, `T${pb.tier}/${pb.assurance}`, id);
+    }
+    for (let i = 1; i <= 16; i++) assert.ok(ids.has('R' + String(i).padStart(2, '0')));
+  });
+
+  test('real protected experiments escalate and promotion covers earlier work', () => {
+    const spike = 'research/viability-spike';
+    const fm = parseYaml(splitFrontmatter(fs.readFileSync(path.join(ROOT, 'skills/rc-router/playbooks', spike + '.md'), 'utf8')).frontmatter);
+    assert.ok(fm.required_capabilities.includes('primary_builder'));
+    assert.ok(!fm.required_capabilities.includes('security_builder'));
+    assert.match(book(spike), /protected path or real Tier 3 effect.*security-critical.*sign-off.*real or simulated/);
+    assert.match(book('engineering/security-critical'), /Real protected experiments stay here with sign-off/);
+    for (const name of [spike, 'engineering/vibe-iterate', 'engineering/tool-iterate']) {
+      assert.match(book(name), /promotion rule.*rebuild cleanly/);
+    }
+    assert.match(router, /all retained changes.*--base-sha.*full range/);
+  });
+
+  test('planning, focused delegation, evidence and retry diagnosis', () => {
+    assert.match(read('contracts/spec.md'), /Before .*EXECUTING.*owner.*acyclic.*disjoint.*protected/);
+    assert.match(read('contracts/review-map.md'), /every requested outcome.*unverified.*Goal or criterion.*Command or evidence/);
+    assert.match(router, /Plan check.*Delegation.*spec excerpts.*excluded paths.*return contract/);
+    assert.match(router, /same slice fails twice for the same cause.*different hypothesis.*phase visits, including successes/);
+  });
+
+  test('optional handoff and on-demand instructions preserve authority boundaries', () => {
+    assert.match(router, /Optional handoff.*Omit secrets.*no approval or assurance.*original base.*verified head.*blockers/);
+    assert.match(router, /Read only the selected playbook.*Reload on reroute/);
+    assert.match(router, /complete roster preflight before dispatch/);
+    assert.match(book('research/consensus'), /three identity-distinct actual models.*four distinct models/);
+  });
+
+  test('setup and initialization distinguish observed readiness from optional adoption', () => {
+    assert.match(skill('setup'), /workflow readiness.*cross-family.*fourth independent auditor.*unknown.*blocked.*degraded.*valid fallback/);
+    assert.match(skill('init'), /existing repository.*defer CI.*if present.*unrun.*A0/);
+  });
+
+  test('diagnosis preserves the baseline and retrospectives avoid unsupported causal claims', () => {
+    assert.match(skill('doctor'), /hooks.*unknown effects.*baseline.*stop after step 2.*failure identities.*without a successful receipt/);
+    assert.match(skill('retro'), /phase visits.*successful slices.*hypothesis.*missing fields/);
+    assert.doesNotMatch(skill('retro'), /mean a rubber stamp|means triage under-classified/);
+  });
+});

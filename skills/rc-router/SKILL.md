@@ -94,15 +94,10 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      State material assumptions and ask only about consequential unresolved intent.
    - **Profile:** `rcstack-engineering` for software changes, `rcstack-study` for learning,
      `rcstack-research` for investigations and viability questions.
-   - **Initial project planning:** when the user wants to shape a new project and reconcile
-     reports `state: null`, or there is no repository yet, select
-     `engineering/project-planning` under `rcstack-engineering` at Tier 0/A0. Resolve only
-     `architect_blueprint`, show the routing plan with the chat handoff as its exit gate, and
-     follow the playbook in chat. Skip state initialization, builder and reviewer dispatch,
-     spec writes, receipts, and telemetry. Potential paths are planning context. Classify
-     actual file changes when requested. Active state uses the normal resume or change route.
-     Feature additions, plan changes for projects underway, and implementation requests use
-     the applicable delivery route.
+   - **Initial project planning:** with no repo or active state, route a new idea to
+     `engineering/project-planning` T0/A0. Resolve only `architect_blueprint`. Print the plan
+     with chat as the exit gate. No writes, state, receipts, audit or telemetry. Potential
+     paths are context only. Use normal resume or delivery routes for work underway.
    - **Several outcomes (DEC-040):** split only by independently checkable outcome. A single
      outcome keeps one route and skips the task plan: a fix with its regression test, or a
      feature with its research, tests, and review, is one task; phases, tests, and inseparable
@@ -147,6 +142,16 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      telemetry event. On resume, reconcile active state and Git first, finish or close the active
      task, then recover the remaining outcomes from chat or ask for them, and resolve roles on the
      current device. Never infer completion from a proposed route.
+   - **Optional handoff.** For a dependent task or device change offer a copyable chat block.
+     Include only needed fields. Omit secrets, personal data, runtime paths, absolute paths and provider IDs.
+     Reconcile locally before acting. The handoff grants no approval or assurance.
+
+     ```text
+     Repo / branch / original base / current head / last verified head or unknown
+     Goal / spec / settled facts and evidence
+     Remaining outcomes / dependencies / blockers and limits / next action
+     ```
+
    - **Save an agreed spec:** treat an explicit spec-only request as a separate writing action.
      Confirm which milestone and feature-local path the prior handoff covers. Apply the
      repository's rules and report the scope, risk tier, and verification before writing.
@@ -198,30 +203,20 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      | Analyze an admired product's visible design judgment into a taste guide and application check | `research/acquire-taste` |
      | Deliberate a decision across a three-model panel ("council" / consensus) | `research/consensus` |
 
-   - **Visual artifact browser compatibility, independent review & explicit `vibe-iterate` exception:**
-     every human-facing visual or interactive artifact — both `engineering/artifact-build`
-     deliverables and explicitly selected `engineering/vibe-iterate` visual sketches — must provide
-     a browser-viewable entry point (a browser-native file or a browser-viewable companion) that
-     works for viewing and interaction in desktop and mobile browsers (standards-based features with
-     usable fallbacks, declared browser/engine matrix and opening method, pointer/keyboard and touch
-     interaction with no hover-only or desktop-only essentials, responsive desktop, phone portrait at
-     320 and approximately 390 CSS pixels, and phone landscape layouts without unintended page-level
-     horizontal scrolling, preserved browser zoom, primary hit areas of at least 44 by 44 CSS
-     pixels, readable inputs, and orientation-change state retention). Real-browser checks must
-     distinguish desktop-resized views from trusted touch testing and label any mobile-mode
-     emulation with its actual engine and untested physical-device or other-engine limits.
-     Every visual or interactive artifact delivered as completed outside an explicitly selected
-     `vibe-iterate` run routes through `engineering/artifact-build` (requiring behavioral checks,
-     real desktop/mobile renderer inspection, explanation accuracy checks, and independent review
-     before human review). Other workflows — including `research/research-report`,
-     `research/acquire-taste`, and `research/behavior-to-spec` — hand off to `rc-router` for
-     `engineering/artifact-build` when a completed visual deliverable is needed rather than
-     embedding an unreviewed HTML deliverable. Exploratory visual sketches explicitly started in
-     `engineering/vibe-iterate` waive independent review only (not desktop/mobile browser
-     compatibility) and must clearly disclose their non-audited sketch status and actual checks in
-     the two-line handoff; never relabel an `artifact-build` task as a sketch to bypass a failed
-     gate, and reclassify any sketch that becomes shared, shipping, or relied on through `rc-router`
-     before declaring it complete.
+   - **Load on selection.** Read only the selected playbook and the contracts needed for
+     this phase. Reload on reroute. Carry forward applicable gates on escalation.
+   - **Visuals.** Route completed visuals to `engineering/artifact-build` for behavior,
+     rendering, explanation checks and independent review. Explicit `vibe-iterate` sketches
+     waive independent review only. Never relabel a failed artifact. Both require desktop and
+     mobile browsers, portrait at 320 and approximately 390 CSS pixels, phone landscape,
+     44 by 44 CSS pixel primary targets and trusted touch. Apply the selected playbook's
+     full browser checks and disclosure rules. Reclassify before sharing or shipping.
+   - **Experiments.** Protected paths or real Tier 3 effects require `security-critical`
+     even in throwaway code. Keep the experiment's time box and kill criteria.
+   - **Promotion.** Before retaining a prototype, identify shortcuts, dependencies, missing
+     tests and unverified assumptions. Scan all retained changes for risk. Pin the base before
+     the first retained change with `--base-sha` or rebuild cleanly. Specify, verify and audit
+     the full range under the delivery route.
 
    - **Required assurance floor:** the playbook's `required_assurance`. After an escalation it is
      at least the new tier's floor.
@@ -252,16 +247,9 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      review, even across aliases and effort settings. Read-only helpers remain eligible unless
      the playbook is stricter. Recheck after any contributor change and before counting findings.
      If no eligible reviewer remains, apply the degraded rules below.
-   - **Consensus panel preflight (`research/consensus`):** before starting deliberation, resolve a
-     complete eligible combination in configured preference order for the three panel seats
-     (`deep_grounding`, `systems_research`, and `architect_blueprint` as report author and
-     participant) plus one sole formal auditor from the actual report author's `review_matrix`
-     excluding every panel member and contributor (at least four distinct models for an audited
-     run). Enforce distinct actual model identities (`sameModel` plus executed harness identity);
-     prefer provider/model-family diversity on a best-effort basis without claiming `driver_kind`
-     as vendor or family proof. If fewer than three distinct participants are reachable, stop
-     incomplete and surface the shortfall for a human scope decision rather than running or
-     logging a completed consensus run.
+   - For `research/consensus`, apply its complete roster preflight before dispatch.
+     Require three distinct participants and a separate eligible auditor for audited work.
+     Stop on insufficient participants. Preserve the playbook's blindness and dissent rules.
    - Prove `reviewer != builder` before dispatching anything. If no reviewer other than the
      builder is reachable, or every candidate is ineligible, set `degraded_single_harness: true`.
      On the Work Receipt, both
@@ -303,10 +291,16 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      receipt covers. The Review Map is not one of them: it is delivered at review and becomes
      the pull request body, because a file added after the integrated receipt would dirty the
      tree or reset the achieved assurance. Task state, telemetry, and Work Receipts never go there.
-   - **Single writer (capability hiding):** only this main thread runs `rc-state.mjs`. Never put
-     a `~/.rcstack/runtime/state/...` path, or the runtime directory, into a `delegate_task`
-     brief. A brief carries the phase's contract, the slice and its allowed paths, the verify
-     command, and the base commit. Subagents commit their work and return a Work Receipt only.
+   - **Plan check.** Before execution apply the preflight in `contracts/spec.md`.
+   - **Delegation.** Only the main thread runs `rc-state.mjs`. Never pass runtime or state paths.
+     Send the role's objective, relevant spec excerpts and decisions, assumptions, dependencies,
+     allowed and excluded paths, base commit, verification command and return contract.
+     Researchers receive the question and authorized sources. Planners receive grounded findings.
+     Builders commit their slice and return a Work Receipt. Keep audit and blind inputs isolated.
+   - **Repeated failures.** If the same slice fails twice for the same cause, stop repeating
+     the patch. Check assumptions, code, test, spec and environment. Try a different hypothesis
+     with new evidence or enter `BLOCKED` with the missing prerequisite. `verify_attempts`
+     counts phase visits, including successes. Never weaken checks.
    - **Receipt admission:** every Work Receipt must pass `rc-receipt.mjs` before it counts.
      `rc-state.mjs transition --to <PHASE> --expected-rev <rev> --admit-receipt <file>
      --allowed-paths <slice globs>` runs the gate and records the result in one atomic step. A

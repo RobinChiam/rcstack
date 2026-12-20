@@ -51,6 +51,12 @@ job was done.
 
 ## Rules
 
+Before `EXECUTING`, the router checks that each requested behavior has an owner and an
+observable acceptance check. Verify dependencies exist and are acyclic, shared interfaces
+agree, and file globs are disjoint across slices, including feature documents. For example,
+`src/**` overlaps `src/api/**`. Resolve consequential assumptions and recheck protected
+paths and effects. Repair an incomplete plan before delegating. Escalate Tier 3 work first.
+
 - **Non-Overlapping File Slices**: no path belongs to two slices. Each slice's paths become the
   `--allowed-paths` of its Work Receipt, so a builder that strays outside its slice is rejected.
 - A slice touching a path that matches the profile's `tier3_path_patterns` makes the whole run Tier 3.

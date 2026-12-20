@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add focused delegation, plan checks, goal-level evidence, optional chat handoffs and diagnosis of repeated failures (DEC-049).
+- Load specialist instructions on demand, distinguish simulated spikes from protected work and review the full prototype range on promotion (DEC-050).
+- Add workflow readiness and partial adoption guidance, protect diagnostic baselines and distinguish telemetry observations from hypotheses (DEC-051).
+
 - Separate publication from delivery, check exact audit coverage and contributors, and require explicit acceptance of allowed assurance gaps (DEC-043, DEC-044).
 - Preserve blocked work, recover the original review range across devices, check assumptions on single tasks, support chat-only read-only investigations and distinguish provider failures (DEC-045, DEC-046).
 - Correct the CLI's default Socratic session projection to T1/A0 without mechanical verification (DEC-047).

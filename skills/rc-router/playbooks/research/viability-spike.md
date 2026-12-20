@@ -7,7 +7,6 @@ required_assurance: A2
 required_capabilities:
   - deep_grounding
   - primary_builder
-  - security_builder
   - independent_reviewer
 contracts:
   - contracts/research-brief.md
@@ -27,6 +26,9 @@ Answers "could this approach work?" with prior art, a time-boxed throwaway proto
 
 ## Do NOT Use When
 
+- A protected path or real Tier 3 effect (including real authentication, containers or sandbox
+  changes) requires `security-critical` at T3/A3 with human spec sign-off before execution.
+  A throwaway path never lowers risk. Preserve the time box, kill criteria and disposal plan.
 - The answer needs reading, not building — use `research-report`.
 - The prototype is meant to be kept — use `feature-build`.
 - You are exploring look and feel with no written verdict needed — use `vibe-iterate`.
@@ -43,21 +45,23 @@ Answers "could this approach work?" with prior art, a time-boxed throwaway proto
 3. **PLANNING** — the spike plan is a short `contracts/spec.md`: the smallest prototype that can
    answer the question, the throwaway location it lives in (never a production path), what will
    be measured, and the time box.
-4. **EXECUTING** — `primary_builder` builds the prototype inside the time box. Use
-   `security_builder` instead when the prototype exercises auth, sandboxing, containers, or
-   another Tier 3 concern. The builder commits and returns `contracts/work-receipt.md`.
+4. **EXECUTING** — `primary_builder` builds the prototype inside the time box. At T2 use only
+   safe simulations for protected behavior. Stop and escalate before any real protected effect.
+   The builder commits and returns `contracts/work-receipt.md`.
 5. **VERIFYING** — run the prototype's verify command: it builds, its measurement runs, and the
-   result reproduces from a clean checkout. Admit the receipt through `rc-receipt.mjs`
+   result reproduces from a clean checkout. Label measurements real or simulated, state limits
+   and never claim a simulation proves real integration. Admit the receipt through `rc-receipt.mjs`
    (`rc-state.mjs transition --admit-receipt`).
 6. **AUDITING** — the `independent_reviewer` challenges the evidence in a fresh context: does the
    prototype answer the question, are the measurements sound, which failure modes were never
    exercised? It returns `contracts/audit-findings.md`; a `Blocker` returns to `EXECUTING`. Then
    admit the integrated receipt with the open finding counts.
 7. **AWAITING_REVIEW** — write the report into `contracts/review-map.md`: the verdict (viable, not
-   viable, or viable with conditions), strengths, weaknesses, failure modes, and the cost to
+   viable, viable with conditions, or inconclusive when the evidence cannot decide), strengths, weaknesses, failure modes, and the cost to
    build it for real. Stop for the human.
 8. **SHIPPED** — after approval, append the telemetry row with `rc-log.mjs` and close the state.
-   The prototype is discarded or archived; promoting it is a new `feature-build`.
+   The prototype is discarded or archived; promotion requires a new delivery task.
+   Apply the router's promotion rule to all retained commits or rebuild cleanly.
 
 ## Exit Gate & Definition of Done
 

@@ -44,8 +44,8 @@ Keeps a repository healthy: diagnose with `rc-doctor`, apply approved atomic cur
    commit and returns `contracts/work-receipt.md`. Stale decisions are superseded, never deleted.
    A mistake seen more than once becomes a deterministic check (a test, a lint rule, or a line in
    the repo's verify command) in its own slice.
-5. **VERIFYING** — run the repo's canonical verify command after every cure. A cure that turns it
-   red is reverted. Admit each receipt through `rc-receipt.mjs`
+5. **VERIFYING** — run the repo's canonical verify command after every cure. Compare against the recorded baseline.
+   Revert a regressive cure. If pre-existing failures remain, stop without claiming a passing receipt. Admit each receipt through `rc-receipt.mjs`
    (`rc-state.mjs transition --admit-receipt`).
 6. **AUDITING** — the `independent_reviewer` checks in a fresh context that each cure is
    behavior-neutral and that every new check really fails on the mistake it targets. It returns
