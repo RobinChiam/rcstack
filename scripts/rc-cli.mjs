@@ -21,6 +21,7 @@ import {
   checkProfileDocument,
   checkProfileText,
   sameModel,
+  isGateExempt,
 } from './verify.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -230,9 +231,21 @@ function cmdRoute(argv) {
 
     const { profile, sourcePath, sourceKind } = loadEffectiveProfile(rcHome, distDir, domain);
     const tierPolicy = profile.risk_tiers[String(tier)];
-    const requiredAssurance = ASSURANCE_RANK[tierPolicy.required_assurance] >= ASSURANCE_RANK[fm.required_assurance]
-      ? tierPolicy.required_assurance
-      : fm.required_assurance;
+    // DEC-018 / DEC-047: the registered Socratic exception applies only when both the canonical
+    // registry entry and the installed metadata, at the routed tier, match it (as checkPlaybookGates
+    // does). Escalation or any mismatched metadata keeps the tier floor and require_verify.
+    const installed = {
+      domain: typeof fm.profile === 'string' && fm.profile.startsWith('rcstack-') ? fm.profile.slice('rcstack-'.length) : null,
+      name: fm.name,
+      tier,
+      assurance: fm.required_assurance,
+    };
+    const verifyExempt = isGateExempt('require_verify', pbMeta) && isGateExempt('require_verify', installed);
+    const requiredAssurance = verifyExempt
+      ? fm.required_assurance
+      : ASSURANCE_RANK[tierPolicy.required_assurance] >= ASSURANCE_RANK[fm.required_assurance]
+        ? tierPolicy.required_assurance
+        : fm.required_assurance;
 
     const capabilityChains = {};
     const builderModels = new Set();
@@ -263,7 +276,7 @@ function cmdRoute(argv) {
     const gates = {
       require_spec: tierPolicy.require_spec,
       require_state_file: tierPolicy.require_state_file,
-      require_verify: tierPolicy.require_verify,
+      require_verify: verifyExempt ? false : tierPolicy.require_verify,
       require_receipt_gate: tierPolicy.require_receipt_gate,
       require_cross_model_audit: tierPolicy.require_cross_model_audit,
       require_review_map: tierPolicy.require_review_map,

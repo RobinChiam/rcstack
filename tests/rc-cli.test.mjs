@@ -188,6 +188,67 @@ describe('rcstack route & who-reviews (scripts/rc-cli.mjs)', () => {
     assert.equal(councilRes.status, 1);
   });
 
+  test('route projects the registered Socratic require_verify exemption only at its default T1/A0 (DEC-018, DEC-047)', () => {
+    const { home, rc, cli } = installSandbox();
+    const quietGates = ['require_spec', 'require_state_file', 'require_receipt_gate', 'require_cross_model_audit', 'require_review_map', 'log_telemetry'];
+    const allGates = [...quietGates, 'require_verify'];
+
+    // Default and explicit T1 both project T1/A0 with no verify gate.
+    for (const args of [['route', 'socratic-session'], ['route', 'study/socratic-session', '--tier', '1']]) {
+      const res = runCli(cli, home, [...args, '--home', home, '--json']);
+      assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+      const data = JSON.parse(res.stdout);
+      assert.equal(data.profile, 'rcstack-study');
+      assert.equal(data.playbook, 'study/socratic-session');
+      assert.equal(data.tier, 1);
+      assert.equal(data.required_assurance, 'A0', `${args.join(' ')} floor`);
+      for (const gate of allGates) assert.equal(data.gates[gate], false, `${args.join(' ')} gate ${gate}`);
+
+      const human = runCli(cli, home, [...args, '--home', home]);
+      assert.equal(human.status, 0, `${human.stdout}\n${human.stderr}`);
+      assert.match(human.stdout, /tier\/floor:\s+T1 \(A0\)/);
+      assert.match(human.stdout, /gates:\s+none\n/);
+    }
+
+    // Escalation restores the tier floor and every tier gate, including verify.
+    for (const tier of [2, 3]) {
+      const data = JSON.parse(runCli(cli, home, ['route', 'socratic-session', '--tier', String(tier), '--home', home, '--json']).stdout);
+      assert.equal(data.tier, tier);
+      assert.equal(data.required_assurance, `A${tier}`);
+      for (const gate of allGates) assert.equal(data.gates[gate], true, `T${tier} socratic gate ${gate}`);
+      const human = runCli(cli, home, ['route', 'socratic-session', '--tier', String(tier), '--home', home]);
+      assert.match(human.stdout, new RegExp(`tier/floor:\\s+T${tier} \\(A${tier}\\)`));
+      assert.match(human.stdout, /gates:\s+.*require_verify/);
+    }
+    assert.equal(runCli(cli, home, ['route', 'socratic-session', '--tier', '0', '--home', home]).status, 1);
+
+    // Neighboring T1 playbooks keep their floor and verify gate.
+    for (const neighbor of ['vibe-iterate', 'tool-iterate']) {
+      const data = JSON.parse(runCli(cli, home, ['route', neighbor, '--home', home, '--json']).stdout);
+      assert.equal(data.tier, 1);
+      assert.equal(data.required_assurance, 'A1');
+      assert.equal(data.gates.require_verify, true, `${neighbor} keeps require_verify`);
+    }
+
+    // Installed metadata that no longer matches the registered exception is never relaxed.
+    const pbPath = path.join(rc, 'dist/skills/rc-router/playbooks/study/socratic-session.md');
+    const original = fs.readFileSync(pbPath, 'utf8');
+    const mode = fs.statSync(pbPath).mode;
+    fs.chmodSync(path.dirname(pbPath), 0o755);
+    fs.chmodSync(pbPath, 0o644);
+    for (const [from, to] of [['required_assurance: A0', 'required_assurance: A1'], ['name: socratic-session', 'name: socratic-other'], ['profile: rcstack-study', 'profile: rcstack-research']]) {
+      assert.ok(original.includes(from), `fixture contains ${from}`);
+      fs.writeFileSync(pbPath, original.replace(from, to));
+      const res = runCli(cli, home, ['route', 'socratic-session', '--home', home, '--json']);
+      assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+      const data = JSON.parse(res.stdout);
+      assert.equal(data.required_assurance, 'A1', `${to} floor`);
+      assert.equal(data.gates.require_verify, true, `${to} keeps require_verify`);
+    }
+    fs.writeFileSync(pbPath, original);
+    fs.chmodSync(pbPath, mode);
+  });
+
   test('who-reviews matches catalog spellings via sameModel, respects tier1_primary, and rejects exclusive models', () => {
     const { home, cli } = installSandbox();
     const sol = runCli(cli, home, ['who-reviews', 'gpt-6.2-sol', '--tier', '1', '--home', home, '--json']);
