@@ -2114,12 +2114,16 @@ describe('phase two execution quality and portability', () => {
     for (const name of [spike, 'engineering/vibe-iterate', 'engineering/tool-iterate']) {
       assert.match(book(name), /promotion rule.*rebuild cleanly/);
     }
+    assert.match(router, /unless its playbook or the promotion rule requires a pinned earlier base/);
     assert.match(router, /all retained changes.*--base-sha.*full range/);
   });
 
   test('planning, focused delegation, evidence and retry diagnosis', () => {
     assert.match(read('contracts/spec.md'), /Before .*EXECUTING.*owner.*acyclic.*disjoint.*protected/);
-    assert.match(read('contracts/review-map.md'), /every requested outcome.*unverified.*Goal or criterion.*Command or evidence/);
+    const [template, rules] = read('contracts/review-map.md').split('## Rules');
+    assert.match(template, /Goal or criterion.*Command or evidence/);
+    assert.doesNotMatch(template, /Map every requested outcome/);
+    assert.match(rules, /Verification Matrix.*every requested outcome.*unverified/);
     assert.match(router, /Plan check.*Delegation.*spec excerpts.*excluded paths.*return contract/);
     assert.match(router, /same slice fails twice for the same cause.*different hypothesis.*phase visits, including successes/);
   });
@@ -2133,6 +2137,7 @@ describe('phase two execution quality and portability', () => {
 
   test('setup and initialization distinguish observed readiness from optional adoption', () => {
     assert.match(skill('setup'), /workflow readiness.*cross-family.*fourth independent auditor.*unknown.*blocked.*degraded.*valid fallback/);
+    assert.match(skill('setup'), /exact next action for each .*unavailable.*unverified.*degraded.*blocked.*unknown/);
     assert.match(skill('init'), /existing repository.*defer CI.*if present.*unrun.*A0/);
   });
 

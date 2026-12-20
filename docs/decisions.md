@@ -872,3 +872,11 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Derive workflow readiness, support partial adoption, protect read-only diagnosis, compare cures to the existing baseline and label causal hypotheses in retrospectives.
 - **Rejected Alternative:** Assuming availability from configuration, forcing optional bootstrap modules or diagnosing causes directly from counts.
 - **Guardrail:** Supporting skill regression tests and scenario walkthroughs preserve missing-evidence reporting and existing delivery gates.
+
+## DEC-052 — Clarify the Phase 2 handoff rules
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Keep outcome guidance in the Review Map rules, require next actions for degraded readiness and apply the promotion base even if the destination playbook is silent.
+- **Rejected Alternative:** Relying on implicit exceptions or copying drafting instructions into the human review.
+- **Guardrail:** Tests check the reusable table separately from its instructions, the degraded action list and the promotion exception.

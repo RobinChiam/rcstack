@@ -86,7 +86,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      Preserve the highest applicable tier and floor, including prior escalation and sign-off
      requirements. For a resumed stateful task pass `--base-sha <original-base>` to init after confirming
      ancestry. Reverify and audit the whole range. Never import assurance from chat. A genuinely
-     new task starts at current HEAD unless its playbook requires a pinned earlier base.
+     new task starts at current HEAD unless its playbook or the promotion rule requires a pinned earlier base.
 
 2. **Classify and route.** Assign all four before any work starts.
    - **Every task, including a single outcome.** Before dispatch, check assumptions that could

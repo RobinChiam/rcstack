@@ -218,12 +218,12 @@ invokes_scripts:
    - **Publication (DEC-043).** Close each delivery once after approval. A separate publication run requires explicit authorization for the approved revision and destination. Revalidate and re-admit existing evidence against the pinned nonempty range for unchanged work. New changes invalidate approval and require full review. No fabricated diff or duplicate delivery event.
    - **Unchanged Tier 3 publication (DEC-048).** Directly initialize publication at the higher of T2 and the approved tier, preserving the higher assurance floor. Re-admission of an unchanged, previously approved Tier 3 range retains `ship-and-babysit` at T3/A3 with all prior safeguards. This is evidence validation, not a new change to a protected path. Stop before any edit to that range and route through `security-critical` with fresh sign-off. Attribute the published range to its actual authors and reviewer, counting only new findings.
 
-#### Phase 2 execution rules (DEC-049 through DEC-051)
+#### Phase 2 execution rules (DEC-049 through DEC-052)
 
 - Load the selected playbook before resolving roles. Keep routing boundaries in the router and detailed browser, planning and consensus checks in their owning workflows. Retain every applicable gate on escalation.
 - Before execution check observable criteria, ownership, dependencies, interfaces, unresolved assumptions and protected effects. Delegate focused inputs and exclusions. Map each goal to evidence and gaps in the Review Map. Diagnose repeated identical failures by cause, not verification visits.
 - Offer optional handoffs in chat for dependent work or another device. Reconcile locally. Promotion includes every retained prototype change in classification, verification and audit, or rebuilds cleanly.
-- Setup derives workflow readiness from actual capabilities. Bootstrap respects existing conventions and optional modules. Diagnosis is read-only. Approved cures compare against the baseline without lowering exit gates. Retrospectives distinguish measured counts from hypotheses.
+- Setup derives workflow readiness from actual capabilities and gives a next action for every non-ready workflow, including degraded runs. Bootstrap respects existing conventions and optional modules. Diagnosis is read-only. Approved cures compare against the baseline without lowering exit gates. Retrospectives distinguish measured counts from hypotheses.
 
 ### 2.3 Nested Playbooks (`skills/rc-router/playbooks/<domain>/<playbook>.md`)
 

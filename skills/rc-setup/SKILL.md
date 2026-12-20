@@ -112,7 +112,7 @@ Prove that this machine can run rcstack as its profiles describe: every primary/
    `available` / `unavailable` / `unverified`, and the exact evidence observed or missing, noting
    live environment vs. fixture), reviewer reachability, the workflow readiness table with the
    reason for each non-`ready` status, link status, and the exact next action for each
-   `unavailable`, `unverified`, `blocked`, or `unknown` item.
+   `unavailable`, `unverified`, `degraded`, `blocked`, or `unknown` item.
 
 ## Definition of Done
 

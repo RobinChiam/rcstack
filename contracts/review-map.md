@@ -51,10 +51,6 @@ Builders: <all committed content authors> | Reviewer: <reviewer_model> | Fresh c
 
 ## Verification Matrix
 
-Map every requested outcome or acceptance criterion to the check that demonstrates it.
-Include direct evidence and the observed result, or mark it unverified with the reason.
-A passing build alone does not establish user-visible behavior.
-
 | Goal or criterion | Check | Command or evidence | Result |
 | :--- | :--- | :--- | :--- |
 | <observable outcome> | <scenario> | <test or observation> | <observed result or gap> |
@@ -93,5 +89,8 @@ A passing build alone does not establish user-visible behavior.
 - **Cross-Model Audit Ledger** lists every finding with its outcome. Dismissing a `Blocker` needs
   the human's explicit agreement; record it as an override.
 - **Verification Matrix** shows real commands and real results. Write "not run" where that is true.
+  Map every requested outcome or acceptance criterion to the check that demonstrates it.
+  Include direct evidence and the observed result, or mark it unverified with the reason.
+  A passing build alone does not establish user-visible behavior.
 - **Proposed `docs/decisions.md` Entry** appears when the change makes a durable choice; otherwise
   write "No durable decision."
