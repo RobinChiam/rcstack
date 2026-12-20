@@ -12,7 +12,7 @@ import { sameModel } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
 const VERIFY_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/verify.mjs');
-const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-state-'));
+const SANDBOX = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rcstack-state-'));
 const FAKE_HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(FAKE_HOME);
 
@@ -124,12 +124,12 @@ function writeReceipt(f, base, head, files, overrides = {}) {
 }
 
 // Synthetic independent summaries for fixtures that previously supplied only finding counts.
-function auditArgs(file, authors = ['builder'], overrides = {}) {
+function auditArgs(file, authors = ['builder 1'], overrides = {}) {
   const r = JSON.parse(fs.readFileSync(file, 'utf8'));
   const audit = file + '.audit';
   fs.writeFileSync(audit, JSON.stringify({
     schema_version: 1, base_sha: r.base_sha, head_sha: r.head_sha, verified_head: r.head_sha,
-    contributors: authors, reviewer: 'reviewer', fresh_context: true, cross_family: true,
+    contributors: authors, reviewer: 'reviewer 1', fresh_context: true, cross_family: true,
     verdict: r.audit_blockers ? 'CHANGES_REQUESTED' : 'APPROVE',
     audit_blockers: r.audit_blockers, audit_majors: r.audit_majors, ...overrides,
   }));
@@ -2277,7 +2277,7 @@ describe('deterministic v2 enforcement', () => {
     init(f, '--degraded-reason', 'single-harness');
     const head = commitFile(f.repo, 'x', 'change', 'work');
     const receipt = writeReceipt(f, f.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 });
-    const first = move(f, 'RESEARCHING', 1, '--admit-receipt', receipt, '--contributor', 'writer');
+    const first = move(f, 'RESEARCHING', 1, '--admit-receipt', receipt, '--contributor', 'writer 1');
     assert.equal(first.achieved_assurance, 'A1');
     move(f, 'PLANNING', first.rev, '--escalate-tier', '3');
     assert.equal(ok(f, 'reconcile').state.degraded_reason, 'single-harness');
@@ -2286,9 +2286,9 @@ describe('deterministic v2 enforcement', () => {
     assert.match(attempt(...auditArgs(receipt)).stderr, /DEGRADED/);
     assert.match(attempt('--restore-review', ...auditArgs(receipt)).stderr, /MISSING_CONTRIBUTOR/);
     assert.match(attempt('--restore-review', '--admit-receipt', receipt).stderr, /INVALID_RECOVERY/);
-    assert.notEqual(attempt('--restore-review', ...auditArgs(receipt, ['writer'], { reviewer: 'writer high' })).status, 0);
+    assert.notEqual(attempt('--restore-review', ...auditArgs(receipt, ['writer 1'], { reviewer: 'writer 1 high' })).status, 0);
     assert.deepEqual(shadowLog(f), before);
-    const restored = move(f, 'EXECUTING', 3, '--restore-review', ...auditArgs(receipt, ['writer','builder']));
+    const restored = move(f, 'EXECUTING', 3, '--restore-review', ...auditArgs(receipt, ['writer 1','builder 1']));
     assert.equal(restored.degraded_single_harness, false);
     assert.equal(restored.achieved_assurance, 'A2');
     assert.equal(restored.required_assurance, 'A3');
@@ -2365,7 +2365,7 @@ describe('gap and evidence misuse', () => {
     const before = shadowLog(f);
     const accept = ['--accept-gap-for',head,'--gap-reason','missing-behavioral'];
     for (const extra of [accept, ['--gap-reason','missing-review'], ['--accept-gap-for',head],
-      ['--audit',receipt], ['--contributor','builder'], ['--resolve-blockers',...accept]]) {
+      ['--audit',receipt], ['--contributor','builder 1'], ['--resolve-blockers',...accept]]) {
       assert.equal(run(f,'transition','--expected-rev',String(rev),'--to','SHIPPED',...extra).status,1);
     }
     commitFile(f.repo,'x','replacement','next candidate');
@@ -2385,4 +2385,19 @@ describe('gap and evidence misuse', () => {
     assert.match(run(f,'transition','--expected-rev',String(review.rev),'--to','SHIPPED',
       '--accept-gap-for',head,'--gap-reason',review.gap.reason).stderr,/MANDATORY_GATE/);
   });
+});
+
+test('same-head updates cannot erase an adverse audit', () => {
+  const f = fixture();
+  const rev = toExecuting(f);
+  const head = commitFile(f.repo, 'x', 'work', 'candidate');
+  const file = writeReceipt(f, f.base, head, ['x'], { audit_blockers: 1, audit_majors: 0 });
+  const step = move(f, 'VERIFYING', rev, ...auditArgs(file));
+  for (const args of [['--admit-receipt', file], ['--degraded-reason', 'no-reviewer']]) {
+    const result = run(f, 'transition', '--expected-rev', String(step.rev), ...args);
+    assert.match(result.stderr, /OPEN_BLOCKERS/);
+  }
+  assert.equal(ok(f, 'show', '--json').audit.audit_blockers, 1);
+  const fixed = writeReceipt(f, f.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 });
+  assert.equal(move(f, 'AUDITING', step.rev, ...auditArgs(fixed)).achieved_assurance, 'A2');
 });

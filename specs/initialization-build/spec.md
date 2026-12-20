@@ -392,6 +392,8 @@ Apply the approved interfaces in `specs/deterministic-enforcement/spec.md`. Dire
 
 Persist aggregate contributors, validated audit summary, degraded reason and gap disposition in v2 state. Read v1 without rewriting history, exposing original credit separately and capping effective assurance at A1 until revalidation. Upgrade on successful mutation only. Recovery requires explicit restoration and current full review. Disclosure at review and revision-specific human acceptance at shipping are separate. Reject replay, dirty trees, blockers and mandatory-gate overrides. Retain measured assurance. Declarations do not authenticate people or prove execution.
 
+DEC-056 requires versioned identities and conservative overlap checks for partial model labels. Only trusted system aliases at the filesystem root may be resolved before the no-symlink walk. Same-head updates cannot discard an adverse audit without fresh integrated review. The gap reason identifies the primary limitation.
+
 ### 5.3 `scripts/rc-receipt.mjs`
 4-point deterministic Work Receipt admission gate (`--receipt <file|->`, `--repo <path>`, optional `--allowed-paths <glob,glob>`):
 1. **Schema Completeness:** All required fields present and typed correctly.

@@ -20,7 +20,7 @@ import {
 } from '../scripts/rc-receipt.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-receipt.mjs');
-const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-receipt-'));
+const SANDBOX = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rcstack-receipt-'));
 
 // Isolate git (and anything that reads HOME) from the real machine, in this process and children.
 Object.assign(process.env, {
@@ -915,6 +915,12 @@ describe('audit evidence trust boundary and hardened checks', () => {
       /ambiguously matches multiple supplied contributors/,
     );
 
+    for (const alias of ['Claude','Claude Opus','Opus','opus','Opus 5','claude-opus-5-5-thinking','Claude Opus 5.5 Preview','opus-5-5-preview']) {
+      assert.throws(() => validateContributors(['Claude Opus 5.5', alias]));
+      const auditPath = writeAudit(auditRecord(f.base, f.head, { reviewer: alias, contributors: ['Claude Opus 5.5'] }));
+      rejects(gate(f, recOverrides, null, { auditPath, contributors: ['Claude Opus 5.5'] }), /ambiguous|reviewer != builder/);
+    }
+
     // Reviewer overlap via exact match, effort alias, version reorder, and provider prefix.
     for (const reviewerAlias of [
       'Claude Opus 5.5',
@@ -1006,7 +1012,7 @@ describe('audit evidence trust boundary and hardened checks', () => {
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit(Buffer.from(`${validBody}\0`)), contributors: ['Claude Opus 5.5'] }), /without NUL bytes/);
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit(Buffer.from([0xff, 0xfe, 0xfd])), contributors: ['Claude Opus 5.5'] }), /not valid UTF-8/);
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit('schema_version: 1\n'), contributors: ['Claude Opus 5.5'] }), /not valid JSON/);
-    rejects(gate(f, recOverrides, null, { auditPath: writeAudit('null'), contributors: ['writer'] }), /must be a JSON object/);
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit('null'), contributors: ['writer 1'] }), /must be a JSON object/);
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit('[]'), contributors: ['Claude Opus 5.5'] }), /must be a JSON object/);
 
     const dupKeyJson = `{"schema_version":1,"base_sha":"${f.base}","head_sha":"${f.head}","verified_head":"${f.head}","contributors":["Claude Opus 5.5"],"reviewer":"Gemini 4 Neon","fresh_context":true,"verdict":"CHANGES_REQUESTED","verdict":"APPROVE","audit_blockers":0,"audit_majors":0,"cross_family":true}`;

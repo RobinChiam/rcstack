@@ -94,6 +94,6 @@ Builders: <all committed content authors> | Reviewer: <reviewer_model> | Fresh c
   A passing build alone does not establish user-visible behavior.
 - **Proposed `docs/decisions.md` Entry** appears when the change makes a durable choice; otherwise
   write "No durable decision."
-- Distinguish historical and effective assurance. Report degraded status and reason, verified
+- Distinguish historical and effective assurance. Report all missing evidence even when the gap code gives only the primary reason. Include degraded status, verified
   range, contributor set and reviewer, and any missing checks. A permitted gap needs a separate
   exact-head decision and reason at shipping. Record the override without identity or transcript.

@@ -108,6 +108,24 @@ export function sameContributor(a, b) {
   return sameModel(ta.join(' '), tb.join(' '));
 }
 
+// A partial label can disqualify a reviewer, but must never prove roster equality.
+// Compare complete word tokens (allowing a provider prefix or a variant suffix)
+// and ordered version components, independent of version placement.
+export function contributorConflict(a, b) {
+  if (sameContributor(a, b)) return true;
+  const split = name => {
+    const tokens = contributorTokens(name);
+    while (["preview", "thinking"].includes(tokens.at(-1))) tokens.pop();
+    return { words: tokens.filter(t => /[a-z]/.test(t)), version: tokens.filter(t => /^\d/.test(t)) };
+  };
+  const left = split(a);
+  const right = split(b);
+  const prefix = (x, y) => x.length > 0 && x.every((t, i) => t === y[i]);
+  const contains = (x, y) => y.some((_, i) => prefix(x, y.slice(i)));
+  return (prefix(left.version, right.version) || prefix(right.version, left.version)) &&
+    (contains(left.words, right.words) || contains(right.words, left.words));
+}
+
 function validateModelIdentity(raw, label = 'contributor') {
   if (typeof raw !== 'string') throw new Error(`${label} identity must be a string`);
   if (CONTROL.test(raw)) throw new Error(`${label} identity must not contain control characters`);
@@ -118,7 +136,7 @@ function validateModelIdentity(raw, label = 'contributor') {
     throw new Error(`${label} identity "${value}" is malformed or ambiguous`);
   }
   const tokens = contributorTokens(value);
-  if (tokens.length === 0 || !tokens.some((t) => /[a-z]/.test(t))) {
+  if (!tokens.some(t => /^\d/.test(t)) || !tokens.some((t) => /[a-z]/.test(t))) {
     throw new Error(`${label} identity "${value}" is malformed or ambiguous`);
   }
   const lowered = value.toLowerCase();
@@ -137,7 +155,7 @@ export function validateContributors(list) {
   const validated = [];
   for (const raw of list) {
     const id = validateModelIdentity(raw, 'contributor');
-    const duplicate = validated.find((seen) => sameContributor(seen, id));
+    const duplicate = validated.find((seen) => contributorConflict(seen, id));
     if (duplicate !== undefined) {
       throw new Error(`duplicate contributor identity "${id}" matches "${duplicate}"`);
     }
@@ -327,7 +345,18 @@ function readAuditFile(auditPath, repoRoots) {
   if (auditPath === '-') {
     throw new Error('audit file must be a separate regular file, not stdin ("-")');
   }
-  const resolved = path.resolve(auditPath);
+  // Some systems expose /var, /tmp or /home via a root-owned directory link.
+  // Expand just that one hop, then check every component of its destination.
+  let resolved = path.resolve(auditPath);
+  const system = resolved.match(/^\/(var|tmp|home)\//);
+  if (system) {
+    const dir = '/' + system[1];
+    const root = fs.lstatSync('/');
+    const entry = fs.lstatSync(dir);
+    if (entry.isSymbolicLink() && entry.uid === 0 && root.uid === 0 && !(root.mode & 0o022)) {
+      resolved = path.resolve('/', fs.readlinkSync(dir), resolved.slice(dir.length + 1));
+    }
+  }
   for (const root of repoRoots) {
     if (isInside(resolved, root)) {
       throw new Error('audit file must live outside the target repository');
@@ -478,7 +507,7 @@ export function validateAuditObject(raw) {
 
   if (reviewer !== null && auditContributors !== null) {
     for (const c of auditContributors) {
-      if (sameContributor(c, reviewer)) {
+      if (contributorConflict(c, reviewer)) {
         errors.push(`reviewer "${reviewer}" overlaps contributor "${c}" (reviewer != builder)`);
       }
     }
@@ -759,7 +788,7 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
       if (validatedContributors !== null && validatedContributors.length > 0) {
         if (auditData.reviewer !== null) {
           for (const c of validatedContributors) {
-            if (sameContributor(c, auditData.reviewer)) {
+            if (contributorConflict(c, auditData.reviewer)) {
               const overlapMsg = `reviewer "${auditData.reviewer}" overlaps supplied contributor "${c}" (reviewer != builder)`;
               if (!auditErrors.some((m) => m.includes('reviewer != builder') && m.includes(auditData.reviewer))) {
                 auditErrors.push(overlapMsg);

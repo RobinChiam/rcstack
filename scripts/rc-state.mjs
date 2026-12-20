@@ -39,7 +39,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
-import { evaluateReceipt, parseAllowedPaths, sameContributor, validateContributors, validateAuditObject } from './rc-receipt.mjs';
+import { evaluateReceipt, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
   'TRIAGE',
@@ -335,7 +335,7 @@ function validateEvidence(m, bad) {
         a.base_sha !== m.base_sha || a.head_sha !== m.head_sha ||
         a.contributors.length !== m.contributors.length ||
         !m.contributors.every(c => a.contributors.some(x => sameContributor(c, x))) ||
-        m.contributors.some(c => sameContributor(c, a.reviewer))) bad('invalid stored audit');
+        m.contributors.some(c => contributorConflict(c, a.reviewer))) bad('invalid stored audit');
   }
   if (rank(m.achieved_assurance) >= 2 && (!a || a.verdict !== 'APPROVE' || a.audit_blockers !== 0)) bad('missing independent approval');
   if (m.achieved_assurance === 'A3' && (a.cross_family !== true || a.audit_majors !== 0)) bad('missing hardened approval');
@@ -354,6 +354,10 @@ function updateEvidence(m, admission, integrated, head, flags) {
       !admission.audit || rank(admission.assurance) < 2)) {
     fail('INVALID_RECOVERY', 'restoration requires a degraded task and current integrated approval');
   }
+  if (head === m.head_sha && m.audit?.verdict === 'CHANGES_REQUESTED' &&
+      !(integrated && admission.audit) && (reason || admission)) {
+    fail('OPEN_BLOCKERS', 'an adverse review requires a fresh integrated audit or a changed revision');
+  }
   if (reason) {
     m.degraded_reason = reason;
     m.degraded_single_harness = true;
@@ -368,7 +372,7 @@ function updateEvidence(m, admission, integrated, head, flags) {
   if (head !== m.head_sha) m.audit = null;
   if (!admission) return;
   const roster = admission.contributors;
-  if (integrated && admission.audit && m.contributors.some(c => sameContributor(c, admission.audit.reviewer))) {
+  if (integrated && admission.audit && m.contributors.some(c => contributorConflict(c, admission.audit.reviewer))) {
     fail('REVIEWER_CONFLICT', 'reviewer contributed to this task');
   }
   if (integrated && admission.audit && !m.contributors.every(c => roster.some(x => sameContributor(c, x)))) {

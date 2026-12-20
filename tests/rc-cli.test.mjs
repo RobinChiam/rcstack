@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { globToRegExp, parseYaml } from '../scripts/verify.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-rc-cli-'));
+const SANDBOX = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rcstack-rc-cli-'));
 
 function forceRemove(dir) {
   const walk = (p) => {
@@ -419,11 +419,11 @@ describe('rcstack gate (scripts/rc-cli.mjs)', () => {
     const auditFile = path.join(path.dirname(receiptFile), 'audit.json');
     fs.writeFileSync(auditFile, JSON.stringify({
       schema_version: 1, base_sha: baseSha, head_sha: headSha, verified_head: headSha,
-      contributors: ['writer', 'author'], reviewer: 'independent', fresh_context: true,
+      contributors: ['writer 1', 'author 1'], reviewer: 'independent 1', fresh_context: true,
       verdict: 'APPROVE', cross_family: false, audit_blockers: 0, audit_majors: 0,
     }));
     const gate = ['gate', '--repo', repo, '--min-assurance', 'A2', '--json'];
-    const proof = ['--audit', auditFile, '--contributor','author','--contributor','writer'];
+    const proof = ['--audit', auditFile, '--contributor','author 1','--contributor','writer 1'];
     const file = [...gate, '--receipt', receiptFile];
     assert.equal(runCli(cli,home,file).status, 1);
     assert.equal(runCli(cli,home,[...file,...proof]).status, 0);

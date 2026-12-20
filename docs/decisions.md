@@ -904,3 +904,11 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Review disclosure cannot authorize shipping. Require a separate exact-head decision, matching reason and unchanged disclosed evidence at the expected revision. Never waive mandatory gates.
 - **Rejected Alternative:** Reusing a generic acknowledgment flag at both transitions.
 - **Guardrail:** State and CLI tests cover stale consent, blockers, conflicting flags and unchanged assurance after acceptance.
+
+## DEC-056 — Distinguish ambiguous review identities and system path aliases
+
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Decision:** Require versioned model identities. Treat plausible shortened or suffixed identities as conflicts without accepting them as positive evidence of roster equality. Resolve only root-owned system directory aliases directly under a trusted filesystem root before applying the existing audit path checks. Keep adverse findings until a fresh audit or revision change.
+- **Rejected Alternative:** Trusting arbitrary parent symlinks or treating partial identities as proof of distinct authors.
+- **Guardrail:** Alias, file-boundary and adverse re-admission tests protect these distinctions.

@@ -414,7 +414,10 @@ The operator must obtain explicit human acceptance for that exact revision befor
 
 Keep the [reviewer's JSON summary](contracts/audit-findings.md) in a regular file outside
 the target checkout. Supply the contributor roster separately, repeating the flag for all
-authors, including committed evidence and repairs. Here the variables point to the repository,
+authors, including committed evidence and repairs. Use versioned identities. Shortened names
+and variant suffixes can disqualify a reviewer without proving a roster match. Use canonical
+paths for audit files. Only trusted root-owned system aliases for /var, /tmp or /home may
+precede the checked path. Here the variables point to the repository,
 receipt, reviewer summary, actual author identities and current revision counter.
 
 ```bash
@@ -435,7 +438,8 @@ transition. Degraded assurance stays capped at A1. Restore it only with `--resto
 alongside fresh integrated audit evidence covering all known authors on the current head.
 
 For an allowed gap, disclose it with `--ack-assurance-gap` entering AWAITING_REVIEW.
-Inspect `state show --json` for the disclosed head, revision and reason. After explicit consent
+Inspect `state show --json` for the disclosed head, revision and primary reason. The reason
+code identifies one limitation. List every missing check in the Review Map. After explicit consent
 for that exact disclosure, a permitted transition can use:
 
 ```bash
