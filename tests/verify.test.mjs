@@ -2034,6 +2034,10 @@ describe('routing reliability (DEC-043 through DEC-047)', () => {
     assert.match(publish, /explicit human authorization for the exact head, destination and action/);
     assert.match(router, /For publication, stay at review through CI and merge/);
     assert.match(publish, /one publication row.*Never log delivery a second time/);
+    assert.match(publish, /--tier` at least the delivery tier.*T3\/A3.*hardened evidence and cross-family audit/);
+    assert.match(publish, /Stop before any edit to a Tier 3 delivery.*security-critical.*fresh sign-off/);
+    assert.match(publish, /builders.*reviewers.*audit_accepted.*audit_dismissed.*empty when no new audit ran/);
+    assert.match(router, /unchanged approved Tier 3 range.*ship-and-babysit.*T3\/A3/);
   });
 
   test('a review covers all authors and the verified revision, including later fixes', () => {

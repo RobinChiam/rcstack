@@ -216,6 +216,7 @@ invokes_scripts:
 
    - **Evidence (DEC-044).** Compare final verification and fresh audit scope with the exact integrated base and head before crediting findings. Reverify and re-audit after any edit. The router performs these checks. Receipt fields are unchanged. Separate gap disclosure for review from explicit human permission to ship below the floor where allowed. Record the override and actual assurance.
    - **Publication (DEC-043).** Close each delivery once after approval. A separate publication run requires explicit authorization for the approved revision and destination. Revalidate and re-admit existing evidence against the pinned nonempty range for unchanged work. New changes invalidate approval and require full review. No fabricated diff or duplicate delivery event.
+   - **Unchanged Tier 3 publication (DEC-048).** Directly initialize publication at the higher of T2 and the approved tier, preserving the higher assurance floor. Re-admission of an unchanged, previously approved Tier 3 range retains `ship-and-babysit` at T3/A3 with all prior safeguards. This is evidence validation, not a new change to a protected path. Stop before any edit to that range and route through `security-critical` with fresh sign-off. Attribute the published range to its actual authors and reviewer, counting only new findings.
 
 ### 2.3 Nested Playbooks (`skills/rc-router/playbooks/<domain>/<playbook>.md`)
 

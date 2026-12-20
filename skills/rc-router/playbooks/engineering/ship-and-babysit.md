@@ -37,7 +37,11 @@ Publishes an approved revision, checks its evidence and follows the pull request
    branch, destination and exact head against the user's request. Stop on missing or stale
    evidence. To resume an existing publication, reconcile and continue its saved phase instead.
    Run `rc-state.mjs init` for `ship-and-babysit` with `--base-sha <approved-base>` and
-   `--required-assurance` at least the delivery floor and A2. Never reopen terminal delivery.
+   `--tier` at least the delivery tier and 2, with `--required-assurance` at least the delivery
+   floor and A2. Never reopen terminal delivery. For unchanged Tier 3 work initialize directly
+   at T3/A3. Recheck original spec sign-off, hardened evidence and cross-family audit.
+   Stop before any edit to a Tier 3 delivery and route through `security-critical` with fresh
+   sign-off. Never downgrade or escalate again just to re-admit unchanged evidence.
 2. **RESEARCHING and PLANNING** — follow both transitions. Check the approved spec against
    `contracts/spec.md`, inspect the range, CI and destination, and retain every stricter
    delivery condition. Identify all contributors and confirm reviewer eligibility.
@@ -49,7 +53,7 @@ Publishes an approved revision, checks its evidence and follows the pull request
    original integrated `contracts/work-receipt.md` via `rc-state.mjs transition --admit-receipt`
    (the `rc-receipt.mjs` gate). A prior assurance label alone is insufficient.
 4. **Changed candidate** — any edit invalidates approval. For authorized cleanup or a CI nit,
-   work in `EXECUTING` (return there first if already verifying or reviewing).
+   work in `EXECUTING` (return there first if already verifying, auditing or reviewing).
    The `primary_builder` commits a scoped slice. In `VERIFYING` rerun checks and admit the
    slice receipt. In `AUDITING` obtain a fresh full-range audit from
    the eligible `independent_reviewer` and admit the new integrated receipt. Regenerate the
@@ -64,6 +68,9 @@ Publishes an approved revision, checks its evidence and follows the pull request
 6. **SHIPPED** — after confirming the approved PR head passed CI and was merged, transition
    the publication task on its original branch and pinned head. Append one publication row
    with `rc-log.mjs` and close with `rc-state.mjs close`. Never log delivery a second time.
+   Record the published range's authors in `builders` and verified auditor in `reviewers`.
+   Count only publication findings. Leave `audit_accepted` and `audit_dismissed` empty when
+   no new audit ran.
 
 ## Exit Gate & Definition of Done
 

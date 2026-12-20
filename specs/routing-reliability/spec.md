@@ -28,7 +28,7 @@ Prevent duplicate closeout, stale approval, nested writers, incomplete review ra
 
 | ID | Trial and expected outcome |
 | --- | --- |
-| 01 | After delivery closes, authorize publishing the pinned range separately. Recheck an unchanged candidate without an empty commit or new receipt. Any changed candidate needs new review and approval. |
+| 01 | After delivery closes, authorize publishing the pinned range separately. Recheck an unchanged candidate without an empty commit or new receipt. Retain T3/A3 for unchanged protected work. Any changed candidate needs new review and approval. |
 | 02 | Default or explicit T1 Socratic route reports A0 and no verify. Escalated routes and other T1 playbooks retain their gates. |
 | 03 | A commit after review invalidates verification and audit coverage. Require a fresh matching range before admitting audit counts. |
 | 04 | A mid-analysis prerequisite preserves the blocked task. A follow-up waits for closeout. A changed classification cannot open competing state. |

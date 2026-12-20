@@ -2212,6 +2212,28 @@ describe('routing reliability handoffs', () => {
     assert.equal(ok(f, 'reconcile').state, null);
   });
 
+  test('unchanged Tier 3 publication retains its route and requires current A3 evidence', () => {
+    const f = fixture();
+    const head = commitFile(f.repo, 'auth/check.js', 'approved', 'protected delivery');
+    const receipt = writeReceipt(f, f.base, head, ['auth/check.js'], {
+      checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0,
+    });
+    let step = ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'ship-and-babysit',
+      '--tier', '3', '--required-assurance', 'A3', '--goal', 'Publish', '--base-sha', f.base);
+    for (const phase of ['RESEARCHING', 'PLANNING', 'EXECUTING', 'VERIFYING', 'AUDITING']) {
+      step = move(f, phase, step.rev);
+    }
+    const review = move(f, 'AWAITING_REVIEW', step.rev, '--admit-receipt', receipt);
+    assert.equal(review.achieved_assurance, 'A3');
+    const saved = ok(f, 'show', '--json');
+    assert.equal(saved.risk_tier, 3);
+    assert.equal(saved.required_assurance, 'A3');
+    assert.equal(saved.playbook, 'ship-and-babysit');
+    commitFile(f.repo, 'auth/check.js', 'changed', 'new candidate');
+    const stale = run(f, 'transition', '--to', 'SHIPPED', '--expected-rev', String(review.rev));
+    assert.match(stale.stderr, /ASSURANCE_GAP/);
+  });
+
   test('a second device preserves the original range through a blocked prerequisite', () => {
     const f = fixture();
     toExecuting(f);

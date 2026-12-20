@@ -164,7 +164,10 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
 
    - **Tier 3 auto-escalation:** if any path the task targets or touches matches the profile's
      `tier3_path_patterns`, the tier is 3 and the playbook is `engineering/security-critical`.
-     Re-check every Work Receipt's `files_touched` against the patterns; on a match run
+     Re-check every Work Receipt's `files_touched` against the patterns. Only for re-admission
+     of an unchanged approved Tier 3 range, retain direct `ship-and-babysit` at T3/A3 with all
+     original safeguards (DEC-048). Stop before edits and route through `security-critical` for
+     fresh sign-off. Never escalate an already Tier 3 task again. For a new match below T3 run
      `rc-state.mjs transition --escalate-tier 3`, which atomically updates committed state to
      profile `rcstack-engineering`, playbook `security-critical`, Tier 3, and floor `A3`. Reload
      that profile, its domain rules, and `engineering/security-critical` (and load them on resume),
@@ -355,7 +358,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
 - The playbook's own exit gate holds.
 - When the playbook produces a spec, the spec and the feature's documents are in its own
   directory under `specs/`, and nowhere else.
-- Achieved assurance is at least the floor, or the `ASSURANCE GAP` banner is on the Review Map and
-  in telemetry.
+- Meet the floor or disclose an allowed `ASSURANCE GAP` in the Review Map. Shipping with a gap
+  requires explicit human acceptance for that revision and `overridden: true` in required telemetry.
 - For tiers requiring a Review Map, telemetry or state, deliver the map, append the row
   with `rc-log.mjs`, and close the state as applicable.

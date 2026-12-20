@@ -840,3 +840,11 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Apply DEC-018 to the default T1/A0 Socratic session, including an explicit T1 request. Preserve the other gates and restore normal floors and verification on escalation.
 - **Rejected Alternative:** Always taking the higher tier floor or exempting arbitrary A0 playbooks.
 - **Guardrail:** CLI tests exercise default, explicit, raised and neighboring routes against the existing verifier exemption.
+
+## DEC-048 — Preserve the delivery tier when publishing unchanged work
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Use direct initialization (DEC-016) for publication at the delivery tier or higher, minimum T2. Revalidate the exact unchanged Tier 3 range at T3/A3 with its original sign-off, hardened evidence and cross-family audit. Before any edit stop and route through security-critical with new sign-off. Record identities without counting prior findings twice.
+- **Rejected Alternative:** Repeating escalation on a task already at Tier 3 would lose the publication route or fail the transition. A higher assurance floor alone does not preserve the tier.
+- **Guardrail:** Publication tests cover direct Tier 3 state, prior evidence, changed-head rejection, reviewer attribution and renewed authorization.
