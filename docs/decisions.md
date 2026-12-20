@@ -880,3 +880,27 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Keep outcome guidance in the Review Map rules, require next actions for degraded readiness and apply the promotion base even if the destination playbook is silent.
 - **Rejected Alternative:** Relying on implicit exceptions or copying drafting instructions into the human review.
 - **Guardrail:** Tests check the reusable table separately from its instructions, the degraded action list and the promotion exception.
+
+## DEC-053 — Require separate audit evidence for independent assurance
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Preserve the receipt fields. Require a matching independent JSON audit and separately supplied contributor set to exceed A1. Check revision, verdict, counts and conflicts. Only declared cross-family review can qualify for A3. The explicit CLI gate requires the current head.
+- **Rejected Alternative:** Trusting counts alone or running commands taken from receipts.
+- **Guardrail:** Receipt and CLI tests cover absent, malformed, stale and overlapping evidence and file and stdin inputs.
+
+## DEC-054 — Persist effective review status across interruptions
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Store contributors, validated audit summary and degraded reason in version 2 task state. Read v1 history without writing and cap historical credit pending fresh review. Restore degraded runs only with explicit current integrated review.
+- **Rejected Alternative:** Assuming a resumed device has the original reviewer or rewriting prior commits.
+- **Guardrail:** State fixtures exercise migration, roster omissions, restart, recovery, races and rollback.
+
+## DEC-055 — Separate disclosure from acceptance
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** Review disclosure cannot authorize shipping. Require a separate exact-head decision, matching reason and unchanged disclosed evidence at the expected revision. Never waive mandatory gates.
+- **Rejected Alternative:** Reusing a generic acknowledgment flag at both transitions.
+- **Guardrail:** State and CLI tests cover stale consent, blockers, conflicting flags and unchanged assurance after acceptance.

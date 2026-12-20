@@ -67,3 +67,28 @@ APPROVE | CHANGES_REQUESTED
 - One audit has one reviewer. A fallback reviewer replaces an unreachable primary; it is never
   added as a second opinion.
 - The reviewer does not modify files. Fixes go back through `EXECUTING` to a builder.
+
+## Machine-readable summary
+
+The reviewer supplies a separate strict JSON object outside the target repository alongside
+the human findings. Include exactly these fields. Replace placeholders with actual values.
+
+```json
+{
+  "schema_version": 1,
+  "base_sha": "<full reviewed base>",
+  "head_sha": "<full reviewed head>",
+  "verified_head": "<same full head>",
+  "contributors": ["<author identity>"],
+  "reviewer": "<independent identity>",
+  "fresh_context": true,
+  "verdict": "APPROVE",
+  "audit_blockers": 0,
+  "audit_majors": 0,
+  "cross_family": true
+}
+```
+
+Declare cross-family only with evidence. Use nonnegative integer open counts, the actual
+verdict and all committed authors. The router independently supplies that roster. Never
+credit overlap through aliases or effort suffixes. A missing record cannot earn A2 or A3.

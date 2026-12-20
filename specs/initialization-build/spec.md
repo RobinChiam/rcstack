@@ -113,7 +113,7 @@ rcstack-beta/
     ├── .git/
     ├── state/
     │   └── <repo-slug>/
-    │       └── <branch-slug>.md                # Ephemeral Active Task State (schema_version: 1, deleted on ship)
+    │       └── <branch-slug>.md                # Ephemeral Active Task State (schema_version: 2, deleted on ship)
     └── telemetry.jsonl                         # Append-only local performance log across all repos
 ```
 
@@ -214,7 +214,7 @@ invokes_scripts:
    - **Receipt Admission:** Every Tier 2–3 subagent Work Receipt MUST pass `scripts/rc-receipt.mjs` before admission into state or the Review Map.
    - **Assurance Shipping Invariant:** Target `Achieved Assurance >= Required Assurance(Risk Tier)`. If a repo lacks checks to reach the floor, NEVER fake confidence — surface an explicit **`ASSURANCE GAP`** banner on the Review Map and log it to telemetry.
 
-   - **Evidence (DEC-044).** Compare final verification and fresh audit scope with the exact integrated base and head before crediting findings. Reverify and re-audit after any edit. The router performs these checks. Receipt fields are unchanged. Separate gap disclosure for review from explicit human permission to ship below the floor where allowed. Record the override and actual assurance.
+   - **Evidence (DEC-044).** Compare final verification and fresh audit scope with the exact integrated base and head before crediting findings. Reverify and re-audit after any edit. The router supplies independent evidence for deterministic validation. Receipt fields are unchanged. Separate gap disclosure for review from explicit human permission to ship below the floor where allowed. Record the override and actual assurance.
    - **Publication (DEC-043).** Close each delivery once after approval. A separate publication run requires explicit authorization for the approved revision and destination. Revalidate and re-admit existing evidence against the pinned nonempty range for unchanged work. New changes invalidate approval and require full review. No fabricated diff or duplicate delivery event.
    - **Unchanged Tier 3 publication (DEC-048).** Directly initialize publication at the higher of T2 and the approved tier, preserving the higher assurance floor. Re-admission of an unchanged, previously approved Tier 3 range retains `ship-and-babysit` at T3/A3 with all prior safeguards. This is evidence validation, not a new change to a protected path. Stop before any edit to that range and route through `security-critical` with fresh sign-off. Attribute the published range to its actual authors and reviewer, counting only new findings.
 
@@ -357,7 +357,7 @@ Assurance is **mechanically derived from evidence**, never LLM self-rated confid
 7. **Evergreen Repo Truth (`docs/decisions.md`):**
    Every entry MUST include `Date`, `Status`, `Decision`, **`Rejected Alternative`**, and **`Guardrail`**.
 8. **Ephemeral Active Task State (`~/.rcstack/runtime/state/<repo-slug>/<branch-slug>.md`):**
-   YAML frontmatter (`schema_version: 1`, `rev`, `repo`, `branch`, `profile`, `playbook`, `risk_tier`, `required_assurance`, `achieved_assurance`, `phase`, `base_sha`, `head_sha`, `verify_attempts`, `updated_at`) + Markdown body (`Active Goal`, `Admitted Receipts`, `Next Step`, `Open Blockers`). Mutated **exclusively** by `scripts/rc-state.mjs`.
+   YAML frontmatter (`schema_version: 2`, `rev`, `repo`, `branch`, `profile`, `playbook`, `risk_tier`, `required_assurance`, `achieved_assurance`, `phase`, `base_sha`, `head_sha`, `verify_attempts`, `updated_at`) + Markdown body (`Active Goal`, `Admitted Receipts`, `Next Step`, `Open Blockers`). Mutated **exclusively** by `scripts/rc-state.mjs`.
 
 ---
 
@@ -386,12 +386,18 @@ Atomic single-writer state mutator + local shadow git controller (`--runtime-dir
 - Acquires an atomic lock (`mkdir` or exclusive `O_CREAT|O_EXCL` lockfile with stale-lock check), verifies optimistic revision (`--expected-rev N`), writes temp file + atomic `rename`, increments `rev: N -> N+1`, and creates a local shadow git commit (`state(<repo>/<branch>): <OLD_PHASE> -> <NEW_PHASE> (rev <N>, <Ax>)`).
 - Subcommands: `init`, `transition` (where `--escalate-tier 3` atomically sets `profile: rcstack-engineering`, `playbook: security-critical`, `risk_tier: 3`, and `required_assurance: A3` in one shadow commit while preserving the first `escalated_from_tier`; lower-tier escalations and direct Tier 3 `init` retain their selected route; legacy committed states with `risk_tier: 3` and `escalated_from_tier` present the effective route on `show` without writing, persist it on the next successful mutation, and roll back failed commits to the original committed bytes), `show`, `reconcile` (compares state `head_sha` against live repo `git status`/`git rev-parse HEAD` — reporting drift where git beats state), `close` (`git rm` state file + commit on `SHIPPED`).
 
+#### Deterministic enforcement (DEC-053 through DEC-055)
+
+Apply the approved interfaces in `specs/deterministic-enforcement/spec.md`. Direct receipts, state admission and CLI gate share validation. Keep the 11 receipt fields. With no separate audit, cap at A1 and expose no independent counts. With one, require the exact resolved range, matching verified head, counts, verdict, fresh independent reviewer and separate matching contributor roster. Reject malformed evidence. A3 requires affirmative cross-family evidence as well as hardened checks. The explicit CLI gate requires current HEAD.
+
+Persist aggregate contributors, validated audit summary, degraded reason and gap disposition in v2 state. Read v1 without rewriting history, exposing original credit separately and capping effective assurance at A1 until revalidation. Upgrade on successful mutation only. Recovery requires explicit restoration and current full review. Disclosure at review and revision-specific human acceptance at shipping are separate. Reject replay, dirty trees, blockers and mandatory-gate overrides. Retain measured assurance. Declarations do not authenticate people or prove execution.
+
 ### 5.3 `scripts/rc-receipt.mjs`
 4-point deterministic Work Receipt admission gate (`--receipt <file|->`, `--repo <path>`, optional `--allowed-paths <glob,glob>`):
 1. **Schema Completeness:** All required fields present and typed correctly.
 2. **Git Boundary & Cleanliness:** Verifies `git diff --name-only <base_sha>..<head_sha>` exactly matches `files_touched`, every touched file is within `--allowed-paths` (when provided), and working tree is clean (`git status --porcelain` empty).
 3. **Command Proof:** `verify_cmd` non-empty and `verify_exit_code === 0`.
-4. **Mechanical Assurance Tagging:** Computes `A0` / `A1` / `A2` / `A3` strictly from verified evidence (`verify_exit_code === 0`, `checks_passed`, `audit_blockers`, `audit_majors`) and prints structured JSON admission output; exits `0` on `ADMITTED`, `1` on `REJECTED` with exact failure reasons.
+4. **Mechanical Assurance Tagging:** Computes `A0` / `A1` / `A2` / `A3` from verified receipt and matching audit evidence (DEC-053) and prints structured JSON admission output; exits `0` on `ADMITTED`, `1` on `REJECTED` with exact failure reasons.
 
 ### 5.4 `scripts/rc-log.mjs`
 Validates a JSON telemetry payload (`--json '<payload>'` or `stdin`) against `contracts/telemetry-event.schema.json` (plus rejects self-review where `reviewers` overlaps `builders` unless independent multi-builder cross-review covers every builder on a non-degraded non-consensus run, rejects any `degraded_single_harness: true` row with non-empty `reviewers`, non-empty `audit_accepted`/`audit_dismissed`, or `achieved_assurance` above `A1`, and rejects unaudited `A2`/`A3` rows) and appends one compact JSONL line to `<runtime-dir>/telemetry.jsonl` (`--file <path>` override, `--dry-run` supported). For `consensus` (`DEC-035`), it additionally rejects fewer than three identity-distinct `builders`, rejects any non-degraded audited row whose `reviewers.length !== 1`, and rejects any `builders`/`reviewers` overlap (preserving the existing degraded exception of `reviewers: []`, empty audit counts, and `achieved_assurance` at most `A1`); these checks validate declared contributor identities and audit separation without claiming to prove live subagent execution, seat occupancy, or round blindness.

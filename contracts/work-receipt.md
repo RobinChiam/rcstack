@@ -56,7 +56,7 @@ runtime proof.
 ## Admission
 
 ```bash
-node scripts/rc-receipt.mjs --receipt <file|-> --repo <path> [--allowed-paths <glob,glob>]
+node scripts/rc-receipt.mjs --receipt <file|-> --repo <path> [--allowed-paths <glob,glob>] [--contributor <identity> ...] [--audit <file>]
 ```
 
 1. **Schema completeness** — every field present and correctly typed.
@@ -70,8 +70,8 @@ node scripts/rc-receipt.mjs --receipt <file|-> --repo <path> [--allowed-paths <g
 | :--- | :--- |
 | `A0` | admitted, but `mechanical` did not pass |
 | `A1` | `mechanical` |
-| `A2` | `A1` + `behavioral` + `audit_blockers` is `0` |
-| `A3` | `A2` + `hardened` + `audit_majors` is `0` |
+| `A2` | `A1` + `behavioral` + validated independent approval + `audit_blockers` is `0` |
+| `A3` | `A2` + `hardened` + confirmed cross-family review + `audit_majors` is `0` |
 
 The gate prints JSON and exits `0` on `ADMITTED`, `1` on `REJECTED` with every failure reason.
 
@@ -83,7 +83,9 @@ The gate prints JSON and exits `0` on `ADMITTED`, `1` on `REJECTED` with every f
 - Before using independent findings, the router matches the audit's `diff_scope` with
   `base_sha..head_sha`, checks every contributor against the reviewer, and confirms that
   verification ran on that head. Missing or stale evidence leaves both audit counts null.
-  These checks happen before admission. The script validates recorded fields, not audit provenance.
+  Supply the separate JSON audit and repeat `--contributor` for each actual author.
+  Without the audit, legacy counts are ignored and assurance cannot exceed A1. Invalid supplied
+  evidence rejects admission. The script checks declarations but cannot prove execution.
 - Never write `0` for an audit that did not happen, and never list a check class that did not run.
 - A **slice** receipt covers one slice's commits. An **integrated** receipt runs from the task's
   base commit to the current `HEAD`, and is the only kind that sets a task's achieved assurance.
