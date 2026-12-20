@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reload the domain rules, applicable specs and local profile at each handoff. If classification changes the domain, check the new context and tier before choosing models, even when both tasks require the same assurance (`DEC-041`, `DEC-042`).
+
 - Route each independently checkable outcome in one request through its own playbook: a compact chat plan (ID, outcome, provisional playbook, tier/floor, prerequisites, completion condition) without an extra approval step, a single-outcome fast path, one task at a time with per-task live resolution, gates and escalation, no inherited assurance or authorization, explicit missing/partial/blocked/refused reporting, refusals never retried as outages, and a chat-only plan with no queue persistence (`DEC-040`).
 
 ## 0.3.6 — 2026-12-09

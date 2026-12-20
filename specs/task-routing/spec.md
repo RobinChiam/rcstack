@@ -26,7 +26,7 @@ limitations forward. At a pause or finish compare the original outcomes with sta
 
 | Slice | Owns | Depends on | Capability |
 | --- | --- | --- | --- |
-| S1 | `specs/task-routing/spec.md`, `specs/task-routing/research-brief.md`, `specs/initialization-build/spec.md` §2.2, `docs/decisions.md` DEC-040 and DEC-041, `skills/rc-router/SKILL.md`, `README.md`, `CHANGELOG.md`, `tests/verify.test.mjs` | None | primary_builder |
+| S1 | `specs/task-routing/spec.md`, `specs/task-routing/research-brief.md`, `specs/initialization-build/spec.md` §2.2, `docs/decisions.md` DEC-040 through DEC-042, `skills/rc-router/SKILL.md`, `README.md`, `CHANGELOG.md`, `tests/verify.test.mjs` | None | primary_builder |
 
 ## Failure Modes
 
@@ -37,7 +37,7 @@ limitations forward. At a pause or finish compare the original outcomes with sta
 ## Acceptance Criteria
 
 - A single fix with tests retains its original route. Multiple deliverables receive individual routes even across domains.
-- Recheck each route at dispatch. A T3 discovery triggers escalation and sign-off. No task inherits another's assurance or authorization.
+- Recheck each route at dispatch. A domain change requires fresh context and tier checks before model selection. A T3 discovery triggers escalation and sign-off. No task inherits another's assurance or authorization.
 - Complete stateful approval and closeout before advancing. Do not silently abandon work. Carry only the evidence and context needed for the next outcome.
 - Report missing, partial, blocked or refused outcomes explicitly. Independent tasks can proceed only when permitted and no active task holds the branch.
 - Document the behavior, worked example and persistence limit. Keep the system spec and DEC-040 aligned.

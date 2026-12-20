@@ -6,8 +6,8 @@ Let one person request several outcomes without choosing the workflows or assign
 
 ## Grounded Facts
 
-- The router currently maps a whole request to one playbook, even though a completed visual can require a handoff (`skills/rc-router/SKILL.md:23`, `skills/rc-router/SKILL.md:132` at v0.3.6).
-- Feature research, tests and review already belong to one delivery workflow (`skills/rc-router/playbooks/engineering/feature-build.md:40`). Separate outcomes need different treatment from those phases.
+- The router currently maps a whole request to one playbook, even though a completed visual can require a handoff (`skills/rc-router/SKILL.md:23`, `skills/rc-router/SKILL.md:147` at v0.3.6).
+- Feature research, tests and review already belong to one delivery workflow (`skills/rc-router/playbooks/engineering/feature-build.md:41`). Separate outcomes need different treatment from those phases.
 - The CLI accepts an already chosen playbook (`scripts/rc-cli.mjs:197`). The active state belongs to a repository and branch (`scripts/rc-state.mjs:248`), and evidence applies to one base through the current head (`scripts/rc-state.mjs:841`).
 
 ## Constraints
@@ -34,3 +34,4 @@ Use these as dry runs. Compare the route and stopping point with the expected re
 | Explain a change, then modify the installer. | The explanation grants no permission to bypass `engineering/security-critical` T3/A3 and human spec sign-off. |
 | A provider refuses the first task. | Report the limitation and hold dependents. Do not retry a refusal as an outage or mark the request complete. |
 | Resume on another device with a different model catalogue. | Reconcile available state and Git, confirm any missing plan and resolve roles locally. Never infer completion from a proposed route. |
+| A provisional research task turns out to require a finished interactive comparison instead of a written report. | Change from `research/research-report` T2/A2 to `engineering/artifact-build` T2/A2. Reload engineering context, check the tier and floor, then resolve models before dispatch. |

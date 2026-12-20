@@ -98,8 +98,10 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
    - **Dispatch one task at a time.** Each task runs exactly one playbook. Split the request
      once. For each row, reload step 1 with the task's domain rules, profile and applicable specs.
      Reconcile Git and state. Update the remaining plan if the evidence changes it. At dispatch, run steps
-     2-4 again for that task on this device without repeating the split. Use the live catalog and apply
-     its own gates, escalation, review, receipts, and evidence boundary. A Tier 3 match escalates
+     2-4 again for that task on this device without repeating the split. If step 2 changes the
+     domain, reload step 1 for the new domain and recheck the tier and floor before resolving
+     models in step 3. Use the live catalog and apply the task's own gates, escalation, review,
+     receipts, and evidence boundary. A Tier 3 match escalates
      that task and keeps its human sign-off. No task inherits another's assurance, approval, or
      authorization, and an earlier task never relaxes a later task's gates. Start a task only when
      every prerequisite met its completion condition and the previous stateful task finished its

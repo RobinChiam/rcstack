@@ -1923,6 +1923,17 @@ describe('one playbook per task (DEC-040)', () => {
     assert.match(router, /only when the human permits it and no active state holds this repository and branch/);
   });
 
+  test('a domain change refreshes the final profile before model selection even at the same tier', () => {
+    const router = collapse(readSource('skills/rc-router/SKILL.md'));
+    const dispatch = router.slice(router.indexOf('Dispatch one task'), router.indexOf('Partial results and refusals'));
+    const spec = readSource(SYSTEM_SPEC);
+    const section = collapse(spec.slice(spec.indexOf('### 2.2 '), spec.indexOf('### 2.3 ')));
+    for (const instructions of [dispatch, section]) {
+      assert.match(instructions, /If step 2 changes the domain, reload step 1 for the new domain and recheck the tier and floor before resolving models in step 3/);
+    }
+    assert.deepEqual(playbookMeta('research/research-report'), playbookMeta('engineering/artifact-build'));
+  });
+
   test('router reports partial work, separates refusal from outage, and persists no queue', () => {
     const router = collapse(readSource('skills/rc-router/SKILL.md'));
     assert.match(router, /hold its dependents, and never mark the request complete or silently drop a task/);
@@ -1957,6 +1968,12 @@ describe('one playbook per task (DEC-040)', () => {
     const changelog = readSource('CHANGELOG.md');
     const unreleased = changelog.slice(changelog.indexOf('## Unreleased'), changelog.indexOf('\n## ', changelog.indexOf('## Unreleased') + 1));
     assert.match(unreleased, /DEC-040/);
+    for (const id of ['DEC-041', 'DEC-042']) {
+      const entry = decisions.split(/^## /m).find((heading) => heading.startsWith(id + ' '));
+      assert.ok(entry, id + ' exists');
+      assert.match(entry, /\*\*Date:\*\* 2026-12-20/);
+      assert.ok(unreleased.includes(id), id + ' is in the changelog');
+    }
   });
 
   test('README worked example routes match real playbook metadata and dependencies', () => {

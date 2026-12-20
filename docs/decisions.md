@@ -788,3 +788,15 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   rules to a study task or missing a spec added by the preceding task.
 - **Guardrail:** The router contract tests check that context loading precedes per-task
   classification and that dispatch does not recursively split an existing row.
+
+## DEC-042 — Resolve models against the final domain
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Decision:** When classification changes a provisional domain, reload the selected
+  domain's context and check its tier and assurance floor before choosing models.
+  This applies even when the tier stays the same.
+- **Rejected Alternative:** Reloading only on Tier 3 escalation leaves a research task
+  reclassified as an engineering deliverable at Tier 2 using the wrong profile.
+- **Guardrail:** The router and system spec tests require the reload before model resolution.
+  The routing trials cover a same-tier change from research to engineering.
