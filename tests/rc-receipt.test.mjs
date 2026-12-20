@@ -1006,6 +1006,7 @@ describe('audit evidence trust boundary and hardened checks', () => {
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit(Buffer.from(`${validBody}\0`)), contributors: ['Claude Opus 5.5'] }), /without NUL bytes/);
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit(Buffer.from([0xff, 0xfe, 0xfd])), contributors: ['Claude Opus 5.5'] }), /not valid UTF-8/);
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit('schema_version: 1\n'), contributors: ['Claude Opus 5.5'] }), /not valid JSON/);
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit('null'), contributors: ['writer'] }), /must be a JSON object/);
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit('[]'), contributors: ['Claude Opus 5.5'] }), /must be a JSON object/);
 
     const dupKeyJson = `{"schema_version":1,"base_sha":"${f.base}","head_sha":"${f.head}","verified_head":"${f.head}","contributors":["Claude Opus 5.5"],"reviewer":"Gemini 4 Neon","fresh_context":true,"verdict":"CHANGES_REQUESTED","verdict":"APPROVE","audit_blockers":0,"audit_majors":0,"cross_family":true}`;

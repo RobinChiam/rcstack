@@ -39,7 +39,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
-import { evaluateReceipt, parseAllowedPaths } from './rc-receipt.mjs';
+import { evaluateReceipt, parseAllowedPaths, sameContributor, validateContributors, validateAuditObject } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
   'TRIAGE',
@@ -285,13 +285,170 @@ function normalizeLoadedState(state) {
   return true;
 }
 
+// V2 stores structured fields as quoted JSON scalars in the existing strict frontmatter.
+// Reads project v1 into an effective view. Only a successful transition commits that view.
+const STRUCTURED = ['contributors', 'audit', 'gap'];
+const DEGRADATION = ['single-harness', 'no-reviewer', 'legacy-unknown'];
+const evidenceFields = ['degraded_single_harness', 'degraded_reason', 'historical_assurance',
+  'overridden', ...STRUCTURED];
+
+function initialEvidence(reason = null) {
+  if (reason !== null && !DEGRADATION.includes(reason)) fail('USAGE', 'unknown --degraded-reason');
+  return { degraded_single_harness: reason !== null, degraded_reason: reason,
+    historical_assurance: null, overridden: false, contributors: [], audit: null, gap: null };
+}
+
+function capped(level) {
+  return rank(level) > 1 ? 'A1' : level;
+}
+
+function evidenceSummary(meta) {
+  return Object.fromEntries(evidenceFields.map((k) => [k, meta[k]]));
+}
+
+function migrate(meta) {
+  if (meta.schema_version !== 1) return false;
+  const prior = meta.achieved_assurance;
+  Object.assign(meta, initialEvidence('legacy-unknown'), {
+    historical_assurance: prior, achieved_assurance: capped(prior), schema_version: 2,
+  });
+  return true;
+}
+
+function validateEvidence(m, bad) {
+  try {
+    for (const k of STRUCTURED) {
+      if (typeof m[k] !== 'string') bad('expected a JSON string for ' + k);
+      m[k] = JSON.parse(m[k]);
+    }
+    if (!Array.isArray(m.contributors)) bad('invalid contributors');
+    if (m.contributors.length) validateContributors(m.contributors);
+  } catch (err) {
+    bad('invalid evidence: ' + err.message);
+  }
+  if (m.historical_assurance !== null && !ASSURANCE_LEVELS.includes(m.historical_assurance)) bad('invalid history');
+  if (m.degraded_reason !== null && !DEGRADATION.includes(m.degraded_reason)) bad('invalid degraded reason');
+  if (m.degraded_single_harness !== (m.degraded_reason !== null)) bad('inconsistent degradation');
+  const a = m.audit;
+  if (a !== null) {
+    if (validateAuditObject(a).errors.length || m.degraded_single_harness ||
+        a.base_sha !== m.base_sha || a.head_sha !== m.head_sha ||
+        a.contributors.length !== m.contributors.length ||
+        !m.contributors.every(c => a.contributors.some(x => sameContributor(c, x))) ||
+        m.contributors.some(c => sameContributor(c, a.reviewer))) bad('invalid stored audit');
+  }
+  if (rank(m.achieved_assurance) >= 2 && (!a || a.verdict !== 'APPROVE' || a.audit_blockers !== 0)) bad('missing independent approval');
+  if (m.achieved_assurance === 'A3' && (a.cross_family !== true || a.audit_majors !== 0)) bad('missing hardened approval');
+  if (m.gap && rank(m.achieved_assurance) >= rank(m.required_assurance)) bad('gap must be below floor');
+  if (m.overridden !== (m.gap?.status === 'accepted')) bad('invalid override');
+  if (m.gap !== null && (!m.gap || m.gap.rev !== m.rev ||
+      m.phase !== (m.overridden ? 'SHIPPED' : 'AWAITING_REVIEW') ||
+      m.gap.status !== (m.overridden ? 'accepted' : 'disclosed') ||
+      !matchesGap(m, m.gap))) bad('stale gap');
+}
+
+function updateEvidence(m, admission, integrated, head, flags) {
+  const reason = flags['--degraded-reason'];
+  const restore = flags['--restore-review'];
+  if (restore && (reason || !m.degraded_single_harness || !integrated ||
+      !admission.audit || rank(admission.assurance) < 2)) {
+    fail('INVALID_RECOVERY', 'restoration requires a degraded task and current integrated approval');
+  }
+  if (reason) {
+    m.degraded_reason = reason;
+    m.degraded_single_harness = true;
+    m.achieved_assurance = capped(m.achieved_assurance);
+    m.audit = null;
+  }
+  if (restore) {
+    m.degraded_single_harness = false;
+    m.degraded_reason = null;
+  }
+  if (m.degraded_single_harness && admission?.audit) fail('DEGRADED', 'use --restore-review with integrated evidence');
+  if (head !== m.head_sha) m.audit = null;
+  if (!admission) return;
+  const roster = admission.contributors;
+  if (integrated && admission.audit && m.contributors.some(c => sameContributor(c, admission.audit.reviewer))) {
+    fail('REVIEWER_CONFLICT', 'reviewer contributed to this task');
+  }
+  if (integrated && admission.audit && !m.contributors.every(c => roster.some(x => sameContributor(c, x)))) {
+    fail('MISSING_CONTRIBUTOR', 'integrated audit omits a known contributor');
+  }
+  for (const c of roster) {
+    if (!m.contributors.some(x => sameContributor(c, x))) {
+      m.contributors.push(c);
+      m.audit = null;
+      m.achieved_assurance = capped(m.achieved_assurance);
+    }
+  }
+  if (integrated) {
+    m.audit = admission.audit;
+    m.achieved_assurance = admission.assurance;
+  }
+}
+
+function gapFields(m) {
+  const level = m.achieved_assurance;
+  const reason = m.degraded_reason ?? (!m.audit ? 'missing-review' :
+    level === 'A2' && !m.audit.cross_family ? 'missing-cross-family' :
+    level === 'A2' && m.audit.audit_majors ? 'open-majors' :
+    level === 'A0' ? 'missing-mechanical' : level === 'A1' ? 'missing-behavioral' : 'missing-hardened');
+  return { base_sha: m.base_sha, head_sha: m.head_sha, required: m.required_assurance, achieved: level, reason };
+}
+
+function matchesGap(m, gap) {
+  return Object.entries(gapFields(m)).every(([key, value]) => gap[key] === value);
+}
+
+function reviewGate(m, state, id, flags) {
+  const to = flags['--to'];
+  const ack = flags['--ack-assurance-gap'];
+  const accept = flags['--accept-gap-for'];
+  const reason = flags['--gap-reason'];
+  const previous = m.gap;
+  m.gap = null; // every intervening revision invalidates disclosure
+  if (ack && to !== 'AWAITING_REVIEW') fail('USAGE', '--ack-assurance-gap only discloses a gap at review');
+  if ((accept !== undefined || reason !== undefined) && (to !== 'SHIPPED' || !accept || !reason)) {
+    fail('USAGE', 'shipping a gap needs both --accept-gap-for and --gap-reason');
+  }
+  if (to !== 'AWAITING_REVIEW' && to !== 'SHIPPED') return '';
+  if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
+  const open = state.blockers.filter(b => !b.startsWith(BLOCKED_TAG));
+  if (open.length) fail('OPEN_BLOCKERS', open.length + ' open blocker(s) remain');
+  if (m.audit && (m.audit.audit_blockers || m.audit.verdict !== 'APPROVE' ||
+      (m.risk_tier === 3 && m.audit.audit_majors))) fail('OPEN_BLOCKERS', 'ASSURANCE_GAP: audit findings prevent approval');
+  if (rank(m.achieved_assurance) >= rank(m.required_assurance)) {
+    if (ack || accept) fail('USAGE', 'no assurance gap to acknowledge');
+    return '';
+  }
+  const levels = 'achieved ' + m.achieved_assurance + ' < required ' + m.required_assurance;
+  if (to === 'AWAITING_REVIEW' && ack) {
+    m.gap = { ...gapFields(m), rev: m.rev + 1, status: 'disclosed' };
+    return 'ASSURANCE GAP acknowledged entering AWAITING_REVIEW: ' + levels;
+  }
+  if (to === 'SHIPPED' && accept) {
+    if (!previous || previous.status !== 'disclosed' || previous.rev !== m.rev ||
+        !matchesGap(m, previous) || accept !== id.head || previous.reason !== reason) {
+      fail('STALE_GAP', 'acceptance must match the disclosed revision, head and reason');
+    }
+    if (!m.audit || m.achieved_assurance === 'A0' || m.risk_tier === 3 || ['artifact-build','consensus','ship-and-babysit'].includes(m.playbook)) {
+      fail('MANDATORY_GATE', 'required review or delivery gates cannot be waived');
+    }
+    m.gap = { ...previous, rev: m.rev + 1, status: 'accepted' };
+    m.overridden = true;
+    return 'ASSURANCE GAP accepted for ' + id.head + ' (' + reason + '): ' + levels;
+  }
+  fail('ASSURANCE_GAP', 'achieved ' + m.achieved_assurance + ' is below the required ' + m.required_assurance);
+}
+
 function validateMeta(meta) {
   const bad = (msg) => fail('CORRUPT_STATE', `state file frontmatter: ${msg}`);
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) bad('not a mapping');
-  if (meta.schema_version !== 1) bad(`unsupported schema_version ${JSON.stringify(meta.schema_version)} (expected 1)`);
-  for (const key of META_FIELDS) if (!Object.hasOwn(meta, key)) bad(`missing "${key}"`);
+  if (![1, 2].includes(meta.schema_version)) bad(`unsupported schema_version ${JSON.stringify(meta.schema_version)} (expected 1 or 2)`);
+  const fields = meta.schema_version === 1 ? META_FIELDS : [...META_FIELDS, ...evidenceFields];
+  for (const key of fields) if (!Object.hasOwn(meta, key)) bad(`missing "${key}"`);
   for (const key of Object.keys(meta)) {
-    if (!META_FIELDS.includes(key) && !OPTIONAL_META.includes(key)) bad(`unknown key "${key}"`);
+    if (!fields.includes(key) && !OPTIONAL_META.includes(key)) bad(`unknown key "${key}"`);
   }
   const int = (key, min, max = Number.MAX_SAFE_INTEGER) => {
     if (!Number.isInteger(meta[key]) || meta[key] < min || meta[key] > max) bad(`"${key}" must be an integer in ${min}..${max}`);
@@ -318,6 +475,7 @@ function validateMeta(meta) {
   } else if (meta.blocked_from !== undefined) {
     bad('"blocked_from" is only valid while the phase is BLOCKED');
   }
+  if (meta.schema_version === 2) validateEvidence(meta, bad);
   if (meta.escalated_from_tier !== undefined) int('escalated_from_tier', 0, 3);
 }
 
@@ -348,9 +506,10 @@ export function parseState(text) {
 export function renderState(state) {
   const { meta } = state;
   const out = ['---'];
-  for (const key of [...META_FIELDS, ...OPTIONAL_META]) {
+  for (const key of [...META_FIELDS, ...OPTIONAL_META, ...evidenceFields]) {
     if (meta[key] === undefined) continue;
-    out.push(`${key}: ${typeof meta[key] === 'string' ? JSON.stringify(meta[key]) : meta[key]}`);
+    const value = STRUCTURED.includes(key) ? JSON.stringify(meta[key]) : meta[key];
+    out.push(`${key}: ${JSON.stringify(value)}`);
   }
   const list = (entries) => (entries.length > 0 ? entries.map((e) => `- ${e}`) : [NONE]);
   out.push(
@@ -634,7 +793,8 @@ function loadState(ctx) {
   if (state.meta.repo !== ctx.id.name || state.meta.branch !== ctx.id.branch) {
     fail('SLUG_COLLISION', `${ctx.rel} belongs to ${state.meta.repo}/${state.meta.branch}, not ${ctx.id.name}/${ctx.id.branch}`);
   }
-  const normalized = normalizeLoadedState(state);
+  const migrated = migrate(state.meta);
+  const normalized = normalizeLoadedState(state) || migrated;
   return { state, text: normalized ? renderState(state) : committed, committedText: committed };
 }
 
@@ -672,6 +832,7 @@ function summary(command, state, shadowCommit) {
     achieved_assurance: m.achieved_assurance,
     head_sha: m.head_sha,
     verify_attempts: m.verify_attempts,
+    ...evidenceSummary(m),
     shadow_commit: shadowCommit,
   };
 }
@@ -701,6 +862,7 @@ function cmdInit(flags) {
   if (rank(required) < rank(floor)) {
     fail('USAGE', `--required-assurance ${required} is below the floor ${floor} for ${playbook.name} at Tier ${tier}; a floor can be raised, never lowered`);
   }
+  const evidence = initialEvidence(flags['--degraded-reason']);
   const goal = oneLine(flags['--goal'], '--goal');
   const ctx = context(flags);
   if (flags['--base-sha'] !== undefined) resolveCommit(ctx.id.top, flags['--base-sha'], '--base-sha');
@@ -716,7 +878,8 @@ function cmdInit(flags) {
     }
     const state = {
       meta: {
-        schema_version: 1,
+        schema_version: 2,
+        ...evidence,
         rev: 1,
         repo: ctx.id.name,
         branch: ctx.id.branch,
@@ -737,8 +900,10 @@ function cmdInit(flags) {
       blockers: [],
     };
     fs.mkdirSync(path.dirname(ctx.file), { recursive: true });
+    const candidate = renderState(state);
+    parseState(candidate);
     held();
-    writeAtomic(ctx.file, renderState(state));
+    writeAtomic(ctx.file, candidate);
     let sha;
     try {
       sha = commitPath(ctx, subject(state.meta, 'NONE', 'TRIAGE'));
@@ -761,7 +926,16 @@ function cmdTransition(flags) {
   if (flags['--expected-rev'] === undefined) fail('USAGE', 'transition needs --expected-rev <N>');
   const to = flags['--to'];
   if (to !== undefined && !PHASES.includes(to)) fail('USAGE', `--to must be one of ${PHASES.join(', ')}`);
-  const updates = ['--admit-receipt', '--next', '--blocker', '--resolve-blockers', '--escalate-tier'];
+  const restoring = flags['--restore-review'];
+  const degrading = flags['--degraded-reason'] !== undefined;
+  if (degrading) initialEvidence(flags['--degraded-reason']);
+  const evidenceInput = ['--audit', '--contributor', '--restore-review'].some(k => flags[k] !== undefined);
+  if (evidenceInput && !flags['--admit-receipt']) fail('USAGE', 'evidence requires --admit-receipt');
+  if (degrading && (restoring || flags['--audit'] !== undefined)) fail('USAGE', 'conflicting degraded and audited input');
+  if (to === 'SHIPPED' && ['--resolve-blockers','--blocker','--admit-receipt','--degraded-reason','--escalate-tier'].some(k => flags[k] !== undefined)) {
+    fail('USAGE', 'shipping cannot change the reviewed evidence or resolve blockers');
+  }
+  const updates = ['--degraded-reason', '--admit-receipt', '--next', '--blocker', '--resolve-blockers', '--escalate-tier'];
   if (to === undefined && !updates.some((f) => flags[f] !== undefined)) {
     fail('USAGE', `transition needs --to <PHASE> or an update (${updates.join(', ')})`);
   }
@@ -794,7 +968,8 @@ function cmdTransition(flags) {
   return withLock(ctx, flags, (held) => {
     let admission = null;
     if (receiptText !== null) {
-      admission = evaluateReceipt({ receiptText, repo: ctx.id.top, allowedPaths });
+      admission = evaluateReceipt({ receiptText, repo: ctx.id.top, allowedPaths,
+        auditPath: flags['--audit'] ?? null, contributors: flags['--contributor'] ?? [] });
       if (admission.status !== 'ADMITTED') {
         console.log(JSON.stringify(admission, null, 2));
         fail('RECEIPT_REJECTED', `the Work Receipt did not pass the admission gate:\n  - ${admission.reasons.join('\n  - ')}`);
@@ -810,6 +985,11 @@ function cmdTransition(flags) {
     }
     const from = meta.phase;
     const target = to ?? from;
+    if (from === 'SHIPPED') fail('ILLEGAL_TRANSITION', 'a SHIPPED task cannot be blocked or changed; close it');
+    if (from === 'AWAITING_REVIEW' && to !== 'EXECUTING' &&
+        (admission || degrading || flags['--escalate-tier'])) {
+      fail('ILLEGAL_TRANSITION', 'return to EXECUTING before changing review evidence');
+    }
 
     if (to !== undefined) {
       if (to === from) fail('ILLEGAL_TRANSITION', `the state is already in ${from}; omit --to for an in-place update`);
@@ -818,7 +998,6 @@ function cmdTransition(flags) {
         delete meta.blocked_from;
         state.blockers = state.blockers.filter((b) => !b.startsWith(BLOCKED_TAG));
       } else if (to === 'BLOCKED') {
-        if (from === 'SHIPPED') fail('ILLEGAL_TRANSITION', 'a SHIPPED task cannot be blocked; close it');
         if (blocker === undefined) fail('USAGE', 'entering BLOCKED needs --blocker "<reason>"');
         meta.blocked_from = from;
       } else if (!TRANSITIONS[from].includes(to)) {
@@ -851,7 +1030,6 @@ function cmdTransition(flags) {
           `${short(admission.base_sha)}..${short(admission.head_sha)} | ${admission.files_touched.length} file(s) | ` +
           `verify: ${oneLine(admission.verify_cmd, 'verify_cmd', 300)} (exit 0)`,
       );
-      if (integrated) meta.achieved_assurance = admission.assurance;
     }
     if (ctx.id.head !== meta.head_sha && !integrated && meta.achieved_assurance !== 'A0') {
       state.receipts.push(
@@ -861,37 +1039,20 @@ function cmdTransition(flags) {
       meta.achieved_assurance = 'A0';
     }
 
-    let gapNote = '';
-    if (to === 'AWAITING_REVIEW' || to === 'SHIPPED') {
-      if (ctx.id.dirty > 0) {
-        fail('DIRTY_TREE', `${ctx.id.dirty} uncommitted or untracked path(s) in the repository; nothing unverified goes to ${to}`);
-      }
-      const open = state.blockers.filter((b) => !b.startsWith(BLOCKED_TAG));
-      if (open.length > 0) {
-        fail('OPEN_BLOCKERS', `${open.length} open blocker(s) remain; resolve them (--resolve-blockers) before ${to}`);
-      }
-      if (rank(meta.achieved_assurance) < rank(meta.required_assurance)) {
-        if (!flags['--ack-assurance-gap']) {
-          fail(
-            'ASSURANCE_GAP',
-            `achieved ${meta.achieved_assurance} is below the required ${meta.required_assurance}. ` +
-              `Admit an integrated receipt for ${short(meta.base_sha)}..${short(ctx.id.head)}, ` +
-              `or surface the gap to the human and pass --ack-assurance-gap`,
-          );
-        }
-        gapNote = `ASSURANCE GAP acknowledged entering ${to}: achieved ${meta.achieved_assurance} < required ${meta.required_assurance}`;
-        state.receipts.push(gapNote);
-      }
-    }
+    updateEvidence(meta, admission, integrated, ctx.id.head, flags);
+    meta.head_sha = ctx.id.head;
+    const gapNote = reviewGate(meta, state, ctx.id, flags);
+    if (gapNote) state.receipts.push(gapNote);
 
     if (to === 'VERIFYING') meta.verify_attempts += 1;
     meta.phase = target;
-    meta.head_sha = ctx.id.head;
     meta.rev += 1;
     meta.updated_at = nowIso();
 
+    const candidate = renderState(state);
+    parseState(candidate);
     held();
-    writeAtomic(ctx.file, renderState(state));
+    writeAtomic(ctx.file, candidate);
     let sha;
     try {
       sha = commitPath(ctx, subject(meta, from, target), gapNote);
@@ -967,7 +1128,7 @@ function cmdReconcile(flags) {
     JSON.stringify(
       {
         in_sync: drift.length === 0,
-        state: { rev: meta.rev, phase: meta.phase, branch: meta.branch, base_sha: meta.base_sha, head_sha: meta.head_sha, achieved_assurance: meta.achieved_assurance },
+        state: { ...evidenceSummary(meta), rev: meta.rev, phase: meta.phase, branch: meta.branch, base_sha: meta.base_sha, head_sha: meta.head_sha, achieved_assurance: meta.achieved_assurance },
         git,
         drift,
         note: drift.length === 0 ? 'state matches git' : 'git beats state: trust git, re-verify, and record the next transition from what git shows',
@@ -1019,16 +1180,17 @@ function cmdClose(flags) {
 
 const COMMON = ['--repo', '--runtime-dir', '--branch', '--repo-name', '--lock-timeout-ms', '--stale-lock-ms'];
 const COMMANDS = Object.freeze({
-  init: { run: cmdInit, flags: [...COMMON, '--profile', '--playbook', '--tier', '--required-assurance', '--goal', '--base-sha'] },
+  init: { run: cmdInit, flags: [...COMMON, '--profile', '--playbook', '--tier', '--required-assurance', '--goal', '--base-sha', '--degraded-reason'] },
   transition: {
     run: cmdTransition,
-    flags: [...COMMON, '--to', '--expected-rev', '--admit-receipt', '--allowed-paths', '--next', '--blocker', '--resolve-blockers', '--escalate-tier', '--ack-assurance-gap'],
+    flags: [...COMMON, '--to', '--expected-rev', '--admit-receipt', '--allowed-paths', '--next', '--blocker', '--resolve-blockers', '--escalate-tier', '--ack-assurance-gap',
+      '--audit', '--contributor', '--restore-review', '--degraded-reason', '--accept-gap-for', '--gap-reason'],
   },
   show: { run: cmdShow, flags: [...COMMON, '--json'] },
   reconcile: { run: cmdReconcile, flags: COMMON },
   close: { run: cmdClose, flags: [...COMMON, '--expected-rev', '--abandon'] },
 });
-const BOOLEAN_FLAGS = new Set(['--json', '--resolve-blockers', '--ack-assurance-gap', '--abandon']);
+const BOOLEAN_FLAGS = new Set(['--restore-review', '--json', '--resolve-blockers', '--ack-assurance-gap', '--abandon']);
 const INTEGER_FLAGS = { '--tier': [0, 3], '--escalate-tier': [1, 3], '--expected-rev': [1, Number.MAX_SAFE_INTEGER], '--lock-timeout-ms': [0, 600000], '--stale-lock-ms': [0, 86400000] };
 
 const USAGE = `Usage: node scripts/rc-state.mjs <init|transition|show|reconcile|close> [flags]
@@ -1036,6 +1198,9 @@ const USAGE = `Usage: node scripts/rc-state.mjs <init|transition|show|reconcile|
   init        --profile <p> --playbook <name> --tier <0-3> --goal "<text>" [--required-assurance <A0-A3>] [--base-sha <sha>]
   transition  --expected-rev <N> [--to <PHASE>] [--admit-receipt <file|->] [--allowed-paths <glob,glob>]
               [--next "<text>"] [--blocker "<text>"] [--resolve-blockers] [--escalate-tier <n>] [--ack-assurance-gap]
+              [--audit <file>] [--contributor <model> ...] [--restore-review]
+              [--accept-gap-for <full-head-sha> --gap-reason <code>]
+  init and transition: [--degraded-reason <single-harness|no-reviewer|legacy-unknown>]
   show        [--json]
   reconcile   compare the state with live git; exit 2 on drift (git beats state)
   close       --expected-rev <N> [--abandon]
@@ -1053,7 +1218,7 @@ function parseFlags(command, argv) {
     const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
     const flag = eq === -1 ? arg : arg.slice(0, eq);
     if (!allowed.includes(flag)) fail('USAGE', `unknown flag "${flag}" for ${command}`);
-    if (Object.hasOwn(flags, flag)) fail('USAGE', `${flag} was given more than once`);
+    if (flag !== '--contributor' && Object.hasOwn(flags, flag)) fail('USAGE', `${flag} was given more than once`);
     if (BOOLEAN_FLAGS.has(flag)) {
       if (eq !== -1) fail('USAGE', `${flag} takes no value`);
       flags[flag] = true;
@@ -1065,6 +1230,7 @@ function parseFlags(command, argv) {
       i += 1;
       if (i >= argv.length) fail('USAGE', `${flag} needs a value`);
       value = argv[i];
+      if (value.startsWith('--')) fail('USAGE', flag + ' needs a value');
     }
     if (Object.hasOwn(INTEGER_FLAGS, flag)) {
       const [min, max] = INTEGER_FLAGS[flag];
@@ -1073,7 +1239,8 @@ function parseFlags(command, argv) {
       }
       value = Number(value);
     }
-    flags[flag] = value;
+    if (flag === '--contributor') (flags[flag] ??= []).push(value);
+    else flags[flag] = value;
   }
   if (flags['--required-assurance'] !== undefined && !ASSURANCE_LEVELS.includes(flags['--required-assurance'])) {
     fail('USAGE', `--required-assurance must be one of ${ASSURANCE_LEVELS.join(', ')}`);

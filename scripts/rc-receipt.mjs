@@ -429,7 +429,7 @@ function readAuditFile(auditPath, repoRoots) {
 }
 
 /** Validate the 11-field machine-readable audit summary per contracts/audit-findings.md. */
-function validateAuditObject(raw) {
+export function validateAuditObject(raw) {
   const errors = [];
   if (!isPlainObject(raw)) {
     return { errors: ['audit record must be a JSON object'], summary: null };
@@ -744,7 +744,7 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
     }
 
     let auditData = null;
-    if (parsedAudit !== null) {
+    if (!auditErrors.length) {
       const validated = validateAuditObject(parsedAudit);
       auditErrors.push(...validated.errors);
       auditSummary = validated.summary;
@@ -847,7 +847,7 @@ export function main(argv) {
     const value = () => {
       if (eq !== -1) return arg.slice(eq + 1);
       i += 1;
-      if (i >= argv.length) throw new Error(`${flag} needs a value`);
+      if (i >= argv.length || argv[i].startsWith('--')) throw new Error(`${flag} needs a value`);
       return argv[i];
     };
     const once = () => {

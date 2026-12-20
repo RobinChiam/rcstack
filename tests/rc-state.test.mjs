@@ -123,6 +123,19 @@ function writeReceipt(f, base, head, files, overrides = {}) {
   return file;
 }
 
+// Synthetic independent summaries for fixtures that previously supplied only finding counts.
+function auditArgs(file, authors = ['builder'], overrides = {}) {
+  const r = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const audit = file + '.audit';
+  fs.writeFileSync(audit, JSON.stringify({
+    schema_version: 1, base_sha: r.base_sha, head_sha: r.head_sha, verified_head: r.head_sha,
+    contributors: authors, reviewer: 'reviewer', fresh_context: true, cross_family: true,
+    verdict: r.audit_blockers ? 'CHANGES_REQUESTED' : 'APPROVE',
+    audit_blockers: r.audit_blockers, audit_majors: r.audit_majors, ...overrides,
+  }));
+  return ['--admit-receipt', file, '--audit', audit, ...authors.flatMap(a => ['--contributor', a])];
+}
+
 describe('init', () => {
   test('creates rev 1 in TRIAGE inside a local-only shadow git repository', () => {
     const f = fixture();
@@ -137,8 +150,8 @@ describe('init', () => {
     assert.equal(git(f.runtime, 'status', '--porcelain'), '', 'the shadow repo is clean after the commit');
 
     const state = parseState(fs.readFileSync(stateFile(f), 'utf8'));
-    assert.deepEqual(Object.keys(state.meta), ['schema_version', 'rev', 'repo', 'branch', 'profile', 'playbook', 'risk_tier', 'required_assurance', 'achieved_assurance', 'phase', 'base_sha', 'head_sha', 'verify_attempts', 'updated_at']);
-    assert.equal(state.meta.schema_version, 1);
+    assert.deepEqual(Object.keys(state.meta), ['schema_version', 'rev', 'repo', 'branch', 'profile', 'playbook', 'risk_tier', 'required_assurance', 'achieved_assurance', 'phase', 'base_sha', 'head_sha', 'verify_attempts', 'updated_at', 'degraded_single_harness', 'degraded_reason', 'historical_assurance', 'overridden', 'contributors', 'audit', 'gap']);
+    assert.equal(state.meta.schema_version, 2);
     assert.equal(state.meta.base_sha, f.base);
     assert.match(state.meta.updated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     assert.equal(state.goal, 'Add the widget exporter');
@@ -252,7 +265,7 @@ describe('transition', () => {
     const shown = ok(f, 'show', '--json');
     assert.equal(shown.rev, 2);
     assert.equal(shown.next, 'Write the research brief');
-    assert.match(run(f, 'show').stdout, /^---\nschema_version: 1\nrev: 2\n/);
+    assert.match(run(f, 'show').stdout, /^---\nschema_version: 2\nrev: 2\n/);
   });
 
   test('rejects a stale --expected-rev and leaves the state untouched', () => {
@@ -325,7 +338,7 @@ describe('transition', () => {
     rev = move(f, 'AUDITING', out.rev).rev;
 
     const audited = writeReceipt(f, f.base, head, ['src/export.js'], { slice: 'Integrated', audit_blockers: 0, audit_majors: 1 });
-    const updated = ok(f, 'transition', '--expected-rev', String(rev), '--admit-receipt', audited);
+    const updated = ok(f, 'transition', '--expected-rev', String(rev), ...auditArgs(audited));
     assert.equal(updated.phase, 'AUDITING', 'an update without --to keeps the phase');
     assert.equal(updated.achieved_assurance, 'A2');
     const shown = ok(f, 'show', '--json');
@@ -340,7 +353,7 @@ describe('transition', () => {
     const f = fixture();
     let rev = toExecuting(f);
     const c1 = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
-    rev = move(f, 'VERIFYING', rev, '--admit-receipt', writeReceipt(f, f.base, c1, ['src/export.js'], A3)).rev;
+    rev = move(f, 'VERIFYING', rev, ...auditArgs(writeReceipt(f, f.base, c1, ['src/export.js'], A3))).rev;
     rev = move(f, 'AUDITING', rev).rev;
     const reviewed = move(f, 'AWAITING_REVIEW', rev);
     assert.equal(reviewed.achieved_assurance, 'A3');
@@ -357,7 +370,7 @@ describe('transition', () => {
     assert.match(refused.stderr, /ASSURANCE_GAP: achieved A0 is below the required A2/);
 
     const fresh = writeReceipt(f, f.base, c2, ['src/export.js'], { audit_blockers: 0, audit_majors: 0 });
-    assert.equal(move(f, 'AWAITING_REVIEW', rev, '--admit-receipt', fresh).achieved_assurance, 'A2', 'fresh integrated evidence restores it');
+    assert.equal(move(f, 'AWAITING_REVIEW', rev, ...auditArgs(fresh)).achieved_assurance, 'A2', 'fresh integrated evidence restores it');
   });
 
   test('a receipt for an ancestor commit or a partial range never sets achieved assurance', () => {
@@ -366,16 +379,16 @@ describe('transition', () => {
     const c1 = commitFile(f.repo, 'src/a.js', '1\n', 'audited work');
     const c2 = commitFile(f.repo, 'src/backdoor.js', '2\n', 'work nobody audited');
 
-    const ancestor = move(f, 'VERIFYING', rev, '--admit-receipt', writeReceipt(f, f.base, c1, ['src/a.js'], A3));
+    const ancestor = move(f, 'VERIFYING', rev, ...auditArgs(writeReceipt(f, f.base, c1, ['src/a.js'], A3)));
     assert.equal(ancestor.admitted.scope, 'slice');
     assert.equal(ancestor.achieved_assurance, 'A0', 'an A3 receipt for base..C1 says nothing about C2');
-    const partial = ok(f, 'transition', '--expected-rev', String(ancestor.rev), '--admit-receipt', writeReceipt(f, c1, c2, ['src/backdoor.js'], A3));
+    const partial = ok(f, 'transition', '--expected-rev', String(ancestor.rev), ...auditArgs(writeReceipt(f, c1, c2, ['src/backdoor.js'], A3)));
     assert.equal(partial.admitted.scope, 'slice');
     assert.equal(partial.achieved_assurance, 'A0', 'a slice receipt does not cover the task');
 
     rev = move(f, 'AUDITING', partial.rev).rev;
     assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(rev)).stderr, /ASSURANCE_GAP: achieved A0 is below the required A2/);
-    const whole = move(f, 'AWAITING_REVIEW', rev, '--admit-receipt', writeReceipt(f, f.base, c2, ['src/a.js', 'src/backdoor.js'], A3));
+    const whole = move(f, 'AWAITING_REVIEW', rev, ...auditArgs(writeReceipt(f, f.base, c2, ['src/a.js', 'src/backdoor.js'], A3)));
     assert.equal(whole.admitted.scope, 'integrated');
     assert.equal(whole.achieved_assurance, 'A3');
     assert.deepEqual(ok(f, 'show', '--json').receipts.map((r) => r.split(' | ')[1]), ['slice', 'slice', 'integrated']);
@@ -385,7 +398,7 @@ describe('transition', () => {
     const f = fixture();
     let rev = toExecuting(f);
     const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
-    rev = move(f, 'VERIFYING', rev, '--admit-receipt', writeReceipt(f, f.base, head, ['src/export.js'], A3)).rev;
+    rev = move(f, 'VERIFYING', rev, ...auditArgs(writeReceipt(f, f.base, head, ['src/export.js'], A3))).rev;
     rev = move(f, 'AUDITING', rev).rev;
     fs.writeFileSync(path.join(f.repo, 'src', 'late-edit.js'), 'not committed\n');
     for (const extra of [[], ['--ack-assurance-gap']]) {
@@ -429,7 +442,9 @@ describe('transition', () => {
     assert.match(ok(f, 'show', '--json').receipts[0], /^ASSURANCE GAP acknowledged entering AWAITING_REVIEW: achieved A0 < required A2$/);
     assert.match(git(f.runtime, 'log', '-1', '--format=%b'), /ASSURANCE GAP acknowledged/);
     assert.match(run(f, 'transition', '--to', 'SHIPPED', '--expected-rev', String(acked.rev)).stderr, /ASSURANCE_GAP/);
-    assert.equal(move(f, 'SHIPPED', acked.rev, '--ack-assurance-gap').phase, 'SHIPPED');
+    assert.match(run(f, 'transition', '--expected-rev', String(acked.rev), '--to', 'SHIPPED', '--ack-assurance-gap').stderr, /USAGE/);
+    assert.match(run(f, 'transition', '--expected-rev', String(acked.rev), '--to', 'SHIPPED',
+      '--accept-gap-for', f.base, '--gap-reason', 'missing-review').stderr, /MANDATORY_GATE/);
   });
 
   test('an audit Blocker loops back to EXECUTING and must be resolved before review', () => {
@@ -560,7 +575,7 @@ describe('transition', () => {
     rev = move(f, 'PLANNING', rev).rev;
     rev = move(f, 'EXECUTING', rev).rev;
     const c1 = commitFile(f.repo, 'notes/ch1.md', '# Ch1\n', 'notes');
-    rev = move(f, 'VERIFYING', rev, '--admit-receipt', writeReceipt(f, f.base, c1, ['notes/ch1.md'], { audit_blockers: 0, audit_majors: 1 })).rev;
+    rev = move(f, 'VERIFYING', rev, ...auditArgs(writeReceipt(f, f.base, c1, ['notes/ch1.md'], { audit_blockers: 0, audit_majors: 1 }))).rev;
     assert.equal(ok(f, 'show', '--json').achieved_assurance, 'A2');
 
     // Commit a legacy-format escalated state directly into shadow history (old profile/playbook kept with tier 3 + escalated_from_tier).
@@ -635,7 +650,7 @@ describe('transition', () => {
     r2 = move(f2, 'PLANNING', r2).rev;
     r2 = move(f2, 'EXECUTING', r2).rev;
     const d1 = commitFile(f2.repo, 'notes/a.md', 'a\n', 'first');
-    r2 = move(f2, 'VERIFYING', r2, '--admit-receipt', writeReceipt(f2, f2.base, d1, ['notes/a.md'], { audit_blockers: 0, audit_majors: 1 })).rev;
+    r2 = move(f2, 'VERIFYING', r2, ...auditArgs(writeReceipt(f2, f2.base, d1, ['notes/a.md'], { audit_blockers: 0, audit_majors: 1 }))).rev;
     const leg2 = parseState(fs.readFileSync(stateFile(f2), 'utf8'));
     leg2.meta.risk_tier = 3;
     leg2.meta.required_assurance = 'A3';
@@ -827,7 +842,7 @@ describe('transition', () => {
     const corrupt = (text) => assert.throws(() => parseState(text), (err) => err instanceof StateError && err.code === 'CORRUPT_STATE');
     corrupt('no frontmatter at all');
     corrupt(good.replace('phase: "TRIAGE"', 'phase: "TRIAGE"\nextra: 1'));
-    corrupt(good.replace('schema_version: 1', 'schema_version: 2'));
+    corrupt(good.replace('schema_version: 2', 'schema_version: 3'));
     corrupt(good.replace('rev: 1', 'rev: 0'));
     corrupt(good.replace('phase: "TRIAGE"', 'phase: "DONE"'));
     corrupt(good.replace('phase: "TRIAGE"', 'phase: "BLOCKED"'));
@@ -896,7 +911,7 @@ describe('locking', () => {
     let rev = toExecuting(f);
     const c1 = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
     const audited = writeReceipt(f, f.base, c1, ['src/export.js'], { audit_blockers: 0, audit_majors: 0 });
-    rev = move(f, 'VERIFYING', rev, '--admit-receipt', audited).rev;
+    rev = move(f, 'VERIFYING', rev, ...auditArgs(audited)).rev;
     rev = move(f, 'AUDITING', rev).rev;
     rev = move(f, 'AWAITING_REVIEW', rev).rev;
 
@@ -924,7 +939,7 @@ describe('locking', () => {
     holdLock(f, { token: 'busy', pid: process.pid, host: os.hostname(), acquired_at: new Date().toISOString() });
     const c2 = git(f.repo, 'rev-parse', 'HEAD');
     const fresh = writeReceipt(f, f.base, c2, ['src/export.js'], { audit_blockers: 0, audit_majors: 0 });
-    const admitting = waitFor(['--expected-rev', String(rev), '--admit-receipt', fresh]);
+    const admitting = waitFor(['--expected-rev', String(rev), ...auditArgs(fresh)]);
     await pause(300);
     fs.writeFileSync(path.join(f.repo, 'dirty.txt'), 'appeared while waiting\n');
     fs.rmSync(lockOf(f));
@@ -1005,16 +1020,18 @@ describe('close', () => {
     let rev = toExecuting(f);
     rev = move(f, 'VERIFYING', rev).rev;
     rev = move(f, 'AUDITING', rev).rev;
-    rev = move(f, 'AWAITING_REVIEW', rev, '--ack-assurance-gap').rev;
+    const head = commitFile(f.repo, 'x', 'x', 'reviewed');
+    const evidence = writeReceipt(f, f.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 });
+    rev = move(f, 'AWAITING_REVIEW', rev, ...auditArgs(evidence)).rev;
     assert.match(run(f, 'close', '--expected-rev', String(rev)).stderr, /NOT_SHIPPED: the task is in AWAITING_REVIEW/);
-    rev = move(f, 'SHIPPED', rev, '--ack-assurance-gap').rev;
+    rev = move(f, 'SHIPPED', rev).rev;
     assert.match(run(f, 'close', '--expected-rev', String(rev - 1)).stderr, /REV_CONFLICT/);
     assert.match(run(f, 'transition', '--to', 'BLOCKED', '--expected-rev', String(rev), '--blocker', 'x').stderr, /SHIPPED task cannot be blocked/);
 
     const closed = ok(f, 'close', '--expected-rev', String(rev));
     assert.equal(closed.phase, 'CLOSED');
     assert.equal(fs.existsSync(stateFile(f)), false);
-    assert.equal(shadowLog(f)[0], `state(widgets/main): SHIPPED -> CLOSED (rev ${rev + 1}, A0)`);
+    assert.equal(shadowLog(f)[0], `state(widgets/main): SHIPPED -> CLOSED (rev ${rev + 1}, A2)`);
     assert.equal(git(f.runtime, 'status', '--porcelain'), '');
     assert.equal(git(f.runtime, 'ls-files'), '', 'the state file is gone from the shadow index');
     assert.match(run(f, 'show').stderr, /NO_STATE/);
@@ -1357,7 +1374,7 @@ describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) walkthrough fi
       audit_majors: 0,
     });
     rev = move(f, 'VERIFYING', rev).rev;
-    const afterBlocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    const afterBlocked = move(f, 'AUDITING', rev, ...auditArgs(blockedReceipt));
     assert.equal(afterBlocked.achieved_assurance, 'A1', 'simulated open Blocker caps achieved assurance at A1');
     assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(afterBlocked.rev)).stderr, /ASSURANCE_GAP/);
 
@@ -1385,7 +1402,7 @@ describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) walkthrough fi
       audit_majors: 0,
     });
     rev = move(f, 'VERIFYING', rev).rev;
-    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    const audited = move(f, 'AUDITING', rev, ...auditArgs(cleanReceipt));
     assert.equal(audited.achieved_assurance, 'A2');
     rev = move(f, 'AWAITING_REVIEW', audited.rev).rev;
     rev = move(f, 'SHIPPED', rev).rev;
@@ -1548,7 +1565,7 @@ describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) walkthrough fi
       audit_majors: 0,
     });
     rev = move(f, 'VERIFYING', rev).rev;
-    const afterBlocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    const afterBlocked = move(f, 'AUDITING', rev, ...auditArgs(blockedReceipt));
     assert.equal(afterBlocked.achieved_assurance, 'A1', 'simulated open Blocker caps achieved assurance at A1');
     assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(afterBlocked.rev)).stderr, /ASSURANCE_GAP/);
 
@@ -1584,7 +1601,7 @@ describe('v0.3.5 T2 playbooks (behavior-to-spec, tradeoff-review) walkthrough fi
       audit_majors: 0,
     });
     rev = move(f, 'VERIFYING', rev).rev;
-    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    const audited = move(f, 'AUDITING', rev, ...auditArgs(cleanReceipt));
     assert.equal(audited.achieved_assurance, 'A2');
 
     // Deliver mediated Review Map outside the git working tree after receipt admission: zero new commits, tree stays clean.
@@ -1844,7 +1861,7 @@ describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthr
       audit_blockers: 1,
       audit_majors: 0,
     });
-    const capped = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    const capped = move(f, 'AUDITING', rev, ...auditArgs(blockedReceipt));
     assert.equal(capped.achieved_assurance, 'A1');
     const refused = run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(capped.rev));
     assert.equal(refused.status, 1);
@@ -1868,7 +1885,7 @@ describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthr
       audit_majors: 0,
     });
     rev = move(f, 'VERIFYING', rev).rev;
-    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    const audited = move(f, 'AUDITING', rev, ...auditArgs(cleanReceipt));
     assert.equal(audited.achieved_assurance, 'A2');
     const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
     assert.equal(awaiting.achieved_assurance, 'A2');
@@ -2001,7 +2018,7 @@ describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthr
       audit_blockers: 0,
       audit_majors: 0,
     });
-    const audited = move(f, 'AUDITING', rev, '--admit-receipt', receipt);
+    const audited = move(f, 'AUDITING', rev, ...auditArgs(receipt));
     assert.equal(audited.achieved_assurance, 'A2');
     const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
     const shipped = move(f, 'SHIPPED', awaiting.rev);
@@ -2150,7 +2167,7 @@ describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthr
       audit_blockers: 1,
       audit_majors: 0,
     });
-    const blocked = move(f, 'AUDITING', rev, '--admit-receipt', blockedReceipt);
+    const blocked = move(f, 'AUDITING', rev, ...auditArgs(blockedReceipt));
     assert.equal(blocked.achieved_assurance, 'A1');
     assert.equal(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(blocked.rev)).status, 1);
 
@@ -2172,7 +2189,7 @@ describe('v0.3.6 T2 playbooks (artifact-build, acquire-taste, consensus) walkthr
       audit_majors: 0,
     });
     rev = move(f, 'VERIFYING', rev).rev;
-    const audited = move(f, 'AUDITING', rev, '--admit-receipt', cleanReceipt);
+    const audited = move(f, 'AUDITING', rev, ...auditArgs(cleanReceipt));
     assert.equal(audited.achieved_assurance, 'A2');
     const awaiting = move(f, 'AWAITING_REVIEW', audited.rev);
     assert.equal(awaiting.achieved_assurance, 'A2');
@@ -2195,7 +2212,7 @@ describe('routing reliability handoffs', () => {
     function finish(rev) {
       const verifying = move(f, 'VERIFYING', rev);
       const auditing = move(f, 'AUDITING', verifying.rev);
-      const review = move(f, 'AWAITING_REVIEW', auditing.rev, '--admit-receipt', receipt);
+      const review = move(f, 'AWAITING_REVIEW', auditing.rev, ...auditArgs(receipt));
       assert.equal(review.achieved_assurance, 'A2');
       const shipped = move(f, 'SHIPPED', review.rev);
       ok(f, 'close', '--expected-rev', String(shipped.rev));
@@ -2223,7 +2240,7 @@ describe('routing reliability handoffs', () => {
     for (const phase of ['RESEARCHING', 'PLANNING', 'EXECUTING', 'VERIFYING', 'AUDITING']) {
       step = move(f, phase, step.rev);
     }
-    const review = move(f, 'AWAITING_REVIEW', step.rev, '--admit-receipt', receipt);
+    const review = move(f, 'AWAITING_REVIEW', step.rev, ...auditArgs(receipt));
     assert.equal(review.achieved_assurance, 'A3');
     const saved = ok(f, 'show', '--json');
     assert.equal(saved.risk_tier, 3);
@@ -2251,5 +2268,121 @@ describe('routing reliability handoffs', () => {
     assert.equal(saved.base_sha, f.base);
     assert.equal(saved.head_sha, head);
     assert.equal(saved.playbook, 'feature-build');
+  });
+});
+
+describe('deterministic v2 enforcement', () => {
+  test('degradation survives escalation and recovery requires a matching independent roster', () => {
+    const f = fixture();
+    init(f, '--degraded-reason', 'single-harness');
+    const head = commitFile(f.repo, 'x', 'change', 'work');
+    const receipt = writeReceipt(f, f.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 });
+    const first = move(f, 'RESEARCHING', 1, '--admit-receipt', receipt, '--contributor', 'writer');
+    assert.equal(first.achieved_assurance, 'A1');
+    move(f, 'PLANNING', first.rev, '--escalate-tier', '3');
+    assert.equal(ok(f, 'reconcile').state.degraded_reason, 'single-harness');
+    const before = shadowLog(f);
+    const attempt = (...args) => run(f, 'transition', '--expected-rev', '3', '--to', 'EXECUTING', ...args);
+    assert.match(attempt(...auditArgs(receipt)).stderr, /DEGRADED/);
+    assert.match(attempt('--restore-review', ...auditArgs(receipt)).stderr, /MISSING_CONTRIBUTOR/);
+    assert.match(attempt('--restore-review', '--admit-receipt', receipt).stderr, /INVALID_RECOVERY/);
+    assert.notEqual(attempt('--restore-review', ...auditArgs(receipt, ['writer'], { reviewer: 'writer high' })).status, 0);
+    assert.deepEqual(shadowLog(f), before);
+    const restored = move(f, 'EXECUTING', 3, '--restore-review', ...auditArgs(receipt, ['writer','builder']));
+    assert.equal(restored.degraded_single_harness, false);
+    assert.equal(restored.achieved_assurance, 'A2');
+    assert.equal(restored.required_assurance, 'A3');
+    assert.equal(ok(f, 'show', '--json').audit.verified_head, head);
+    const degraded = move(f, 'VERIFYING', restored.rev, '--degraded-reason', 'no-reviewer');
+    assert.equal(degraded.audit, null);
+    assert.equal(degraded.achieved_assurance, 'A1');
+  });
+
+  test('v1 reads preserve old evidence and bytes until a successful locked upgrade', () => {
+    const f = fixture();
+    init(f);
+    const legacy = parseState(fs.readFileSync(stateFile(f), 'utf8'));
+    for (const key of ['degraded_single_harness','degraded_reason','historical_assurance','overridden','contributors','audit','gap']) delete legacy.meta[key];
+    Object.assign(legacy.meta, { schema_version: 1, achieved_assurance: 'A3' });
+    legacy.receipts.push('historical');
+    const bytes = renderState(legacy);
+    fs.writeFileSync(stateFile(f), bytes);
+    git(f.runtime, 'add', '-A');
+    git(f.runtime, 'commit', '-qm', 'legacy');
+    const before = shadowLog(f);
+    const shown = ok(f, 'show', '--json');
+    assert.equal(shown.historical_assurance, 'A3');
+    assert.equal(shown.achieved_assurance, 'A1');
+    assert.equal(ok(f, 'reconcile').state.degraded_reason, 'legacy-unknown');
+    const lock = path.join(f.runtime, '.git/index.lock');
+    fs.writeFileSync(lock, '');
+    assert.match(run(f, 'transition', '--expected-rev', '1', '--to', 'RESEARCHING').stderr, /COMMIT_FAILED/);
+    fs.rmSync(lock);
+    assert.equal(fs.readFileSync(stateFile(f),'utf8'), bytes);
+    assert.deepEqual(shadowLog(f), before);
+    move(f, 'RESEARCHING', 1);
+    const updated = parseState(fs.readFileSync(stateFile(f),'utf8'));
+    assert.equal(updated.meta.schema_version, 2);
+    assert.equal(updated.meta.historical_assurance, 'A3');
+    assert.deepEqual(updated.receipts, ['historical']);
+  });
+
+  test('gap acceptance requires the exact disclosure and never increases assurance', () => {
+    const f = fixture();
+    const rev = toExecuting(f);
+    const head = commitFile(f.repo, 'x', 'work', 'candidate');
+    const receipt = writeReceipt(f, f.base, head, ['x'], { checks_passed: ['mechanical'], audit_blockers: 0, audit_majors: 0 });
+    const verifying = move(f,'VERIFYING',rev,...auditArgs(receipt));
+    const auditing = move(f,'AUDITING',verifying.rev);
+    const review = move(f,'AWAITING_REVIEW',auditing.rev,'--ack-assurance-gap');
+    assert.equal(review.gap.reason, 'missing-behavioral');
+    const accept = (sha, code) => ['--accept-gap-for',sha,'--gap-reason',code];
+    const ship = (...args) => run(f,'transition','--expected-rev',String(review.rev),'--to','SHIPPED',...args);
+    assert.match(ship(...accept(f.base, review.gap.reason)).stderr, /STALE_GAP/);
+    assert.match(ship(...accept(head, 'missing-review')).stderr, /STALE_GAP/);
+    assert.match(ship('--ack-assurance-gap', ...accept(head, review.gap.reason)).stderr, /USAGE/);
+    fs.writeFileSync(path.join(f.repo,'x'),'dirty');
+    assert.match(ship(...accept(head, review.gap.reason)).stderr,/DIRTY_TREE/);
+    git(f.repo,'restore','x');
+    const shipped = move(f,'SHIPPED',review.rev,...accept(head,review.gap.reason));
+    assert.equal(shipped.achieved_assurance, 'A1');
+    assert.equal(shipped.overridden, true);
+    assert.equal(ok(f,'show','--json').gap.status, 'accepted');
+    assert.notEqual(ship(...accept(head,review.gap.reason)).status,0);
+  });
+});
+
+describe('gap and evidence misuse', () => {
+  test('rejects stale disclosure, intervening revisions and forbidden flags without a write', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const head = commitFile(f.repo, 'x', 'work', 'candidate');
+    const receipt = writeReceipt(f, f.base, head, ['x'], { checks_passed: ['mechanical'], audit_blockers: 0, audit_majors: 0 });
+    rev = move(f,'VERIFYING',rev,...auditArgs(receipt)).rev;
+    rev = move(f,'AUDITING',rev).rev;
+    rev = move(f,'AWAITING_REVIEW',rev,'--ack-assurance-gap').rev;
+    rev = ok(f,'transition','--expected-rev',String(rev),'--next','review anew').rev;
+    const before = shadowLog(f);
+    const accept = ['--accept-gap-for',head,'--gap-reason','missing-behavioral'];
+    for (const extra of [accept, ['--gap-reason','missing-review'], ['--accept-gap-for',head],
+      ['--audit',receipt], ['--contributor','builder'], ['--resolve-blockers',...accept]]) {
+      assert.equal(run(f,'transition','--expected-rev',String(rev),'--to','SHIPPED',...extra).status,1);
+    }
+    commitFile(f.repo,'x','replacement','next candidate');
+    assert.equal(run(f,'transition','--expected-rev',String(rev),'--to','SHIPPED',...accept).status,1);
+    assert.deepEqual(shadowLog(f),before);
+  });
+
+  test('Tier 3 never accepts an assurance gap even with a matching independent A2 review', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const head = commitFile(f.repo,'x','work','candidate');
+    const receipt = writeReceipt(f,f.base,head,['x'],{ audit_blockers:0, audit_majors:0 });
+    rev = move(f,'VERIFYING',rev,'--escalate-tier','3',...auditArgs(receipt)).rev;
+    rev = move(f,'AUDITING',rev).rev;
+    const review = move(f,'AWAITING_REVIEW',rev,'--ack-assurance-gap');
+    assert.equal(review.gap.reason,'missing-hardened');
+    assert.match(run(f,'transition','--expected-rev',String(review.rev),'--to','SHIPPED',
+      '--accept-gap-for',head,'--gap-reason',review.gap.reason).stderr,/MANDATORY_GATE/);
   });
 });
