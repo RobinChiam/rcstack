@@ -15,6 +15,8 @@ import {
   parseAllowedPaths,
   parseReceipt,
   sameContributor,
+  contributorConflict,
+  expandSystemAlias,
   schemaErrors,
   validateContributors,
 } from '../scripts/rc-receipt.mjs';
@@ -916,7 +918,7 @@ describe('audit evidence trust boundary and hardened checks', () => {
     );
 
     for (const alias of ['Claude','Claude Opus','Opus','opus','Opus 5','claude-opus-5-5-thinking','Claude Opus 5.5 Preview','opus-5-5-preview']) {
-      assert.throws(() => validateContributors(['Claude Opus 5.5', alias]));
+      if (!/\d/.test(alias)) assert.throws(() => validateContributors(['Claude Opus 5.5', alias]));
       const auditPath = writeAudit(auditRecord(f.base, f.head, { reviewer: alias, contributors: ['Claude Opus 5.5'] }));
       rejects(gate(f, recOverrides, null, { auditPath, contributors: ['Claude Opus 5.5'] }), /ambiguous|reviewer != builder/);
     }
@@ -1031,4 +1033,33 @@ describe('audit evidence trust boundary and hardened checks', () => {
     assert.equal(viaCli.status, 0, viaCli.stdout + viaCli.stderr);
     assert.equal(fs.existsSync(marker), false, 'CLI must never execute verify_cmd');
   });
+});
+
+test('related identities can coauthor but cannot independently review one another', () => {
+  for (const pair of [
+    ['gpt-5', 'gpt-5-mini'], ['GPT 6.3', 'GPT 6.3 Mini'],
+    ['Claude Opus 5', 'Claude Opus 5.5'], ['Gemini 4 Neon', 'Gemini 4 Neon Flash'],
+  ]) {
+    assert.deepEqual(validateContributors(pair), pair);
+    assert.equal(sameContributor(...pair), false);
+    assert.equal(contributorConflict(...pair), true);
+    assert.equal(contributorConflict(pair[1], pair[0]), true);
+  }
+});
+
+test('system aliases expand only below a trusted root and for root-owned directory links', () => {
+  const root = { uid: 0, mode: 0o755 };
+  const link = { uid: 0, isSymbolicLink: () => true };
+  for (const name of ['var', 'tmp', 'home']) {
+    const file = '/' + name + '/work/audit.json';
+    for (const target of ['/private/' + name, 'private/' + name]) {
+      assert.equal(expandSystemAlias(file, root, link, target), '/private' + file);
+    }
+    for (const bad of [{ uid: 1, mode: 0o755 }, { uid: 0, mode: 0o775 }, { uid: 0, mode: 0o757 }]) {
+      assert.equal(expandSystemAlias(file, bad, link, '/private'), file);
+    }
+    assert.equal(expandSystemAlias(file, root, { ...link, uid: 1 }, '/private'), file);
+    assert.equal(expandSystemAlias(file, root, { ...link, isSymbolicLink: () => false }, '/private'), file);
+  }
+  assert.equal(expandSystemAlias('/other/audit', root, link, '/private'), '/other/audit');
 });

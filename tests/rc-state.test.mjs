@@ -2401,3 +2401,22 @@ test('same-head updates cannot erase an adverse audit', () => {
   const fixed = writeReceipt(f, f.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 });
   assert.equal(move(f, 'AUDITING', step.rev, ...auditArgs(fixed)).achieved_assurance, 'A2');
 });
+
+test('related versioned authors survive two slices and integrated review', () => {
+  const f = fixture();
+  const rev = toExecuting(f);
+  const first = commitFile(f.repo, 'a', 'one', 'first');
+  const a = move(f, 'VERIFYING', rev, '--admit-receipt', writeReceipt(f, f.base, first, ['a']),
+    '--contributor', 'gpt-5');
+  const next = move(f, 'EXECUTING', a.rev);
+  const head = commitFile(f.repo, 'b', 'two', 'second');
+  const b = move(f, 'VERIFYING', next.rev, '--admit-receipt', writeReceipt(f, first, head, ['b']),
+    '--contributor', 'gpt-5-mini');
+  assert.deepEqual(ok(f, 'show', '--json').contributors, ['gpt-5', 'gpt-5-mini']);
+  const receipt = writeReceipt(f, f.base, head, ['a', 'b'], { audit_blockers: 0, audit_majors: 0 });
+  const incomplete = run(f, 'transition', '--expected-rev', String(b.rev), '--to', 'AUDITING',
+    ...auditArgs(receipt, ['gpt-5']));
+  assert.match(incomplete.stderr, /MISSING_CONTRIBUTOR/);
+  const integrated = move(f, 'AUDITING', b.rev, ...auditArgs(receipt, ['gpt-5-mini', 'gpt-5']));
+  assert.equal(integrated.achieved_assurance, 'A2');
+});

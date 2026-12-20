@@ -155,7 +155,7 @@ export function validateContributors(list) {
   const validated = [];
   for (const raw of list) {
     const id = validateModelIdentity(raw, 'contributor');
-    const duplicate = validated.find((seen) => contributorConflict(seen, id));
+    const duplicate = validated.find((seen) => sameContributor(seen, id));
     if (duplicate !== undefined) {
       throw new Error(`duplicate contributor identity "${id}" matches "${duplicate}"`);
     }
@@ -332,6 +332,16 @@ function assertNoDuplicateJsonKeys(text) {
   }
 }
 
+// Expand at most one trusted system alias. The caller still walks the entire destination.
+export function expandSystemAlias(resolved, root, entry, target) {
+  const dir = resolved.split('/')[1];
+  if (!['var', 'tmp', 'home'].includes(dir) || !resolved.startsWith('/' + dir + '/') ||
+      !entry.isSymbolicLink() || entry.uid !== 0 || root.uid !== 0 || (root.mode & 0o022)) {
+    return resolved;
+  }
+  return path.posix.resolve('/', target, resolved.slice(dir.length + 2));
+}
+
 /**
  * Read a separate bounded regular JSON audit file outside the target repository.
  * Rejects stdin ("-"), symlinks (including any ancestor directory), non-regular files,
@@ -353,9 +363,7 @@ function readAuditFile(auditPath, repoRoots) {
     const dir = '/' + system[1];
     const root = fs.lstatSync('/');
     const entry = fs.lstatSync(dir);
-    if (entry.isSymbolicLink() && entry.uid === 0 && root.uid === 0 && !(root.mode & 0o022)) {
-      resolved = path.resolve('/', fs.readlinkSync(dir), resolved.slice(dir.length + 1));
-    }
+    if (entry.isSymbolicLink()) resolved = expandSystemAlias(resolved, root, entry, fs.readlinkSync(dir));
   }
   for (const root of repoRoots) {
     if (isInside(resolved, root)) {

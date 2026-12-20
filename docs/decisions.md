@@ -912,3 +912,11 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Require versioned model identities. Treat plausible shortened or suffixed identities as conflicts without accepting them as positive evidence of roster equality. Resolve only root-owned system directory aliases directly under a trusted filesystem root before applying the existing audit path checks. Keep adverse findings until a fresh audit or revision change.
 - **Rejected Alternative:** Trusting arbitrary parent symlinks or treating partial identities as proof of distinct authors.
 - **Guardrail:** Alias, file-boundary and adverse re-admission tests protect these distinctions.
+
+## DEC-057 — Keep distinct versioned authors in the roster
+
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Decision:** Use the same normalized equality for duplicate detection, roster matching and state accumulation. Apply the broader partial-label conflict rule only to independent reviewer eligibility.
+- **Rejected Alternative:** Treating a conservative review conflict as proof of duplicate authorship can drop real contributors.
+- **Guardrail:** Receipt and two-slice state tests include related but distinct model names, while reviewer overlap tests still reject partial labels in both directions.
