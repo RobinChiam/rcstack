@@ -3,12 +3,13 @@
  * scripts/rc-receipt.mjs — 4-point deterministic Work Receipt admission gate.
  *
  *   node scripts/rc-receipt.mjs --receipt <file|-> [--repo <path>] [--allowed-paths <glob,glob>]
+ *     [--contributor <identity> ...] [--audit <file>]
  *
  * 1. Schema completeness   every contracts/work-receipt.md field present and correctly typed
  * 2. Git boundary          `git diff --name-only base..head` equals files_touched, every file is
  *                          inside --allowed-paths, head is on the checked-out branch, tree is clean
- * 3. Command proof         verify_cmd is non-empty and verify_exit_code is 0
- * 4. Assurance tagging     A0-A3 computed from the evidence fields, never claimed
+ * 3. Command proof         verify_cmd is non-empty and verify_exit_code is 0 (never executed)
+ * 4. Assurance tagging     A0-A3 computed from verified receipt + matching audit evidence, never claimed
  *
  * Prints one JSON object. Exits 0 on ADMITTED and 1 on REJECTED (with every failure reason).
  * Zero dependencies: Node.js >= 20 built-ins only.
@@ -19,7 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseYaml, globToRegExp } from './verify.mjs';
+import { parseYaml, globToRegExp, sameModel } from './verify.mjs';
 
 export const RECEIPT_FIELDS = Object.freeze([
   'slice',
@@ -34,10 +35,45 @@ export const RECEIPT_FIELDS = Object.freeze([
   'assumptions',
   'review_hotspot',
 ]);
+export const AUDIT_FIELDS = Object.freeze([
+  'schema_version',
+  'base_sha',
+  'head_sha',
+  'verified_head',
+  'contributors',
+  'reviewer',
+  'fresh_context',
+  'verdict',
+  'audit_blockers',
+  'audit_majors',
+  'cross_family',
+]);
 export const CHECK_CLASSES = Object.freeze(['mechanical', 'behavioral', 'hardened']);
+export const AUDIT_VERDICTS = Object.freeze(['APPROVE', 'CHANGES_REQUESTED']);
+export const MAX_AUDIT_BYTES = 16 * 1024;
 
 const SHA = /^[0-9a-f]{7,64}$/;
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const HOTSPOT = /^(.+):[1-9]\d*$/;
+const CONTROL = /[\x00-\x1f\x7f]/;
+const FORBIDDEN_IDENTITY_CHARS = /[,;|&<>?*\\`"'$!^{}]/;
+const EFFORT_MARKERS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
+const AMBIGUOUS_IDENTITIES = new Set([
+  'unknown',
+  'none',
+  'null',
+  'na',
+  'n/a',
+  'tbd',
+  'todo',
+  'default',
+  'self',
+  'auto',
+  'any',
+  'all',
+  'anonymous',
+  'redacted',
+]);
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -46,6 +82,68 @@ function isPlainObject(v) {
 function isRepoRelativePath(p) {
   if (typeof p !== 'string' || p === '' || p.startsWith('/') || /[\0\\]/.test(p)) return false;
   return !p.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
+}
+
+function isInside(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function contributorTokens(name) {
+  if (typeof name !== 'string') return [];
+  const tokens = name.toLowerCase().match(/[a-z]+|\d+/g) ?? [];
+  while (tokens.length > 0 && EFFORT_MARKERS.has(tokens.at(-1))) tokens.pop();
+  return tokens;
+}
+
+/**
+ * True when two contributor/reviewer identities denote the same model after normalizing
+ * recognized trailing whole-word effort markers (DEC-037, DEC-053) and applying sameModel.
+ */
+export function sameContributor(a, b) {
+  const ta = contributorTokens(a);
+  const tb = contributorTokens(b);
+  if (ta.length === 0 || tb.length === 0) return false;
+  if (!ta.some((t) => /[a-z]/.test(t)) || !tb.some((t) => /[a-z]/.test(t))) return false;
+  return sameModel(ta.join(' '), tb.join(' '));
+}
+
+function validateModelIdentity(raw, label = 'contributor') {
+  if (typeof raw !== 'string') throw new Error(`${label} identity must be a string`);
+  if (CONTROL.test(raw)) throw new Error(`${label} identity must not contain control characters`);
+  const value = raw.trim();
+  if (value === '') throw new Error(`${label} identity must not be empty`);
+  if (value.length > 160) throw new Error(`${label} identity is too long (max 160 characters)`);
+  if (value.startsWith('-') || FORBIDDEN_IDENTITY_CHARS.test(value) || /\s\/\s/.test(value) || /^\/|\/$|\/\/|\.\./.test(value)) {
+    throw new Error(`${label} identity "${value}" is malformed or ambiguous`);
+  }
+  const tokens = contributorTokens(value);
+  if (tokens.length === 0 || !tokens.some((t) => /[a-z]/.test(t))) {
+    throw new Error(`${label} identity "${value}" is malformed or ambiguous`);
+  }
+  const lowered = value.toLowerCase();
+  if (AMBIGUOUS_IDENTITIES.has(lowered) || AMBIGUOUS_IDENTITIES.has(tokens.join(' '))) {
+    throw new Error(`${label} identity "${value}" is ambiguous`);
+  }
+  return value;
+}
+
+/**
+ * Validate a list of contributor model identities. Allows an empty list (for unaudited runs);
+ * throws on non-arrays, malformed/ambiguous identities, or duplicates under sameContributor.
+ */
+export function validateContributors(list) {
+  if (!Array.isArray(list)) throw new Error('contributors must be a list of model identities');
+  const validated = [];
+  for (const raw of list) {
+    const id = validateModelIdentity(raw, 'contributor');
+    const duplicate = validated.find((seen) => sameContributor(seen, id));
+    if (duplicate !== undefined) {
+      throw new Error(`duplicate contributor identity "${id}" matches "${duplicate}"`);
+    }
+    validated.push(id);
+  }
+  return validated;
 }
 
 /** Parse a receipt: a JSON object, a bare strict-YAML mapping, or Markdown with one fenced block. */
@@ -100,14 +198,14 @@ export function schemaErrors(r) {
     }
   }
   if (has('verify_cmd') && typeof r.verify_cmd !== 'string') e.push('verify_cmd must be a string');
-  if (has('verify_exit_code') && !Number.isInteger(r.verify_exit_code)) e.push('verify_exit_code must be an integer');
+  if (has('verify_exit_code') && !Number.isSafeInteger(r.verify_exit_code)) e.push('verify_exit_code must be an integer');
   if (has('checks_passed')) {
     const c = r.checks_passed;
     if (!Array.isArray(c) || !c.every((x) => CHECK_CLASSES.includes(x)) || new Set(c).size !== c.length) {
       e.push(`checks_passed must be a list drawn from ${CHECK_CLASSES.join(', ')} without repeats`);
     }
   }
-  const isCount = (v) => v === null || (Number.isInteger(v) && v >= 0);
+  const isCount = (v) => v === null || (Number.isSafeInteger(v) && v >= 0);
   for (const f of ['audit_blockers', 'audit_majors']) {
     if (has(f) && !isCount(r[f])) e.push(`${f} must be an integer >= 0, or null when no independent audit has run`);
   }
@@ -142,6 +240,329 @@ function git(repo, args) {
   };
 }
 
+function resolveRepoRoots(repoArg) {
+  const roots = new Set();
+  if (typeof repoArg === 'string' && repoArg !== '') {
+    const abs = path.resolve(repoArg);
+    roots.add(abs);
+    try {
+      roots.add(fs.realpathSync(abs));
+    } catch {
+      // Directory may not exist; lexical check still applies.
+    }
+    const top = git(repoArg, ['rev-parse', '--show-toplevel']);
+    if (top.ok) {
+      const topDir = top.stdout.replace(/\r?\n$/, '');
+      roots.add(path.resolve(topDir));
+      try {
+        roots.add(fs.realpathSync(topDir));
+      } catch {
+        // Ignore if unreadable.
+      }
+      for (const flag of ['--git-dir', '--git-common-dir']) {
+        const res = git(topDir, ['rev-parse', flag]);
+        if (res.ok) {
+          const dir = path.resolve(topDir, res.stdout.replace(/\r?\n$/, ''));
+          roots.add(dir);
+          try {
+            roots.add(fs.realpathSync(dir));
+          } catch {
+            // Ignore if unreadable.
+          }
+        }
+      }
+    }
+  }
+  return [...roots];
+}
+
+/** Detect duplicate object keys in syntactically valid JSON text. */
+function assertNoDuplicateJsonKeys(text) {
+  const stack = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') continue;
+    if (ch === '{') {
+      stack.push({ kind: 'object', keys: new Set(), expectKey: true });
+    } else if (ch === '}') {
+      stack.pop();
+    } else if (ch === '[') {
+      stack.push({ kind: 'array' });
+    } else if (ch === ']') {
+      stack.pop();
+    } else if (ch === ':') {
+      const top = stack.at(-1);
+      if (top?.kind === 'object') top.expectKey = false;
+    } else if (ch === ',') {
+      const top = stack.at(-1);
+      if (top?.kind === 'object') top.expectKey = true;
+    } else if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === '\\') i += 2;
+        else if (text[i] === '"') break;
+        else i += 1;
+      }
+      const top = stack.at(-1);
+      if (top?.kind === 'object' && top.expectKey) {
+        const key = JSON.parse(text.slice(start, i + 1));
+        if (top.keys.has(key)) throw new Error(`audit JSON contains duplicate key "${key}"`);
+        top.keys.add(key);
+      }
+    }
+  }
+}
+
+/**
+ * Read a separate bounded regular JSON audit file outside the target repository.
+ * Rejects stdin ("-"), symlinks (including any ancestor directory), non-regular files,
+ * paths inside the repository or its git admin dirs, oversized files, invalid UTF-8,
+ * non-JSON content, and duplicate JSON keys.
+ */
+function readAuditFile(auditPath, repoRoots) {
+  if (typeof auditPath !== 'string' || auditPath.trim() === '' || auditPath.includes('\0')) {
+    throw new Error('audit file path must be a non-empty path');
+  }
+  if (auditPath === '-') {
+    throw new Error('audit file must be a separate regular file, not stdin ("-")');
+  }
+  const resolved = path.resolve(auditPath);
+  for (const root of repoRoots) {
+    if (isInside(resolved, root)) {
+      throw new Error('audit file must live outside the target repository');
+    }
+  }
+
+  // Reject any symlink on the target or any ancestor directory.
+  const { root: fsRoot } = path.parse(resolved);
+  const parts = path.relative(fsRoot, resolved).split(path.sep).filter(Boolean);
+  let cursor = fsRoot;
+  let targetStat = null;
+  for (let i = 0; i < parts.length; i += 1) {
+    cursor = path.join(cursor, parts[i]);
+    let st;
+    try {
+      st = fs.lstatSync(cursor);
+    } catch (err) {
+      throw new Error(`cannot access audit file: ${err.message}`);
+    }
+    if (st.isSymbolicLink()) {
+      const label = i === parts.length - 1 ? 'audit file' : `audit ancestor "${cursor}"`;
+      throw new Error(`refusing symlinked ${label}`);
+    }
+    if (i === parts.length - 1) targetStat = st;
+  }
+  if (!targetStat || !targetStat.isFile()) {
+    throw new Error('audit file must be a regular file');
+  }
+
+  // Open once without following symlinks or blocking on special files.
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(resolved, openFlags);
+  } catch (err) {
+    throw new Error(`cannot open audit file: ${err.message}`);
+  }
+
+  let buf;
+  try {
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) throw new Error('audit file must be a regular file');
+    if (fst.dev !== targetStat.dev || fst.ino !== targetStat.ino) {
+      throw new Error('audit file changed while opening');
+    }
+    if (fst.size > MAX_AUDIT_BYTES) {
+      throw new Error(`audit file exceeds maximum size of ${MAX_AUDIT_BYTES} bytes`);
+    }
+    const chunks = [];
+    let total = 0;
+    const chunk = Buffer.alloc(Math.min(4096, MAX_AUDIT_BYTES + 1));
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_AUDIT_BYTES) {
+        throw new Error(`audit file exceeds maximum size of ${MAX_AUDIT_BYTES} bytes`);
+      }
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    buf = Buffer.concat(chunks, total);
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  let realAudit;
+  try {
+    realAudit = fs.realpathSync(resolved);
+  } catch (err) {
+    throw new Error(`cannot resolve audit file: ${err.message}`);
+  }
+  if (realAudit !== resolved) {
+    throw new Error('refusing symlinked audit path');
+  }
+  for (const root of repoRoots) {
+    if (isInside(realAudit, root)) {
+      throw new Error('audit file must live outside the target repository');
+    }
+  }
+
+  if (buf.length === 0) throw new Error('audit file is empty');
+  if (buf.includes(0)) throw new Error('audit file must be valid UTF-8 JSON without NUL bytes');
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    throw new Error('audit file is not valid UTF-8');
+  }
+  if (text.trim() === '') throw new Error('audit file is empty');
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`audit file is not valid JSON: ${err.message}`);
+  }
+  assertNoDuplicateJsonKeys(text);
+  return parsed;
+}
+
+/** Validate the 11-field machine-readable audit summary per contracts/audit-findings.md. */
+function validateAuditObject(raw) {
+  const errors = [];
+  if (!isPlainObject(raw)) {
+    return { errors: ['audit record must be a JSON object'], summary: null };
+  }
+  const has = (f) => Object.hasOwn(raw, f);
+  for (const f of AUDIT_FIELDS) if (!has(f)) errors.push(`missing field "${f}"`);
+  for (const f of Object.keys(raw)) if (!AUDIT_FIELDS.includes(f)) errors.push(`unknown field "${f}"`);
+
+  if (has('schema_version') && raw.schema_version !== 1) {
+    errors.push('schema_version must be 1');
+  }
+  const validSha = (v) => typeof v === 'string' && FULL_SHA.test(v);
+  for (const f of ['base_sha', 'head_sha', 'verified_head']) {
+    if (has(f) && !validSha(raw[f])) {
+      errors.push(`${f} must be a full lowercase commit SHA (40 or 64 hex characters)`);
+    }
+  }
+  if (validSha(raw.base_sha) && validSha(raw.head_sha) && raw.base_sha === raw.head_sha) {
+    errors.push('base_sha and head_sha must not be the same commit');
+  }
+  if (validSha(raw.head_sha) && validSha(raw.verified_head) && raw.verified_head !== raw.head_sha) {
+    errors.push(`verified_head ${raw.verified_head} does not match head_sha ${raw.head_sha}`);
+  }
+
+  let auditContributors = null;
+  if (has('contributors')) {
+    if (!Array.isArray(raw.contributors) || raw.contributors.length === 0) {
+      errors.push('contributors must be a non-empty list of model identities');
+    } else {
+      try {
+        auditContributors = validateContributors(raw.contributors);
+      } catch (err) {
+        errors.push(`audit ${err.message}`);
+      }
+    }
+  }
+
+  let reviewer = null;
+  if (has('reviewer')) {
+    try {
+      reviewer = validateModelIdentity(raw.reviewer, 'reviewer');
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+
+  if (reviewer !== null && auditContributors !== null) {
+    for (const c of auditContributors) {
+      if (sameContributor(c, reviewer)) {
+        errors.push(`reviewer "${reviewer}" overlaps contributor "${c}" (reviewer != builder)`);
+      }
+    }
+  }
+
+  if (has('fresh_context') && raw.fresh_context !== true) {
+    errors.push('fresh_context must be true');
+  }
+  if (has('verdict') && !AUDIT_VERDICTS.includes(raw.verdict)) {
+    errors.push(`verdict must be ${AUDIT_VERDICTS.map((v) => `"${v}"`).join(' or ')}`);
+  }
+
+  const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
+  for (const f of ['audit_blockers', 'audit_majors']) {
+    if (has(f) && !isInt(raw[f])) {
+      errors.push(`${f} must be a nonnegative safe integer`);
+    }
+  }
+  if (AUDIT_VERDICTS.includes(raw.verdict) && isInt(raw.audit_blockers) && isInt(raw.audit_majors)) {
+    if (raw.verdict === 'APPROVE' && raw.audit_blockers > 0) {
+      errors.push(`verdict "APPROVE" is inconsistent with audit_blockers (${raw.audit_blockers})`);
+    }
+    if (raw.verdict === 'CHANGES_REQUESTED' && raw.audit_blockers === 0 && raw.audit_majors === 0) {
+      errors.push('verdict "CHANGES_REQUESTED" requires at least one open Blocker or Major');
+    }
+  }
+
+  if (has('cross_family') && typeof raw.cross_family !== 'boolean') {
+    errors.push('cross_family must be a boolean');
+  }
+
+  if (errors.length > 0) {
+    return {
+      errors,
+      summary: null,
+      partial: {
+        base_sha: validSha(raw.base_sha) ? raw.base_sha : null,
+        head_sha: validSha(raw.head_sha) ? raw.head_sha : null,
+        verified_head: validSha(raw.verified_head) ? raw.verified_head : null,
+        contributors: auditContributors,
+        reviewer,
+        audit_blockers: isInt(raw.audit_blockers) ? raw.audit_blockers : null,
+        audit_majors: isInt(raw.audit_majors) ? raw.audit_majors : null,
+      },
+    };
+  }
+
+  return {
+    errors: [],
+    summary: {
+      schema_version: 1,
+      base_sha: raw.base_sha,
+      head_sha: raw.head_sha,
+      verified_head: raw.verified_head,
+      contributors: auditContributors,
+      reviewer,
+      fresh_context: true,
+      verdict: raw.verdict,
+      audit_blockers: raw.audit_blockers,
+      audit_majors: raw.audit_majors,
+      cross_family: raw.cross_family,
+    },
+  };
+}
+
+/** Compare supplied contributor roster against audit contributors as a strict 1-to-1 identity set. */
+function compareContributorRosters(supplied, audited) {
+  const errors = [];
+  for (const s of supplied) {
+    const matches = audited.filter((a) => sameContributor(s, a));
+    if (matches.length === 0) errors.push(`supplied contributor "${s}" is missing from audit contributors`);
+    else if (matches.length > 1) errors.push(`supplied contributor "${s}" ambiguously matches multiple audit contributors`);
+  }
+  for (const a of audited) {
+    const matches = supplied.filter((s) => sameContributor(s, a));
+    if (matches.length === 0) errors.push(`audit contributor "${a}" is missing from supplied contributors`);
+    else if (matches.length > 1) errors.push(`audit contributor "${a}" ambiguously matches multiple supplied contributors`);
+  }
+  if (errors.length === 0 && supplied.length !== audited.length) {
+    errors.push(`supplied contributors (${supplied.length}) do not match audit contributors (${audited.length})`);
+  }
+  return errors;
+}
+
 /**
  * Point 2: the receipt's claim matches git exactly, stays in bounds, and the tree is clean.
  * Every command runs from the repository root with explicit options, so neither a `--repo` that
@@ -150,13 +571,14 @@ function git(repo, args) {
  */
 export function gitBoundary(receipt, repoArg, allowedPaths = null) {
   const errors = [];
-  const out = { errors, base: null, head: null, files: null };
+  const out = { errors, base: null, head: null, files: null, repo: null };
   const top = git(repoArg, ['rev-parse', '--show-toplevel']);
   if (!top.ok) {
     errors.push(`"${repoArg}" is not a git work tree`);
     return out;
   }
   const repo = top.stdout.replace(/\r?\n$/, '');
+  out.repo = repo;
   const resolve = (sha, label) => {
     const res = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
     if (!res.ok) errors.push(`${label} ${sha} is not a commit in this repository`);
@@ -203,12 +625,20 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
   return out;
 }
 
-/** Point 4: the assurance level the evidence supports. Call only on a schema-valid receipt. */
-export function computeAssurance(r) {
-  const passed = (c) => r.checks_passed.includes(c);
-  if (r.verify_exit_code !== 0 || !passed('mechanical')) return 'A0';
-  if (!passed('behavioral') || r.audit_blockers !== 0) return 'A1';
-  if (!passed('hardened') || r.audit_majors !== 0) return 'A2';
+/**
+ * Point 4: the assurance level the evidence supports. Call only on a schema-valid receipt.
+ * Without a validated audit summary, legacy receipt counts alone cannot exceed A1 (DEC-053).
+ */
+export function computeAssurance(r, audit = null) {
+  const passed = (c) => Array.isArray(r?.checks_passed) && r.checks_passed.includes(c);
+  if (r?.verify_exit_code !== 0 || !passed('mechanical')) return 'A0';
+  if (!passed('behavioral')) return 'A1';
+  if (!isPlainObject(audit)) return 'A1';
+  if (audit.fresh_context !== true || audit.verdict !== 'APPROVE') return 'A1';
+  if (!Number.isSafeInteger(audit.audit_blockers) || audit.audit_blockers !== 0) return 'A1';
+  if (!Number.isSafeInteger(audit.audit_majors) || audit.audit_majors < 0) return 'A1';
+  if (r.audit_blockers !== 0 || r.audit_majors !== audit.audit_majors) return 'A1';
+  if (!passed('hardened') || audit.audit_majors !== 0 || audit.cross_family !== true) return 'A2';
   return 'A3';
 }
 
@@ -224,10 +654,11 @@ export function parseAllowedPaths(value) {
 }
 
 /**
- * Run the 4-point gate. `allowedPaths` is a list of globs or null. Never throws for a bad
- * receipt: every problem becomes a reason on a REJECTED result.
+ * Run the 4-point gate. `allowedPaths` is a list of globs or null; `auditPath` is a path to a
+ * separate regular JSON audit record or null; `contributors` is an array of model identities.
+ * Never throws for bad inputs: every problem becomes a reason on a REJECTED result.
  */
-export function evaluateReceipt({ receiptText, repo, allowedPaths = null }) {
+export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditPath = null, contributors = [] }) {
   const checks = {
     schema_completeness: 'fail',
     git_boundary: 'skipped',
@@ -246,55 +677,154 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null }) {
     checks_passed: [],
     audit_blockers: null,
     audit_majors: null,
+    contributors: [],
+    audit: null,
     checks,
     reasons,
   };
   const add = (check, list) => reasons.push(...list.map((m) => `${check}: ${m}`));
 
-  let receipt;
+  let validatedContributors = null;
+  let auditEvidenceFailed = false;
+  try {
+    validatedContributors = validateContributors(contributors);
+    result.contributors = validatedContributors;
+  } catch (err) {
+    auditEvidenceFailed = true;
+    add('audit_evidence', [err.message]);
+  }
+
+  let receipt = null;
+  let receiptSchemaValid = false;
   try {
     receipt = parseReceipt(receiptText);
   } catch (err) {
     add('schema_completeness', [err.message]);
-    return result;
   }
-  const schema = schemaErrors(receipt);
-  add('schema_completeness', schema);
-  if (typeof receipt.slice === 'string') result.slice = receipt.slice;
 
-  if (typeof receipt.verify_cmd === 'string' && Number.isInteger(receipt.verify_exit_code)) {
-    const proof = [];
-    if (receipt.verify_cmd.trim() === '') proof.push('verify_cmd is empty');
-    if (receipt.verify_exit_code !== 0) proof.push(`verify_exit_code is ${receipt.verify_exit_code}, not 0`);
-    add('command_proof', proof);
-    checks.command_proof = proof.length === 0 ? 'pass' : 'fail';
+  if (receipt !== null) {
+    const schema = schemaErrors(receipt);
+    add('schema_completeness', schema);
+    if (typeof receipt.slice === 'string') result.slice = receipt.slice;
+
+    if (typeof receipt.verify_cmd === 'string' && Number.isSafeInteger(receipt.verify_exit_code)) {
+      const proof = [];
+      if (receipt.verify_cmd.trim() === '') proof.push('verify_cmd is empty');
+      if (receipt.verify_exit_code !== 0) proof.push(`verify_exit_code is ${receipt.verify_exit_code}, not 0`);
+      add('command_proof', proof);
+      checks.command_proof = proof.length === 0 ? 'pass' : 'fail';
+    }
+    if (schema.length === 0) {
+      receiptSchemaValid = true;
+      checks.schema_completeness = 'pass';
+      result.verify_cmd = receipt.verify_cmd;
+      result.checks_passed = receipt.checks_passed;
+    }
   }
-  if (schema.length > 0) return result;
-  checks.schema_completeness = 'pass';
-  result.verify_cmd = receipt.verify_cmd;
-  result.checks_passed = receipt.checks_passed;
-  result.audit_blockers = receipt.audit_blockers;
-  result.audit_majors = receipt.audit_majors;
 
-  const boundary = gitBoundary(receipt, repo, allowedPaths);
-  add('git_boundary', boundary.errors);
-  checks.git_boundary = boundary.errors.length === 0 ? 'pass' : 'fail';
-  result.base_sha = boundary.base;
-  result.head_sha = boundary.head;
-  result.files_touched = boundary.files ?? [];
+  let boundary = null;
+  if (receiptSchemaValid) {
+    boundary = gitBoundary(receipt, repo, allowedPaths);
+    add('git_boundary', boundary.errors);
+    checks.git_boundary = boundary.errors.length === 0 ? 'pass' : 'fail';
+    result.base_sha = boundary.base;
+    result.head_sha = boundary.head;
+    result.files_touched = boundary.files ?? [];
+  }
+
+  let auditSummary = null;
+  if (auditPath !== null) {
+    const auditErrors = [];
+    const repoRoots = resolveRepoRoots(boundary?.repo ?? repo);
+    let parsedAudit = null;
+    try {
+      parsedAudit = readAuditFile(auditPath, repoRoots);
+    } catch (err) {
+      auditErrors.push(err.message);
+    }
+
+    let auditData = null;
+    if (parsedAudit !== null) {
+      const validated = validateAuditObject(parsedAudit);
+      auditErrors.push(...validated.errors);
+      auditSummary = validated.summary;
+      auditData = validated.summary ?? validated.partial ?? null;
+    }
+
+    if (validatedContributors !== null && validatedContributors.length === 0) {
+      auditErrors.push('audited submission requires at least one --contributor identity');
+    }
+
+    if (auditData !== null) {
+      if (validatedContributors !== null && validatedContributors.length > 0) {
+        if (auditData.reviewer !== null) {
+          for (const c of validatedContributors) {
+            if (sameContributor(c, auditData.reviewer)) {
+              const overlapMsg = `reviewer "${auditData.reviewer}" overlaps supplied contributor "${c}" (reviewer != builder)`;
+              if (!auditErrors.some((m) => m.includes('reviewer != builder') && m.includes(auditData.reviewer))) {
+                auditErrors.push(overlapMsg);
+              }
+            }
+          }
+        }
+        if (auditData.contributors !== null) {
+          auditErrors.push(...compareContributorRosters(validatedContributors, auditData.contributors));
+        }
+      }
+      if (boundary?.base && auditData.base_sha && auditData.base_sha !== boundary.base) {
+        auditErrors.push(`audit base_sha ${auditData.base_sha} does not match receipt base_sha ${boundary.base}`);
+      }
+      if (boundary?.head && auditData.head_sha && auditData.head_sha !== boundary.head) {
+        auditErrors.push(`audit head_sha ${auditData.head_sha} does not match receipt head_sha ${boundary.head}`);
+      }
+      if (boundary?.head && auditData.verified_head && auditData.verified_head !== boundary.head) {
+        auditErrors.push(`audit verified_head ${auditData.verified_head} does not match receipt head_sha ${boundary.head}`);
+      }
+      if (receiptSchemaValid) {
+        if (receipt.audit_blockers === null || receipt.audit_majors === null) {
+          auditErrors.push('receipt audit_blockers and audit_majors must be integer counts matching the supplied audit');
+        } else {
+          if (auditData.audit_blockers !== null && receipt.audit_blockers !== auditData.audit_blockers) {
+            auditErrors.push(`receipt audit_blockers (${receipt.audit_blockers}) does not match audit (${auditData.audit_blockers})`);
+          }
+          if (auditData.audit_majors !== null && receipt.audit_majors !== auditData.audit_majors) {
+            auditErrors.push(`receipt audit_majors (${receipt.audit_majors}) does not match audit (${auditData.audit_majors})`);
+          }
+        }
+      }
+    }
+
+    if (auditErrors.length > 0) {
+      auditEvidenceFailed = true;
+      auditSummary = null;
+      add('audit_evidence', auditErrors);
+    }
+  }
+
+  if (auditEvidenceFailed && receiptSchemaValid) {
+    checks.assurance_tagging = 'fail';
+  }
 
   if (reasons.length > 0) return result;
-  result.assurance = computeAssurance(receipt);
+
+  if (auditSummary !== null) {
+    result.audit = auditSummary;
+    result.audit_blockers = auditSummary.audit_blockers;
+    result.audit_majors = auditSummary.audit_majors;
+  }
+  result.assurance = computeAssurance(receipt, auditSummary);
   checks.assurance_tagging = 'pass';
   result.status = 'ADMITTED';
   return result;
 }
 
-const USAGE = `Usage: node scripts/rc-receipt.mjs --receipt <file|-> [--repo <path>] [--allowed-paths <glob,glob>]
+const USAGE = `Usage: node scripts/rc-receipt.mjs --receipt <file|-> [--repo <path>] [--allowed-paths <glob,glob>] [--contributor <identity> ...] [--audit <file>]
 
   --receipt        Work Receipt file (contracts/work-receipt.md format), or "-" for stdin
   --repo           git work tree the receipt describes (default: current directory)
   --allowed-paths  comma-separated repo-relative globs every touched file must match
+  --contributor    committed author model identity (repeatable; required with --audit)
+  --audit          separate strict JSON audit record outside the target repository
 Prints a JSON admission result. Exit status: 0 ADMITTED, 1 REJECTED or usage error.`;
 
 function rejectUsage(message) {
@@ -304,7 +834,12 @@ function rejectUsage(message) {
 }
 
 export function main(argv) {
-  const opts = { receipt: null, repo: process.cwd(), allowed: null };
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    console.log(USAGE);
+    return 0;
+  }
+  const opts = { receipt: null, repo: null, allowed: null, audit: null, contributors: [] };
+  const seen = new Set();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
@@ -315,19 +850,57 @@ export function main(argv) {
       if (i >= argv.length) throw new Error(`${flag} needs a value`);
       return argv[i];
     };
+    const once = () => {
+      if (seen.has(flag)) throw new Error(`duplicate flag "${flag}"`);
+      seen.add(flag);
+    };
     try {
       if (flag === '--help' || flag === '-h') {
-        console.log(USAGE);
-        return 0;
-      } else if (flag === '--receipt') opts.receipt = value();
-      else if (flag === '--repo') opts.repo = value();
-      else if (flag === '--allowed-paths') opts.allowed = parseAllowedPaths(value());
-      else throw new Error(`unknown argument "${arg}"`);
+        throw new Error(`${flag} cannot be combined with other arguments`);
+      } else if (flag === '--receipt') {
+        once();
+        const v = value();
+        if (v.trim() === '') throw new Error('--receipt needs a non-empty value');
+        opts.receipt = v;
+      } else if (flag === '--repo') {
+        once();
+        const v = value();
+        if (v.trim() === '') throw new Error('--repo needs a non-empty value');
+        opts.repo = v;
+      } else if (flag === '--allowed-paths') {
+        once();
+        opts.allowed = parseAllowedPaths(value());
+      } else if (flag === '--audit') {
+        once();
+        const v = value();
+        if (v.trim() === '') throw new Error('--audit needs a non-empty value');
+        if (v === '-') throw new Error('--audit must be a separate regular file, not stdin ("-")');
+        opts.audit = v;
+      } else if (flag === '--contributor') {
+        const v = value();
+        if (v.trim() === '') throw new Error('--contributor needs a non-empty identity');
+        opts.contributors.push(v);
+      } else {
+        throw new Error(`unknown argument "${arg}"`);
+      }
     } catch (err) {
       return rejectUsage(err.message);
     }
   }
   if (opts.receipt === null) return rejectUsage('--receipt <file|-> is required');
+  if (opts.audit !== null && opts.receipt !== '-') {
+    const rAbs = path.resolve(opts.receipt);
+    const aAbs = path.resolve(opts.audit);
+    let sameFile = rAbs === aAbs;
+    if (!sameFile) {
+      try {
+        sameFile = fs.realpathSync(rAbs) === fs.realpathSync(aAbs);
+      } catch {
+        // Missing files are handled by their respective readers.
+      }
+    }
+    if (sameFile) return rejectUsage('--audit must be separate from --receipt');
+  }
 
   let receiptText;
   try {
@@ -335,7 +908,13 @@ export function main(argv) {
   } catch (err) {
     return rejectUsage(`cannot read receipt: ${err.message}`);
   }
-  const result = evaluateReceipt({ receiptText, repo: path.resolve(opts.repo), allowedPaths: opts.allowed });
+  const result = evaluateReceipt({
+    receiptText,
+    repo: path.resolve(opts.repo ?? process.cwd()),
+    allowedPaths: opts.allowed,
+    auditPath: opts.audit,
+    contributors: opts.contributors,
+  });
   console.log(JSON.stringify(result, null, 2));
   return result.status === 'ADMITTED' ? 0 : 1;
 }

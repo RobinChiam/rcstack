@@ -6,7 +6,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { computeAssurance, evaluateReceipt, parseReceipt, parseAllowedPaths, schemaErrors, RECEIPT_FIELDS } from '../scripts/rc-receipt.mjs';
+import {
+  AUDIT_FIELDS,
+  MAX_AUDIT_BYTES,
+  RECEIPT_FIELDS,
+  computeAssurance,
+  evaluateReceipt,
+  parseAllowedPaths,
+  parseReceipt,
+  sameContributor,
+  schemaErrors,
+  validateContributors,
+} from '../scripts/rc-receipt.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-receipt.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-receipt-'));
@@ -76,10 +87,43 @@ function receipt(base, head, overrides = {}) {
   };
 }
 
-function gate(fixture, overrides = {}, allowedPaths = null) {
+function auditRecord(base, head, overrides = {}) {
+  return {
+    schema_version: 1,
+    base_sha: base,
+    head_sha: head,
+    verified_head: head,
+    contributors: ['Claude Opus 5.5'],
+    reviewer: 'Gemini 4 Neon',
+    fresh_context: true,
+    verdict: 'APPROVE',
+    audit_blockers: 0,
+    audit_majors: 0,
+    cross_family: true,
+    ...overrides,
+  };
+}
+
+let auditCounter = 0;
+function writeAudit(data, dir = SANDBOX) {
+  auditCounter += 1;
+  const file = path.join(dir, `audit-${auditCounter}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const body = typeof data === 'string' || Buffer.isBuffer(data) ? data : `${JSON.stringify(data, null, 2)}\n`;
+  fs.writeFileSync(file, body);
+  return file;
+}
+
+function gate(fixture, overrides = {}, allowedPaths = null, opts = {}) {
   const data = receipt(fixture.base, fixture.head, overrides);
   for (const [key, value] of Object.entries(data)) if (value === undefined) delete data[key];
-  return evaluateReceipt({ receiptText: JSON.stringify(data), repo: fixture.repo, allowedPaths });
+  return evaluateReceipt({
+    receiptText: JSON.stringify(data),
+    repo: fixture.repo,
+    allowedPaths,
+    auditPath: opts.auditPath ?? null,
+    contributors: opts.contributors ?? [],
+  });
 }
 
 function toYaml(data) {
@@ -100,21 +144,37 @@ function cli(args, input) {
 }
 
 describe('assurance tagging', () => {
-  const tag = (checks_passed, audit_blockers, audit_majors, verify_exit_code = 0) =>
-    computeAssurance({ checks_passed, audit_blockers, audit_majors, verify_exit_code });
+  const mkAudit = (audit_blockers, audit_majors, extra = {}) =>
+    auditRecord('a'.repeat(40), 'b'.repeat(40), {
+      audit_blockers,
+      audit_majors,
+      verdict: audit_blockers > 0 ? 'CHANGES_REQUESTED' : 'APPROVE',
+      ...extra,
+    });
+  const tag = (checks_passed, audit_blockers, audit_majors, verify_exit_code = 0, audit = null) =>
+    computeAssurance({ checks_passed, audit_blockers, audit_majors, verify_exit_code }, audit);
 
-  test('follows the ladder strictly from evidence', () => {
+  test('follows the ladder strictly from validated evidence and caps unaudited counts at A1', () => {
     assert.equal(tag([], null, null), 'A0');
-    assert.equal(tag(['behavioral', 'hardened'], 0, 0), 'A0', 'no mechanical pass means A0');
+    assert.equal(tag(['behavioral', 'hardened'], 0, 0, 0, mkAudit(0, 0)), 'A0', 'no mechanical pass means A0');
     assert.equal(tag(['mechanical'], null, null), 'A1');
-    assert.equal(tag(['mechanical'], 0, 0), 'A1', 'an audit without behavioral tests is still A1');
+    assert.equal(tag(['mechanical'], 0, 0, 0, mkAudit(0, 0)), 'A1', 'an audit without behavioral tests is still A1');
     assert.equal(tag(['mechanical', 'behavioral'], null, null), 'A1', 'un-audited work tops out at A1');
-    assert.equal(tag(['mechanical', 'behavioral'], 1, 0), 'A1', 'an open Blocker caps at A1');
-    assert.equal(tag(['mechanical', 'behavioral'], 0, 3), 'A2');
-    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 1), 'A2', 'an open Major caps at A2');
-    assert.equal(tag(['mechanical', 'hardened'], 0, 0), 'A1', 'hardened without behavioral is still A1');
-    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0), 'A3');
-    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0, 1), 'A0', 'a failing verify means A0');
+    assert.equal(tag(['mechanical', 'behavioral'], 0, 0), 'A1', 'old receipt counts without audit evidence cap at A1');
+    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0), 'A1', 'old A3 receipt counts without audit evidence cap at A1');
+    assert.equal(tag(['mechanical', 'behavioral'], 1, 0, 0, mkAudit(1, 0)), 'A1', 'an open Blocker caps at A1');
+    assert.equal(
+      tag(['mechanical', 'behavioral', 'hardened'], 0, 1, 0, mkAudit(0, 1, { verdict: 'CHANGES_REQUESTED' })),
+      'A1',
+      'CHANGES_REQUESTED with open Majors caps at A1',
+    );
+    assert.equal(tag(['mechanical', 'behavioral'], 0, 3, 0, mkAudit(0, 3)), 'A2');
+    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 1, 0, mkAudit(0, 1)), 'A2', 'APPROVE with open Majors caps at A2');
+    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0, 0, mkAudit(0, 0, { cross_family: false })), 'A2', 'A3 requires cross_family: true');
+    assert.equal(tag(['mechanical', 'hardened'], 0, 0, 0, mkAudit(0, 0)), 'A1', 'hardened without behavioral is still A1');
+    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0, 0, mkAudit(0, 0, { fresh_context: false })), 'A1', 'non-fresh audit caps at A1');
+    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0, 0, mkAudit(0, 0)), 'A3');
+    assert.equal(tag(['mechanical', 'behavioral', 'hardened'], 0, 0, 1, mkAudit(0, 0)), 'A0', 'a failing verify means A0');
   });
 });
 
@@ -130,18 +190,148 @@ describe('admission', () => {
     assert.equal(result.head_sha, f.head);
     assert.deepEqual(result.files_touched, ['src/a.js', 'tests/a.test.js']);
     assert.equal(result.verify_cmd, 'node --test');
+    assert.equal(result.audit_blockers, null);
+    assert.equal(result.audit_majors, null);
+    assert.equal(result.audit, null);
+    assert.deepEqual(result.contributors, []);
   });
 
-  test('admits as A2 with behavioral evidence and an audit with 0 open Blockers', () => {
-    const result = gate(makeRepo(), { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 2 });
+  test('admits legacy numeric counts without an audit file at A1 with null audit outputs', () => {
+    const f = makeRepo();
+    const result = gate(f, {
+      checks_passed: ['mechanical', 'behavioral', 'hardened'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
     assert.equal(result.status, 'ADMITTED', result.reasons.join('\n'));
-    assert.equal(result.assurance, 'A2');
+    assert.equal(result.assurance, 'A1');
+    assert.equal(result.audit, null);
+    assert.equal(result.audit_blockers, null);
+    assert.equal(result.audit_majors, null);
+    assert.deepEqual(result.contributors, []);
   });
 
-  test('admits as A3 with hardened evidence and 0 open Blockers or Majors', () => {
-    const result = gate(makeRepo(), { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 });
+  test('admits as A2 with behavioral evidence and a validated APPROVE audit (including open Majors or cross_family: false)', () => {
+    const f1 = makeRepo();
+    const auditFile1 = writeAudit(auditRecord(f1.base, f1.head, { audit_blockers: 0, audit_majors: 2, cross_family: false }));
+    const res1 = gate(
+      f1,
+      { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 2 },
+      null,
+      { auditPath: auditFile1, contributors: ['Claude Opus 5.5'] },
+    );
+    assert.equal(res1.status, 'ADMITTED', res1.reasons.join('\n'));
+    assert.equal(res1.assurance, 'A2');
+    assert.equal(res1.audit_blockers, 0);
+    assert.equal(res1.audit_majors, 2);
+    assert.deepEqual(res1.contributors, ['Claude Opus 5.5']);
+    assert.equal(res1.audit.verdict, 'APPROVE');
+    assert.equal(res1.audit.reviewer, 'Gemini 4 Neon');
+    assert.equal(Object.hasOwn(res1.audit, 'path'), false, 'validated audit summary must not store machine paths');
+
+    // APPROVE with open Majors stays A2 even with hardened checks and cross_family: true.
+    const f2 = makeRepo();
+    const auditFile2 = writeAudit(auditRecord(f2.base, f2.head, { audit_blockers: 0, audit_majors: 1, cross_family: true }));
+    const res2 = gate(
+      f2,
+      { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 1 },
+      null,
+      { auditPath: auditFile2, contributors: ['claude-opus-5-5-high'] },
+    );
+    assert.equal(res2.status, 'ADMITTED', res2.reasons.join('\n'));
+    assert.equal(res2.assurance, 'A2');
+
+    // Hardened + 0 majors without cross_family stays A2.
+    const f3 = makeRepo();
+    const auditFile3 = writeAudit(auditRecord(f3.base, f3.head, { audit_blockers: 0, audit_majors: 0, cross_family: false }));
+    const res3 = gate(
+      f3,
+      { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 },
+      null,
+      { auditPath: auditFile3, contributors: ['Claude Opus 5.5'] },
+    );
+    assert.equal(res3.status, 'ADMITTED', res3.reasons.join('\n'));
+    assert.equal(res3.assurance, 'A2');
+  });
+
+  test('admits as A3 with hardened evidence, cross_family: true, and 0 open Blockers or Majors', () => {
+    const f = makeRepo();
+    const auditFile = writeAudit(
+      auditRecord(f.base, f.head, {
+        contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'],
+        reviewer: 'Gemini 4 Neon',
+        audit_blockers: 0,
+        audit_majors: 0,
+        cross_family: true,
+      }),
+    );
+    const result = gate(
+      f,
+      { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 },
+      null,
+      { auditPath: auditFile, contributors: ['gpt-6-2-astra-xhigh', 'claude-5-5-opus (medium)'] },
+    );
     assert.equal(result.status, 'ADMITTED', result.reasons.join('\n'));
     assert.equal(result.assurance, 'A3');
+    assert.equal(result.audit_blockers, 0);
+    assert.equal(result.audit_majors, 0);
+    assert.deepEqual(result.contributors, ['gpt-6-2-astra-xhigh', 'claude-5-5-opus (medium)']);
+    assert.deepEqual(result.audit, {
+      schema_version: 1,
+      base_sha: f.base,
+      head_sha: f.head,
+      verified_head: f.head,
+      contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'],
+      reviewer: 'Gemini 4 Neon',
+      fresh_context: true,
+      verdict: 'APPROVE',
+      audit_blockers: 0,
+      audit_majors: 0,
+      cross_family: true,
+    });
+  });
+
+  test('admits matching CHANGES_REQUESTED audit with blockers or majors but caps assurance at A1', () => {
+    const f1 = makeRepo();
+    const auditBlockers = writeAudit(
+      auditRecord(f1.base, f1.head, { verdict: 'CHANGES_REQUESTED', audit_blockers: 1, audit_majors: 0, cross_family: true }),
+    );
+    const r1 = gate(
+      f1,
+      { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 1, audit_majors: 0 },
+      null,
+      { auditPath: auditBlockers, contributors: ['Claude Opus 5.5'] },
+    );
+    assert.equal(r1.status, 'ADMITTED', r1.reasons.join('\n'));
+    assert.equal(r1.assurance, 'A1');
+    assert.equal(r1.audit_blockers, 1);
+    assert.equal(r1.audit_majors, 0);
+    assert.equal(r1.audit.verdict, 'CHANGES_REQUESTED');
+
+    const f2 = makeRepo();
+    const auditMajors = writeAudit(
+      auditRecord(f2.base, f2.head, { verdict: 'CHANGES_REQUESTED', audit_blockers: 0, audit_majors: 2, cross_family: true }),
+    );
+    const r2 = gate(
+      f2,
+      { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 2 },
+      null,
+      { auditPath: auditMajors, contributors: ['Claude Opus 5.5'] },
+    );
+    assert.equal(r2.status, 'ADMITTED', r2.reasons.join('\n'));
+    assert.equal(r2.assurance, 'A1');
+    assert.equal(r2.audit_blockers, 0);
+    assert.equal(r2.audit_majors, 2);
+    assert.equal(r2.audit.verdict, 'CHANGES_REQUESTED');
+  });
+
+  test('admits unaudited receipt with valid supplied contributors and keeps audit null', () => {
+    const f = makeRepo();
+    const result = gate(f, {}, null, { contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'] });
+    assert.equal(result.status, 'ADMITTED', result.reasons.join('\n'));
+    assert.equal(result.assurance, 'A1');
+    assert.equal(result.audit, null);
+    assert.deepEqual(result.contributors, ['Claude Opus 5.5', 'GPT 6.2 Astra']);
   });
 
   test('admits as A0 when no mechanical check passed', () => {
@@ -150,11 +340,21 @@ describe('admission', () => {
     assert.equal(result.assurance, 'A0');
   });
 
-  test('accepts abbreviated SHAs and reports the full ones', () => {
+  test('accepts abbreviated SHAs in receipt and matches full SHAs in audit', () => {
     const f = makeRepo();
     const result = gate(f, { base_sha: f.base.slice(0, 10), head_sha: f.head.slice(0, 10) });
     assert.equal(result.status, 'ADMITTED', result.reasons.join('\n'));
     assert.equal(result.head_sha, f.head);
+
+    const auditFile = writeAudit(auditRecord(f.base, f.head));
+    const audited = gate(
+      f,
+      { base_sha: f.base.slice(0, 10), head_sha: f.head.slice(0, 10), checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 },
+      null,
+      { auditPath: auditFile, contributors: ['Claude Opus 5.5'] },
+    );
+    assert.equal(audited.status, 'ADMITTED', audited.reasons.join('\n'));
+    assert.equal(audited.assurance, 'A2');
   });
 
   test('accepts files inside --allowed-paths', () => {
@@ -162,12 +362,22 @@ describe('admission', () => {
     assert.equal(result.status, 'ADMITTED', result.reasons.join('\n'));
   });
 
-  test('admits a receipt whose head is an ancestor of the checked-out HEAD', () => {
+  test('admits a receipt whose head is an ancestor of the checked-out HEAD (unaudited and audited)', () => {
     const f = makeRepo();
     write(f.repo, 'later.txt', 'later\n');
     git(f.repo, 'add', '-A');
     git(f.repo, 'commit', '-q', '-m', 'later slice');
     assert.equal(gate(f).status, 'ADMITTED');
+
+    const auditFile = writeAudit(auditRecord(f.base, f.head));
+    const audited = gate(
+      f,
+      { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 },
+      null,
+      { auditPath: auditFile, contributors: ['Claude Opus 5.5'] },
+    );
+    assert.equal(audited.status, 'ADMITTED', audited.reasons.join('\n'));
+    assert.equal(audited.assurance, 'A2');
   });
 });
 
@@ -379,5 +589,439 @@ describe('receipt formats and CLI', () => {
       assert.equal(JSON.parse(res.stdout).status, 'REJECTED');
     }
     assert.equal(cli(['--help']).status, 0);
+  });
+
+  test('CLI supports --audit and repeatable --contributor for file and stdin receipts, and rejects duplicate/conflicting flags', () => {
+    const f = makeRepo();
+    const rec = receipt(f.base, f.head, {
+      checks_passed: ['mechanical', 'behavioral', 'hardened'],
+      audit_blockers: 0,
+      audit_majors: 0,
+    });
+    const recFile = path.join(SANDBOX, 'receipt-audited.yaml');
+    fs.writeFileSync(recFile, toYaml(rec));
+    const auditFile = writeAudit(
+      auditRecord(f.base, f.head, {
+        contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'],
+        reviewer: 'Gemini 4 Neon',
+        cross_family: true,
+      }),
+    );
+
+    const fromFile = cli([
+      '--receipt', recFile,
+      '--repo', f.repo,
+      '--audit', auditFile,
+      '--contributor', 'Claude Opus 5.5',
+      '--contributor', 'gpt-6-2-astra-high',
+    ]);
+    assert.equal(fromFile.status, 0, fromFile.stdout + fromFile.stderr);
+    const outFile = JSON.parse(fromFile.stdout);
+    assert.equal(outFile.status, 'ADMITTED');
+    assert.equal(outFile.assurance, 'A3');
+    assert.equal(outFile.audit.reviewer, 'Gemini 4 Neon');
+    assert.deepEqual(outFile.contributors, ['Claude Opus 5.5', 'gpt-6-2-astra-high']);
+
+    const fromStdin = cli(
+      [
+        '--receipt=-',
+        `--repo=${f.repo}`,
+        `--audit=${auditFile}`,
+        '--contributor=GPT 6.2 Astra',
+        '--contributor=claude-5-5-opus (xhigh)',
+      ],
+      JSON.stringify(rec),
+    );
+    assert.equal(fromStdin.status, 0, fromStdin.stdout + fromStdin.stderr);
+    const outStdin = JSON.parse(fromStdin.stdout);
+    assert.equal(outStdin.status, 'ADMITTED');
+    assert.equal(outStdin.assurance, 'A3');
+
+    // Duplicate and conflicting CLI flags must be rejected.
+    const badArgSets = [
+      [['--receipt', recFile, '--receipt', recFile, '--repo', f.repo], /duplicate flag "--receipt"/],
+      [['--receipt', recFile, '--repo', f.repo, `--repo=${f.repo}`], /duplicate flag "--repo"/],
+      [['--receipt', recFile, '--repo', f.repo, '--allowed-paths', 'src/**', '--allowed-paths', 'tests/**'], /duplicate flag "--allowed-paths"/],
+      [['--receipt', recFile, '--repo', f.repo, '--audit', auditFile, `--audit=${auditFile}`], /duplicate flag "--audit"/],
+      [['--receipt', recFile, '--repo', f.repo, '--audit', '-'], /separate regular file, not stdin/],
+      [['--receipt', recFile, '--repo', f.repo, '--audit', recFile], /--audit must be separate from --receipt/],
+      [['--receipt', recFile, '--help'], /cannot be combined/],
+      [['--receipt', '', '--repo', f.repo], /--receipt needs a non-empty value/],
+      [['--receipt', recFile, '--repo', ''], /--repo needs a non-empty value/],
+      [['--receipt', recFile, '--repo', f.repo, '--audit', ''], /--audit needs a non-empty value/],
+      [['--receipt', recFile, '--repo', f.repo, '--contributor', '   '], /--contributor needs a non-empty identity/],
+      [['--receipt', recFile, '--repo', f.repo, '--contributor'], /--contributor needs a value/],
+      [['--receipt', recFile, '--repo', f.repo, '--contributor', '--audit'], /malformed or ambiguous/],
+    ];
+    for (const [args, pattern] of badArgSets) {
+      const res = cli(args, '');
+      assert.equal(res.status, 1, `expected exit 1 for ${args.join(' ')}`);
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.status, 'REJECTED');
+      assert.match(parsed.reasons.join('\n'), pattern, args.join(' '));
+    }
+  });
+});
+
+describe('contributor identity matching and validation', () => {
+  test('sameContributor matches spelling, version order, provider prefix, and DEC-037 effort markers', () => {
+    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']) {
+      assert.equal(sameContributor('Gemini 4 Neon', `gemini-4-neon-${effort}`), true, effort);
+      assert.equal(sameContributor(`Gemini 4 Neon (${effort})`, 'gemini_4_neon'), true, effort);
+    }
+    assert.equal(sameContributor('Gemini 4 Neon', 'Gemini_4_Neon_HIGH'), true);
+    assert.equal(sameContributor('Gemini 4 Neon', 'gemini-4-neon-high-high'), true);
+    assert.equal(sameContributor('Claude Opus 5.5', 'claude-5-5-opus-ultrathink'), true);
+    assert.equal(sameContributor('GPT 6.2 Astra', 'openai/gpt-6.2-astra-medium'), true);
+    assert.equal(sameContributor('Cursor Grok 4.7', 'grok-4-7-low'), true);
+
+    assert.equal(sameContributor('Model 5.2 Alpha high', 'Model 2.5 Alpha high'), false, 'version order preserved');
+    assert.equal(sameContributor('Model 5.2 Alpha high', 'Model 5.2 Alphahigh'), false, 'whole-word effort only');
+    assert.equal(sameContributor('Gemini 4 Neon', 'Gemini 4 Carbon'), false);
+    assert.equal(sameContributor('Gemini 4 Neon', 'Neon'), false);
+    assert.equal(sameContributor('high', 'low'), false);
+    assert.equal(sameContributor('high', 'high'), false, 'effort-only string is not a model identity');
+    assert.equal(sameContributor('4 high', '4'), false);
+    assert.equal(sameContributor('', ''), false);
+    assert.equal(sameContributor(null, 'Gemini 4 Neon'), false);
+  });
+
+  test('validateContributors accepts empty or distinct lists and throws on malformed, ambiguous, or duplicate identities', () => {
+    assert.deepEqual(validateContributors([]), []);
+    assert.deepEqual(validateContributors(['Claude Opus 5.5', 'GPT 6.2 Astra']), ['Claude Opus 5.5', 'GPT 6.2 Astra']);
+    assert.deepEqual(validateContributors(['  openai/gpt-6.2-astra  ']), ['openai/gpt-6.2-astra']);
+
+    assert.throws(() => validateContributors(null), /must be a list/);
+    assert.throws(() => validateContributors('Claude Opus 5.5'), /must be a list/);
+
+    for (const bad of [
+      '',
+      '   ',
+      'Model A\nModel B',
+      'Model\tA',
+      'Model\0A',
+      'Model A, Model B',
+      'Model A; Model B',
+      'Model A | Model B',
+      'Model A / Model B',
+      '<author identity>',
+      'Model *',
+      '---',
+      '12345',
+      'high',
+      'low-high',
+      '4 high',
+      'unknown',
+      'unknown-high',
+      'none',
+      'null',
+      'N/A',
+      'TBD',
+      'self',
+      '--flag',
+      'a'.repeat(161),
+      42,
+    ]) {
+      assert.throws(() => validateContributors([bad]), `expected throw for ${JSON.stringify(bad)}`);
+    }
+
+    assert.throws(() => validateContributors(['Claude Opus 5.5', 'Claude Opus 5.5']), /duplicate contributor/);
+    assert.throws(() => validateContributors(['Gemini 4 Neon', 'gemini-4-neon-high']), /duplicate contributor/);
+    assert.throws(() => validateContributors(['Claude Opus 5.5', 'claude-5-5-opus (xhigh)']), /duplicate contributor/);
+  });
+
+  test('validates supplied contributors even without an audit file', () => {
+    const f = makeRepo();
+    const malformed = gate(f, {}, null, { contributors: ['Model A, Model B'] });
+    assert.equal(malformed.status, 'REJECTED');
+    assert.equal(malformed.assurance, null);
+    assert.match(malformed.reasons.join('\n'), /audit_evidence:.*malformed or ambiguous/);
+
+    const duplicate = gate(f, {}, null, { contributors: ['Gemini 4 Neon', 'gemini-4-neon-xhigh'] });
+    assert.equal(duplicate.status, 'REJECTED');
+    assert.match(duplicate.reasons.join('\n'), /audit_evidence:.*duplicate contributor/);
+  });
+});
+
+describe('audit evidence trust boundary and hardened checks', () => {
+  const rejects = (result, pattern) => {
+    assert.equal(result.status, 'REJECTED');
+    assert.equal(result.assurance, null);
+    assert.equal(result.audit, null);
+    assert.equal(result.audit_blockers, null);
+    assert.equal(result.audit_majors, null);
+    assert.match(result.reasons.join('\n'), pattern);
+  };
+
+  test('rejects missing, unknown, and wrongly typed audit fields', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+
+    for (const field of AUDIT_FIELDS) {
+      const data = auditRecord(f.base, f.head);
+      delete data[field];
+      rejects(
+        gate(f, recOverrides, null, { auditPath: writeAudit(data), contributors: ['Claude Opus 5.5'] }),
+        new RegExp(`audit_evidence: missing field "${field}"`),
+      );
+    }
+
+    const withUnknown = writeAudit({ ...auditRecord(f.base, f.head), extra: 'nope' });
+    rejects(gate(f, recOverrides, null, { auditPath: withUnknown, contributors: ['Claude Opus 5.5'] }), /unknown field "extra"/);
+
+    const withProto = writeAudit(`{"__proto__":{},"schema_version":1,"base_sha":"${f.base}","head_sha":"${f.head}","verified_head":"${f.head}","contributors":["Claude Opus 5.5"],"reviewer":"Gemini 4 Neon","fresh_context":true,"verdict":"APPROVE","audit_blockers":0,"audit_majors":0,"cross_family":true}`);
+    rejects(gate(f, recOverrides, null, { auditPath: withProto, contributors: ['Claude Opus 5.5'] }), /unknown field "__proto__"/);
+
+    const badVariants = [
+      [{ schema_version: 2 }, /schema_version must be 1/],
+      [{ schema_version: '1' }, /schema_version must be 1/],
+      [{ base_sha: f.base.slice(0, 12) }, /base_sha must be a full lowercase commit SHA/],
+      [{ head_sha: f.head.toUpperCase() }, /head_sha must be a full lowercase commit SHA/],
+      [{ verified_head: f.head.slice(0, 12) }, /verified_head must be a full lowercase commit SHA/],
+      [{ contributors: [] }, /contributors must be a non-empty list/],
+      [{ contributors: ['unknown'] }, /ambiguous/],
+      [{ reviewer: 'high' }, /malformed or ambiguous/],
+      [{ fresh_context: false }, /fresh_context must be true/],
+      [{ fresh_context: 'true' }, /fresh_context must be true/],
+      [{ verdict: 'APPROVED' }, /verdict must be "APPROVE" or "CHANGES_REQUESTED"/],
+      [{ audit_blockers: -1 }, /audit_blockers must be a nonnegative safe integer/],
+      [{ audit_majors: 1.5 }, /audit_majors must be a nonnegative safe integer/],
+      [{ audit_blockers: '0' }, /audit_blockers must be a nonnegative safe integer/],
+      [{ cross_family: 'true' }, /cross_family must be a boolean/],
+    ];
+    for (const [override, pattern] of badVariants) {
+      const file = writeAudit(auditRecord(f.base, f.head, override));
+      rejects(gate(f, recOverrides, null, { auditPath: file, contributors: ['Claude Opus 5.5'] }), pattern);
+    }
+  });
+
+  test('rejects inconsistent verdict/counts and receipt-vs-audit count mismatches', () => {
+    const f = makeRepo();
+    const approveWithBlocker = writeAudit(auditRecord(f.base, f.head, { verdict: 'APPROVE', audit_blockers: 1, audit_majors: 0 }));
+    rejects(
+      gate(f, { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 1, audit_majors: 0 }, null, {
+        auditPath: approveWithBlocker,
+        contributors: ['Claude Opus 5.5'],
+      }),
+      /verdict "APPROVE" is inconsistent with audit_blockers/,
+    );
+
+    const changesWithZero = writeAudit(auditRecord(f.base, f.head, { verdict: 'CHANGES_REQUESTED', audit_blockers: 0, audit_majors: 0 }));
+    rejects(
+      gate(f, { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 }, null, {
+        auditPath: changesWithZero,
+        contributors: ['Claude Opus 5.5'],
+      }),
+      /verdict "CHANGES_REQUESTED" requires at least one open Blocker or Major/,
+    );
+
+    const cleanAudit = writeAudit(auditRecord(f.base, f.head, { audit_blockers: 0, audit_majors: 0 }));
+    rejects(
+      gate(f, { checks_passed: ['mechanical', 'behavioral'], audit_blockers: null, audit_majors: null }, null, {
+        auditPath: cleanAudit,
+        contributors: ['Claude Opus 5.5'],
+      }),
+      /receipt audit_blockers and audit_majors must be integer counts matching the supplied audit/,
+    );
+
+    rejects(
+      gate(f, { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 1 }, null, {
+        auditPath: cleanAudit,
+        contributors: ['Claude Opus 5.5'],
+      }),
+      /receipt audit_majors \(1\) does not match audit \(0\)/,
+    );
+  });
+
+  test('rejects stale audits and mismatched base_sha, head_sha, or verified_head', () => {
+    const f = makeRepo();
+    const staleAudit = writeAudit(auditRecord(f.base, f.head));
+
+    write(f.repo, 'src/a.js', 'export const a = 3;\n');
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'post-audit edit');
+    const head2 = git(f.repo, 'rev-parse', 'HEAD');
+
+    const resStale = evaluateReceipt({
+      receiptText: JSON.stringify(
+        receipt(f.base, head2, {
+          checks_passed: ['mechanical', 'behavioral', 'hardened'],
+          audit_blockers: 0,
+          audit_majors: 0,
+        }),
+      ),
+      repo: f.repo,
+      auditPath: staleAudit,
+      contributors: ['Claude Opus 5.5'],
+    });
+    rejects(resStale, /audit head_sha .* does not match receipt head_sha/);
+
+    const wrongVerifiedHead = writeAudit(auditRecord(f.base, head2, { verified_head: f.head }));
+    rejects(
+      evaluateReceipt({
+        receiptText: JSON.stringify(
+          receipt(f.base, head2, {
+            checks_passed: ['mechanical', 'behavioral', 'hardened'],
+            audit_blockers: 0,
+            audit_majors: 0,
+          }),
+        ),
+        repo: f.repo,
+        auditPath: wrongVerifiedHead,
+        contributors: ['Claude Opus 5.5'],
+      }),
+      /verified_head .* does not match head_sha/,
+    );
+
+    const wrongBase = writeAudit(auditRecord(f.head, head2));
+    rejects(
+      evaluateReceipt({
+        receiptText: JSON.stringify(
+          receipt(f.base, head2, {
+            checks_passed: ['mechanical', 'behavioral'],
+            audit_blockers: 0,
+            audit_majors: 0,
+          }),
+        ),
+        repo: f.repo,
+        auditPath: wrongBase,
+        contributors: ['Claude Opus 5.5'],
+      }),
+      /audit base_sha .* does not match receipt base_sha/,
+    );
+  });
+
+  test('rejects missing contributor roster, roster mismatch, ambiguous bijection, and reviewer/contributor alias overlap', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 };
+    const cleanAudit = writeAudit(auditRecord(f.base, f.head, { contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'], reviewer: 'Gemini 4 Neon' }));
+
+    // Audited submission without --contributor
+    rejects(gate(f, recOverrides, null, { auditPath: cleanAudit, contributors: [] }), /requires at least one --contributor/);
+
+    // Missing contributor in supplied roster
+    rejects(gate(f, recOverrides, null, { auditPath: cleanAudit, contributors: ['Claude Opus 5.5'] }), /audit contributor "GPT 6.2 Astra" is missing from supplied contributors/);
+
+    // Extra contributor in supplied roster
+    rejects(
+      gate(f, recOverrides, null, { auditPath: cleanAudit, contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra', 'Claude Sonnet 5.5'] }),
+      /supplied contributor "Claude Sonnet 5.5" is missing from audit contributors/,
+    );
+
+    // Ambiguous many-to-one mapping via provider prefix must be rejected.
+    const prefixAudit = writeAudit(auditRecord(f.base, f.head, { contributors: ['Model 4 Alpha'], reviewer: 'Beta 2' }));
+    rejects(
+      gate(f, recOverrides, null, { auditPath: prefixAudit, contributors: ['Acme Model 4 Alpha', 'Zeta Model 4 Alpha'] }),
+      /ambiguously matches multiple supplied contributors/,
+    );
+
+    // Reviewer overlap via exact match, effort alias, version reorder, and provider prefix.
+    for (const reviewerAlias of [
+      'Claude Opus 5.5',
+      'claude-opus-5-5-high',
+      'Claude 5.5 Opus (xhigh)',
+      'anthropic/claude-opus-5-5-ultrathink',
+      'gpt-6-2-astra-medium',
+    ]) {
+      const overlapAudit = writeAudit(
+        auditRecord(f.base, f.head, { contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'], reviewer: reviewerAlias }),
+      );
+      rejects(
+        gate(f, recOverrides, null, { auditPath: overlapAudit, contributors: ['Claude Opus 5.5', 'GPT 6.2 Astra'] }),
+        /reviewer != builder/,
+      );
+    }
+  });
+
+  test('rejects unsafe audit file inputs: inside repo, symlinks (file & ancestor), non-regular files, oversized, malformed, duplicate JSON keys', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 };
+    const validBody = JSON.stringify(auditRecord(f.base, f.head), null, 2);
+
+    // Inside target repository (direct, nested, .git, and via subdirectory --repo).
+    const insidePath = path.join(f.repo, 'audit-in-repo.json');
+    fs.writeFileSync(insidePath, validBody);
+    rejects(gate(f, recOverrides, null, { auditPath: insidePath, contributors: ['Claude Opus 5.5'] }), /outside the target repository/);
+    fs.rmSync(insidePath);
+
+    const insideGit = path.join(f.repo, '.git', 'audit-in-git.json');
+    fs.writeFileSync(insideGit, validBody);
+    rejects(gate(f, recOverrides, null, { auditPath: insideGit, contributors: ['Claude Opus 5.5'] }), /outside the target repository/);
+    fs.rmSync(insideGit);
+
+    // Audit placed at repo root while --repo points at repo/src subdirectory.
+    fs.writeFileSync(insidePath, validBody);
+    const subRepoRes = evaluateReceipt({
+      receiptText: JSON.stringify(receipt(f.base, f.head, recOverrides)),
+      repo: path.join(f.repo, 'src'),
+      auditPath: insidePath,
+      contributors: ['Claude Opus 5.5'],
+    });
+    rejects(subRepoRes, /outside the target repository/);
+    fs.rmSync(insidePath);
+
+    // Relative traversal into repo.
+    const outsideDir = path.join(SANDBOX, 'outside-dir');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(insidePath, validBody);
+    const traversal = path.join(outsideDir, '..', path.basename(f.repo), 'audit-in-repo.json');
+    rejects(gate(f, recOverrides, null, { auditPath: traversal, contributors: ['Claude Opus 5.5'] }), /outside the target repository/);
+    fs.rmSync(insidePath);
+
+    // Direct symlink to external audit file.
+    const realFile = writeAudit(auditRecord(f.base, f.head), outsideDir);
+    const fileLink = path.join(SANDBOX, 'audit-link.json');
+    fs.symlinkSync(realFile, fileLink);
+    rejects(gate(f, recOverrides, null, { auditPath: fileLink, contributors: ['Claude Opus 5.5'] }), /refusing symlinked audit file/);
+
+    // Symlinked ancestor directory.
+    const dirLink = path.join(SANDBOX, 'dir-link');
+    fs.symlinkSync(outsideDir, dirLink);
+    rejects(
+      gate(f, recOverrides, null, { auditPath: path.join(dirLink, path.basename(realFile)), contributors: ['Claude Opus 5.5'] }),
+      /refusing symlinked audit ancestor/,
+    );
+
+    // Directory, stdin "-", /dev/null, missing file.
+    rejects(gate(f, recOverrides, null, { auditPath: outsideDir, contributors: ['Claude Opus 5.5'] }), /must be a regular file/);
+    rejects(gate(f, recOverrides, null, { auditPath: '-', contributors: ['Claude Opus 5.5'] }), /separate regular file, not stdin/);
+    if (fs.existsSync('/dev/null')) {
+      rejects(gate(f, recOverrides, null, { auditPath: '/dev/null', contributors: ['Claude Opus 5.5'] }), /must be a regular file/);
+    }
+    rejects(gate(f, recOverrides, null, { auditPath: path.join(SANDBOX, 'does-not-exist.json'), contributors: ['Claude Opus 5.5'] }), /cannot access audit file/);
+
+    // FIFO (named pipe) must be rejected immediately without blocking.
+    const fifoPath = path.join(SANDBOX, 'audit.fifo');
+    const mkfifo = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+    if (!mkfifo.error && mkfifo.status === 0) {
+      rejects(gate(f, recOverrides, null, { auditPath: fifoPath, contributors: ['Claude Opus 5.5'] }), /must be a regular file/);
+    }
+
+    // Oversized audit file.
+    const oversized = writeAudit(`${' '.repeat(MAX_AUDIT_BYTES + 16)}${validBody}`);
+    rejects(gate(f, recOverrides, null, { auditPath: oversized, contributors: ['Claude Opus 5.5'] }), /exceeds maximum size/);
+
+    // Empty, NUL byte, invalid UTF-8, YAML-instead-of-JSON, JSON array, duplicate JSON key.
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit(''), contributors: ['Claude Opus 5.5'] }), /audit file is empty/);
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit(Buffer.from(`${validBody}\0`)), contributors: ['Claude Opus 5.5'] }), /without NUL bytes/);
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit(Buffer.from([0xff, 0xfe, 0xfd])), contributors: ['Claude Opus 5.5'] }), /not valid UTF-8/);
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit('schema_version: 1\n'), contributors: ['Claude Opus 5.5'] }), /not valid JSON/);
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit('[]'), contributors: ['Claude Opus 5.5'] }), /must be a JSON object/);
+
+    const dupKeyJson = `{"schema_version":1,"base_sha":"${f.base}","head_sha":"${f.head}","verified_head":"${f.head}","contributors":["Claude Opus 5.5"],"reviewer":"Gemini 4 Neon","fresh_context":true,"verdict":"CHANGES_REQUESTED","verdict":"APPROVE","audit_blockers":0,"audit_majors":0,"cross_family":true}`;
+    rejects(gate(f, recOverrides, null, { auditPath: writeAudit(dupKeyJson), contributors: ['Claude Opus 5.5'] }), /duplicate key "verdict"/);
+  });
+
+  test('never executes verify_cmd strings from receipts', () => {
+    const f = makeRepo();
+    const marker = path.join(SANDBOX, 'must-not-exist.marker');
+    const maliciousCmd = `touch ${JSON.stringify(marker)}`;
+    const direct = gate(f, { verify_cmd: maliciousCmd });
+    assert.equal(direct.status, 'ADMITTED', direct.reasons.join('\n'));
+    assert.equal(fs.existsSync(marker), false, 'evaluateReceipt must never execute verify_cmd');
+
+    const viaCli = cli(['--receipt', '-', '--repo', f.repo], JSON.stringify(receipt(f.base, f.head, { verify_cmd: maliciousCmd })));
+    assert.equal(viaCli.status, 0, viaCli.stdout + viaCli.stderr);
+    assert.equal(fs.existsSync(marker), false, 'CLI must never execute verify_cmd');
   });
 });
