@@ -847,7 +847,8 @@ export function main(argv) {
     const value = () => {
       if (eq !== -1) return arg.slice(eq + 1);
       i += 1;
-      if (i >= argv.length || argv[i].startsWith('--')) throw new Error(`${flag} needs a value`);
+      if (i >= argv.length) throw new Error(`${flag} needs a value`);
+      if (argv[i].startsWith('--')) throw new Error(`${flag} value is malformed or ambiguous: received another flag`);
       return argv[i];
     };
     const once = () => {
