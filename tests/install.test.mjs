@@ -257,6 +257,49 @@ describe('--dry-run', () => {
     assert.equal((res.stdout.match(/\[dry-run\] would seed /g) ?? []).length, 0);
   });
 
+  test('finds its source from a relative path whatever CDPATH says', () => {
+    const base = freshDir('cdpath');
+    const source = path.join(base, 'my source');
+    fs.renameSync(copySource(), source);
+    const decoy = path.join(base, 'decoy');
+    fs.mkdirSync(path.join(decoy, 'adapters'), { recursive: true });
+    fs.mkdirSync(path.join(decoy, 'my source/adapters'), { recursive: true });
+    const home = freshHome();
+    const run = (cwd, script, CDPATH, args = []) => spawnSync('bash', [script, '--dry-run', '--home', home, ...args], {
+      encoding: 'utf8', cwd, env: gitEnv({ HOME: home, CDPATH }),
+    });
+    const relative = 'adapters/install.sh';
+    for (const [cwd, script, CDPATH] of [
+      [source, relative, ''],
+      [source, relative, '.'],
+      [source, relative, decoy],
+      [source, relative, `${decoy}:.`],
+      [base, `my source/${relative}`, decoy],
+      [path.join(source, 'adapters'), 'install.sh', decoy],
+      [decoy, path.join(source, relative), decoy],
+    ]) {
+      const label = `${script} from ${cwd} with CDPATH=${CDPATH}`;
+      const res = run(cwd, script, CDPATH);
+      assert.equal(res.status, 0, `${label}\n${res.stdout}${res.stderr}`);
+      assert.ok(res.stdout.includes(`  source:        ${source} (commit `), `${label}\n${res.stdout}`);
+    }
+    const overlap = run(source, relative, decoy, ['--rcstack-home', path.join(source, 'installed')]);
+    assert.equal(overlap.status, 1, overlap.stdout);
+    assert.match(overlap.stderr, /is inside the source checkout/);
+    assert.deepEqual(snapshot(home), []);
+  });
+
+  test('finds its source from a relative path that starts with a dash', () => {
+    const base = freshDir('dash');
+    fs.renameSync(copySource(), path.join(base, '-source'));
+    const home = freshHome();
+    const res = spawnSync('bash', ['--', '-source/adapters/install.sh', '--dry-run', '--home', home], {
+      encoding: 'utf8', cwd: base, env: gitEnv({ HOME: home, CDPATH: '.' }),
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.ok(res.stdout.includes(`  source:        ${path.join(base, '-source')} (commit `), res.stdout);
+  });
+
   test('fails on a collision without changing anything', () => {
     const home = freshHome();
     fs.mkdirSync(path.join(home, '.cursor', 'skills', 'rc-retro'), { recursive: true });

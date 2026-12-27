@@ -13,6 +13,7 @@
 # Idempotent. Refuses to overwrite any non-symlink destination, and checks for that before it
 # changes anything. --dry-run prints the plan and mutates nothing.
 set -euo pipefail
+unset CDPATH # with it, cd can enter another directory than the one named, and prints it into $(cd ...)
 
 RCSTACK_VERSION="0.3.6"
 SKILLS="rc-router rc-setup rc-init rc-doctor rc-retro"
@@ -169,7 +170,7 @@ HOME_DIR="$(normalize "$(absolute "$HOME_DIR")")"
 RC_HOME="$(normalize "$(absolute "$RC_HOME")")"
 [ "$RC_HOME" != "/" ] || die "refusing to use / as the rcstack home"
 
-SRC="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SRC="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 DIST="$RC_HOME/dist"
 
 # The source checkout stays clean: nothing is ever installed inside it.
