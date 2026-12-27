@@ -40,6 +40,12 @@ quoted() (
   printf '%q' "$1"
 )
 
+# Show the output of a failed check. It can hold tracked names, so keep printable ASCII only and mark every
+# line: no name can then pass for a line of this script.
+show_output() {
+  printf '%s\n' "$1" | LC_ALL=C tr -c '\n\t -~' '?' | sed 's/^/  | /' >&2
+}
+
 # ---------------------------------------------------------------------------- arguments
 TAG=""
 OUT_DIR=""
@@ -86,10 +92,10 @@ done
 
 [ -n "$TAG" ] || { usage >&2; die "--tag is required"; }
 [ -n "$OUT_DIR" ] || { usage >&2; die "--out-dir is required"; }
-[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tag must match vMAJOR.MINOR.PATCH (got: $TAG)"
-[[ "$GITHUB_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--repo must match owner/repo (got: $GITHUB_REPO)"
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tag must match vMAJOR.MINOR.PATCH (got: $(quoted "$TAG"))"
+[[ "$GITHUB_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--repo must match owner/repo (got: $(quoted "$GITHUB_REPO"))"
 case "/$GITHUB_REPO/" in
-  */./* | */../*) die "--repo must name an owner and a repository, not . or .. (got: $GITHUB_REPO)" ;;
+  */./* | */../*) die "--repo must name an owner and a repository, not . or .. (got: $(quoted "$GITHUB_REPO"))" ;;
 esac
 
 # Path handling below is line based, so check a path before it, and again whenever a part is added to it.
@@ -350,8 +356,11 @@ staged_root="$stage_dir/rcstack-${VERSION}"
 [ -f "$staged_root/adapters/release-install.sh" ] || die "staged archive is missing adapters/release-install.sh"
 [ -f "$staged_root/adapters/rcstack.sh" ] || die "staged archive is missing adapters/rcstack.sh"
 
-staged_links="$(find "$staged_root" -type l -print)"
-[ -z "$staged_links" ] || die "staged archive contains symbolic links: $(printf '%s' "$staged_links" | tr '\n' ' ')"
+staged_links="$(cd "$staged_root" && find . -type l -print0 | while IFS= read -r -d '' link; do
+  printf ' '
+  quoted "$link"
+done)"
+[ -z "$staged_links" ] || die "staged archive contains symbolic links:$staged_links"
 
 # The archive must hold exactly the tagged blobs and executable bits. Attributes and submodule entries can both
 # change what git archive writes. Check before running anything from the staged tree.
@@ -394,18 +403,18 @@ if (expected.size === 0 || wrong.length > 0) {
 NODE
 
 if ! verify_out="$(node "$staged_root/scripts/verify.mjs" --root "$staged_root" --include-ignored --quiet 2>&1)"; then
-  printf '%s\n' "$verify_out" >&2
+  show_output "$verify_out"
   die "staged archive from $TAG ($commit_sha) failed scripts/verify.mjs"
 fi
 
 staged_version="$(sed -n 's/^RCSTACK_VERSION="\([^"]*\)"$/\1/p' "$staged_root/adapters/install.sh" | head -n 1)"
 [ "$staged_version" = "$VERSION" ] ||
-  die "tag version ($VERSION) does not match adapters/install.sh RCSTACK_VERSION (${staged_version:-missing}) in $TAG ($commit_sha)"
+  die "tag version ($VERSION) does not match adapters/install.sh RCSTACK_VERSION ($(quoted "${staged_version:-missing}")) in $TAG ($commit_sha)"
 
 dry_home="$WORKDIR/dry-home"
 mkdir -p "$dry_home"
 if ! dry_out="$(HOME="$dry_home" bash "$staged_root/adapters/install.sh" --dry-run --home "$dry_home" 2>&1)"; then
-  printf '%s\n' "$dry_out" >&2
+  show_output "$dry_out"
   die "staged adapters/install.sh --dry-run failed for $TAG ($commit_sha)"
 fi
 
@@ -447,7 +456,7 @@ chmod 755 "$script_tmp"
 bash -n "$script_tmp" || die "generated install.sh failed bash -n"
 
 if ! wrapper_dry_out="$(HOME="$dry_home" bash "$script_tmp" --dry-run --home "$dry_home" 2>&1)"; then
-  printf '%s\n' "$wrapper_dry_out" >&2
+  show_output "$wrapper_dry_out"
   die "generated install.sh --dry-run failed"
 fi
 

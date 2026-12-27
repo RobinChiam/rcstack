@@ -1059,6 +1059,42 @@ describe('release packaging and standalone installer', () => {
     }
   });
 
+  test('build-release.sh prints tracked names escaped when it refuses a tag', () => {
+    const forged = ['x\u001b[2K\rbuild-release: OK', 'y\nbuild-release: OK\nz', 'w\u009b2K \u202e'];
+    const readable = (res, label) => {
+      assert.notEqual(res.status, 0, label);
+      assert.match(res.stderr, /^[\n\t -~]*$/, `${label}: only printable ASCII`);
+      assert.doesNotMatch(res.stderr, /^build-release: (?!error: )/m, `${label}: no forged line`);
+      assert.match(res.stderr, /\nbuild-release: error: [^\n]+\n$|^build-release: error: [^\n]+\n$/, `${label}: the refusal comes last`);
+    };
+    const links = createTaggedRepo(TAG, (dir) => {
+      for (const name of [...forged, 'plain-link']) fs.symlinkSync('README.md', path.join(dir, 'docs', name));
+    });
+    const outDir = freshDir('names-out');
+    const res = buildRelease(links.repo, outDir);
+    readable(res, 'symbolic links');
+    assert.match(res.stderr, /staged archive contains symbolic links:/);
+    assert.ok(res.stderr.includes(' ./docs/plain-link'), 'an ordinary name is printed as it is');
+    assert.ok(res.stderr.includes("$'./docs/x\\E[2K\\rbuild-release: OK'"), res.stderr);
+    assert.deepEqual(snapshot(outDir), []);
+
+    // The verifier's own findings can hold tracked names too.
+    for (const name of forged) {
+      const specs = createTaggedRepo(TAG, (dir) => {
+        fs.mkdirSync(path.join(dir, 'specs', name));
+        fs.writeFileSync(path.join(dir, 'specs', name, 'notes.md'), 'no spec here\n');
+      });
+      const refused = buildRelease(specs.repo, outDir);
+      readable(refused, JSON.stringify(name));
+      assert.match(refused.stderr, /^ {2}\| .*specs\//m, 'the findings are still shown');
+      assert.match(refused.stderr, /failed scripts\/verify\.mjs\n$/);
+      assert.deepEqual(snapshot(outDir), []);
+    }
+
+    const tag = spawnSync('bash', [path.join(ROOT, 'adapters/build-release.sh'), '--tag', forged[0], '--out-dir', outDir], { encoding: 'utf8', env: gitEnv() });
+    readable(tag, 'tag argument');
+  });
+
   test('build-release.sh never stages through a name that already exists in the output directory', () => {
     const { repo } = createTaggedRepo(TAG);
     const outDir = freshDir('staging-out');
