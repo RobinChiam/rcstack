@@ -2489,6 +2489,92 @@ describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
     assert.equal(fs.readFileSync(path.join(legacyHome, '.rcstack/profiles/rcstack-engineering.yaml'), 'utf8'), '# legacy engineering\n');
   });
 
+  test('--sync-shipped-profiles never reuses the name of an existing backup, and the newest one sorts last', () => {
+    const stamp = '20261227T010203Z';
+    const bin = freshDir('clock');
+    fs.writeFileSync(path.join(bin, 'date'), `#!/usr/bin/env bash\necho ${stamp}\n`, { mode: 0o755 });
+    const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+    const home = freshHome();
+    assert.equal(install(home).status, 0);
+    const profiles = path.join(home, '.rcstack/profiles');
+    const mainProfile = path.join(profiles, MAIN_PROFILE);
+    const shipped = fs.readFileSync(mainProfile, 'utf8');
+    const backup = `.${MAIN_PROFILE}.bak-${stamp}`;
+    // A file, a rollback-style name, a directory and a dangling link already use this second.
+    fs.writeFileSync(path.join(profiles, backup), 'first\n');
+    fs.writeFileSync(path.join(profiles, `${backup}-10`), 'tenth\n');
+    fs.mkdirSync(path.join(profiles, `${backup}-2`));
+    fs.symlinkSync('missing', path.join(profiles, `${backup}-4242`));
+    const occupied = snapshot(profiles).filter((entry) => entry.startsWith(backup));
+
+    const seen = [];
+    for (const tweak of ['one', 'two']) {
+      const edited = `${shipped}\n# tweak ${tweak}\n`;
+      fs.writeFileSync(mainProfile, edited);
+      fs.chmodSync(mainProfile, 0o600);
+      const before = snapshot(home);
+      const preview = install(home, ['--dry-run', '--sync-shipped-profiles'], { env });
+      assert.equal(preview.status, 0, preview.out);
+      assert.deepEqual(snapshot(home), before, 'the preview reserves nothing');
+      const planned = preview.stdout.match(/backup: (.*)\)$/m)[1];
+      assert.equal(fs.lstatSync(planned, { throwIfNoEntry: false }), undefined, `${planned} is unused`);
+
+      const res = install(home, ['--sync-shipped-profiles'], { env });
+      assert.equal(res.status, 0, res.out);
+      assert.ok(res.stdout.includes(`backup: ${planned})`), 'the real run uses the previewed name');
+      assert.equal(fs.readFileSync(planned, 'utf8'), edited);
+      assert.equal(fs.statSync(planned).mode & 0o777, 0o600, 'the backup keeps the mode of the profile');
+      assert.equal(fs.readFileSync(mainProfile, 'utf8'), shipped);
+      seen.push(planned);
+      const latest = spawnSync('bash', [path.join(ROOT, 'adapters/rcstack.sh'), 'rollback', '--latest', '--dry-run', '--home', home], {
+        encoding: 'utf8', env: gitEnv({ HOME: home }),
+      });
+      assert.equal(latest.status, 0, latest.stdout + latest.stderr);
+      assert.ok(latest.stdout.includes(`backup:  ${planned}\n`), `rollback --latest selects ${planned}\n${latest.stdout}`);
+    }
+    assert.equal(new Set(seen).size, 2);
+    const kept = snapshot(profiles);
+    for (const entry of occupied) assert.ok(kept.includes(entry), `${entry} is preserved`);
+    assert.equal(fs.readFileSync(path.join(profiles, backup), 'utf8'), 'first\n');
+    assert.equal(fs.readFileSync(path.join(profiles, `${backup}-10`), 'utf8'), 'tenth\n');
+
+    const settled = snapshot(profiles);
+    assert.equal(install(home, ['--sync-shipped-profiles'], { env }).status, 0);
+    assert.deepEqual(snapshot(profiles), settled, 'a synchronization without a change creates no backup');
+  });
+
+  test('--sync-shipped-profiles stops when its backup name is taken after it was chosen', () => {
+    for (const [label, take] of [
+      ['a file', (at) => `echo theirs >'${at}'`],
+      ['a dangling link', (at) => `ln -s '${at}.outside' '${at}'`],
+      ['a directory', (at) => `mkdir '${at}'`],
+    ]) {
+      const stamp = '20261227T010203Z';
+      const home = freshHome();
+      const profiles = path.join(home, '.rcstack/profiles');
+      const mainProfile = path.join(profiles, MAIN_PROFILE);
+      fs.mkdirSync(profiles, { recursive: true });
+      fs.writeFileSync(mainProfile, '# mine\n');
+      const at = path.join(profiles, `.${MAIN_PROFILE}.bak-${stamp}`);
+      const bin = freshDir('race');
+      const realCp = spawnSync('bash', ['-c', 'command -v cp'], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
+      fs.writeFileSync(path.join(bin, 'date'), `#!/usr/bin/env bash\necho ${stamp}\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, 'cp'), `#!/usr/bin/env bash
+for arg; do if [ "$arg" = '${mainProfile}' ]; then ${take(at)}; fi; done
+exec '${realCp}' "$@"
+`, { mode: 0o755 });
+      const res = install(home, ['--sync-shipped-profiles'], { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+      assert.equal(res.status, 1, `${label}\n${res.out}`);
+      assert.match(res.stderr, /error: cannot reserve the backup .*; .*rcstack-main\.yaml was not changed/, label);
+      assert.equal(fs.readFileSync(mainProfile, 'utf8'), '# mine\n', label);
+      const st = fs.lstatSync(at);
+      assert.equal(label, st.isFile() ? 'a file' : st.isDirectory() ? 'a directory' : 'a dangling link');
+      if (st.isFile()) assert.equal(fs.readFileSync(at, 'utf8'), 'theirs\n');
+      if (st.isDirectory()) assert.deepEqual(fs.readdirSync(at), []);
+      assert.deepEqual(fs.readdirSync(profiles).sort(), [path.basename(at), MAIN_PROFILE].sort(), `${label}: nothing written through it, no temporary file left`);
+    }
+  });
+
   test('rcstack update --check and --dry-run report status without mutating anything', () => {
     const home = freshHome();
     assert.equal(install(home).status, 0);

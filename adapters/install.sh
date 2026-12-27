@@ -492,6 +492,22 @@ if [ "$DRY_RUN" -eq 0 ]; then
   make_dir "$RC_HOME/profiles"
   check_profiles die
 fi
+# An unused backup path for profile $1. Within one second, `rollback --latest` takes the name that sorts
+# last, so a taken name is extended by a digit: that sorts after it and fits the -<digits> suffix.
+free_backup() {
+  local base entry last=""
+  base="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
+  base="$RC_HOME/profiles/.$1.bak-$base"
+  for entry in "$base" "$base"-*; do
+    case "${entry#"$base"}" in -*[!0-9]*) continue ;; esac
+    if present "$entry"; then last="$entry"; fi
+  done
+  case "$last" in
+    '') printf '%s\n' "$base" ;;
+    "$base") printf '%s-1\n' "$base" ;;
+    *) printf '%s1\n' "$last" ;;
+  esac
+}
 main_dest="$RC_HOME/profiles/$MAIN_PROFILE"
 has_legacy=0
 for legacy in $LEGACY_PROFILES; do
@@ -514,12 +530,19 @@ if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
       if cmp -s "$shipped" "$shipped_dest"; then
         say "$DO keep $shipped_dest (already matches release shipped profile)"
       else
-        backup_dest="$RC_HOME/profiles/.${shipped_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+        backup_dest="$(free_backup "$shipped_name")"
         say "$DO overwrite $shipped_dest (synced with release shipped profile; backup: $backup_dest)"
         if [ "$DRY_RUN" -eq 0 ]; then
           [ ! -d "$shipped_dest" ] && [ ! -L "$shipped_dest" ] ||
             die "refusing to overwrite non-regular file $shipped_dest (it appeared during the install)"
-          cp -p "$shipped_dest" "$backup_dest"
+          # noclobber creates the name only if nothing has it, not even a link; the complete copy then replaces it.
+          backup_tmp="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
+          cp -p "$shipped_dest" "$backup_tmp"
+          if present "$backup_dest" || ! (set -C && : >"$backup_dest") 2>/dev/null; then
+            rm -f "$backup_tmp"
+            die "cannot reserve the backup $backup_dest; $shipped_dest was not changed. Run the install again"
+          fi
+          mv -f "$backup_tmp" "$backup_dest"
           profile_tmp="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
           cp "$shipped" "$profile_tmp"
           chmod u+w "$profile_tmp"
