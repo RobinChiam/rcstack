@@ -1186,6 +1186,26 @@ describe('transition', () => {
     assert.equal(ok(f, 'show', '--json').receipts.length, 4);
   });
 
+  test('a read of stdin that a signal interrupts is repeated', () => {
+    const f = fixture();
+    const rev = toExecuting(f);
+    const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+    const preload = path.join(path.dirname(f.repo), 'interrupt.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const { readSync } = fs;
+      let calls = 0;
+      fs.readSync = (fd, ...rest) => {
+        if (fd === 0 && ++calls <= 2) throw Object.assign(new Error('EINTR: simulated'), { code: 'EINTR' });
+        return readSync(fd, ...rest);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    const res = spawnSync(process.execPath, ['--require', preload, SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--expected-rev', String(rev), '--admit-receipt', '-'],
+      { encoding: 'utf8', env: ENV, input: fs.readFileSync(writeReceipt(f, f.base, head, ['src/export.js'])) });
+    assert.equal(res.status, 0, res.stderr);
+  });
+
   test('a receipt cut off or missing on stdin is refused, and a multi-byte character may be split between reads', () => {
     const f = fixture();
     const rev = toExecuting(f);
@@ -1857,6 +1877,19 @@ describe('transition', () => {
       }
       assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x').rev, 3);
     }
+  });
+
+  test('a shadow HEAD that names a ref outside refs/heads is refused like a detached one', () => {
+    const f = fixture();
+    init(f);
+    git(f.runtime, 'tag', 'history');
+    ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit');
+    git(f.runtime, 'symbolic-ref', 'HEAD', 'refs/tags/history');
+    for (const command of [['show'], ['reconcile'], ['transition', '--expected-rev', '1', '--next', 'x']]) {
+      assert.match(run(f, ...command).stderr, /^rc-state: RUNTIME_DETACHED: .*\(branches: main\)/, command[0]);
+    }
+    git(f.runtime, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+    assert.deepEqual(ok(f, 'show', '--json').blockers, ['open audit']);
   });
 
   test('a shadow history whose only commit is gone is an error too', () => {

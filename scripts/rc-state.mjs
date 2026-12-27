@@ -952,7 +952,7 @@ function readStdin() {
     try {
       size = fs.readSync(0, chunk, 0, chunk.length, null);
     } catch (err) {
-      if (err.code === 'EAGAIN') {
+      if (err.code === 'EAGAIN' || err.code === 'EINTR') {
         sleep(20);
         continue;
       }
@@ -1244,7 +1244,7 @@ function committedText(ctx, rel = ctx.rel) {
     }
   }
   // Every task is read at HEAD and the next commit goes there: on an older commit that rolls all of them back.
-  if (!shadowGit(ctx.runtimeDir, ['symbolic-ref', '--quiet', 'HEAD']).ok) {
+  if (!shadowGit(ctx.runtimeDir, ['symbolic-ref', '--quiet', 'HEAD']).stdout.startsWith('refs/heads/')) {
     const branches = shadowGit(ctx.runtimeDir, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads']).stdout.trim().split('\n').join(', ');
     fail('RUNTIME_DETACHED', `HEAD of the shadow repository in ${ctx.runtimeDir} is detached, so it may show an old revision of every task; nothing was read or changed. ` +
       `To repair it, run "git checkout <branch>" there with the branch that holds the task history (branches: ${branches || 'none'}). If commits were made while it was detached, keep them first with "git branch <new-name>"`);

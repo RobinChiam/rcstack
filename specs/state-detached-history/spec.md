@@ -14,7 +14,7 @@ there, `show` and `reconcile` report an old revision as in sync, and the next wr
 
 ## Data Shapes & Interfaces
 
-Every command that reads state refuses a detached HEAD with `RUNTIME_DETACHED`, writes nothing, and
+Every command that reads state refuses a HEAD that is detached or names no branch with `RUNTIME_DETACHED`, writes nothing, and
 names the runtime, its branches, the `git checkout <branch>` that repairs it, and how to keep commits
 that were made meanwhile. Writers read the state under the lock first, so they refuse too.
 
