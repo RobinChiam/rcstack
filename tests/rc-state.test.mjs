@@ -2541,7 +2541,7 @@ describe('locking', () => {
     }
   });
 
-  test('a release blocked by a busy guard is reported with what is left, and leaves its own lock only if that may have changed hands', () => {
+  test('a release blocked by a busy guard leaves the lock and names both files', () => {
     // Leaves a fresh, regular guard after the commit. FREE names the attempt to take it at which it is gone again.
     const busy = (f, free) => {
       const preload = path.join(path.dirname(f.repo), 'busy.cjs');
@@ -2577,29 +2577,23 @@ describe('locking', () => {
     assert.match(done.stderr, /^rc-state: note: the state lock could not be released normally, which does not change the result of this command: [^\n]*\n$/);
     assert.ok(done.stderr.includes(`the lock guard ${guardOf(f)} is still there`), done.stderr);
     saysHowTo(done.stderr, guardOf(f));
-    assert.ok(!done.stderr.includes(`the lock ${lockOf(f)} is`), 'its own lock is gone');
-    assert.deepEqual(leftovers(f), ['.rc-state.lock.guard']);
-    // The next writer is not held up by the lock, and says the same about the guard.
-    const next = run(f, 'transition', '--expected-rev', '2', '--next', 'y', '--lock-timeout-ms', '0');
-    assert.equal(next.status, 0, next.stderr);
-    saysHowTo(next.stderr, guardOf(f));
-    fs.rmSync(guardOf(f));
-    assert.equal(run(f, 'transition', '--expected-rev', '3', '--next', 'z').stderr, '');
-    assert.deepEqual(leftovers(f), []);
-
-    // Old enough for another host to have judged it stale: both files stay, and both are named.
-    const g = fixture();
-    init(g);
-    const kept = bounded(g, ['--stale-lock-ms', '0'], busy(g, 0));
-    assert.equal(kept.status, 0, kept.stderr);
-    assert.deepEqual(leftovers(g), ['.rc-state.lock', '.rc-state.lock.guard']);
-    saysHowTo(kept.stderr, lockOf(g));
-    saysHowTo(kept.stderr, guardOf(g));
-    const waiting = bounded(g, ['--lock-timeout-ms', '50']);
+    saysHowTo(done.stderr, lockOf(f));
+    assert.deepEqual(leftovers(f), ['.rc-state.lock', '.rc-state.lock.guard']);
+    const waiting = bounded(f, ['--lock-timeout-ms', '50']);
     assert.match(waiting.stderr, /^rc-state: LOCK_TIMEOUT: .*left by process \d+, which no longer runs, but the lock guard /);
-    saysHowTo(waiting.stderr, guardOf(g));
-    fs.rmSync(guardOf(g));
-    assert.equal(ok(g, 'transition', '--expected-rev', '2', '--next', 'y').rev, 3, 'without the guard the lock is reclaimed');
+    saysHowTo(waiting.stderr, guardOf(f));
+    // A lock of another host that is old enough is held up by the guard as well.
+    const old = new Date(Date.now() - 86400000);
+    const own = fs.readFileSync(lockOf(f), 'utf8');
+    fs.writeFileSync(lockOf(f), JSON.stringify({ ...JSON.parse(own), host: 'elsewhere' }));
+    fs.utimesSync(lockOf(f), old, old);
+    const remote = bounded(f, ['--lock-timeout-ms', '50']);
+    assert.match(remote.stderr, /^rc-state: LOCK_TIMEOUT: .*on host "elsewhere".* It is old enough, but the lock guard /);
+    saysHowTo(remote.stderr, guardOf(f));
+    fs.writeFileSync(lockOf(f), own);
+    fs.rmSync(guardOf(f));
+    assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'y').rev, 3, 'without the guard the lock is reclaimed');
+    assert.deepEqual(leftovers(f), []);
 
     // A guard that another writer lets go of in time is nothing to report.
     const h = fixture();
@@ -2607,6 +2601,87 @@ describe('locking', () => {
     const waited = bounded(h, [], busy(h, 3));
     assert.deepEqual([waited.status, waited.stderr], [0, '']);
     assert.deepEqual(leftovers(h), []);
+  });
+
+  test('a writer in a blocked release never removes the lock of the one that took over, so one revision is committed once', async () => {
+    const f = fixture();
+    init(f);
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    // The second writer sees another PID namespace, so it can only judge the first one's lock by age. It
+    // stops right before its shadow commit.
+    fs.writeFileSync(near('second.cjs'), `
+      const fs = require('node:fs');
+      const child = require('node:child_process');
+      const { readlinkSync } = fs;
+      const spawn = child.spawnSync;
+      fs.readlinkSync = (file, ...rest) => (file === '/proc/self/ns/pid' ? 'pid:[another]' : readlinkSync(file, ...rest));
+      child.spawnSync = (name, args, ...rest) => {
+        if (args.includes('commit')) {
+          fs.writeFileSync(process.env.MARK, '');
+          for (let i = 0; i < 2400 && !fs.existsSync(process.env.MARK + '.go'); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        }
+        return spawn(name, args, ...rest);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    // The first writer meets a busy guard after its commit. As soon as it has read its own lock without
+    // holding the guard, the second one takes that lock over.
+    fs.writeFileSync(near('first.cjs'), `
+      const fs = require('node:fs');
+      const child = require('node:child_process');
+      const { LOCK, GUARD, MARK, SECOND, OUT, NODE_OPTIONS_SECOND } = process.env;
+      const { openSync, closeSync } = fs;
+      const spawn = child.spawnSync;
+      let blocked = false;
+      let owner;
+      child.spawnSync = (name, args, ...rest) => {
+        const result = spawn(name, args, ...rest);
+        if (args.includes('commit')) fs.writeFileSync(GUARD, '');
+        return result;
+      };
+      fs.openSync = (file, ...rest) => {
+        if (file === GUARD) blocked = fs.existsSync(GUARD);
+        const fd = openSync(file, ...rest);
+        if (file === LOCK && blocked) owner = fd;
+        return fd;
+      };
+      fs.closeSync = (fd) => {
+        closeSync(fd);
+        if (fd !== owner) return;
+        owner = undefined;
+        blocked = false;
+        fs.unlinkSync(GUARD);
+        const out = openSync(OUT, 'w');
+        child.spawn(process.execPath, JSON.parse(SECOND), { detached: true, stdio: ['ignore', out, out], env: { ...process.env, NODE_OPTIONS: NODE_OPTIONS_SECOND } }).unref();
+        for (let i = 0; i < 2400 && !fs.existsSync(MARK); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        fs.writeFileSync(GUARD, '');
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    const update = (rev, next, ...rest) => [SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--expected-rev', String(rev), '--next', next, ...rest];
+    const first = spawnSync(process.execPath, update(1, 'first'), {
+      encoding: 'utf8', timeout: 90000,
+      env: { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(near('first.cjs'))}`, NODE_OPTIONS_SECOND: `--require ${JSON.stringify(near('second.cjs'))}`,
+        LOCK: lockOf(f), GUARD: guardOf(f), MARK: near('mark'), OUT: near('out'), SECOND: JSON.stringify(update(2, 'second', '--stale-lock-ms', '0')) },
+    });
+    try {
+      assert.equal(first.status, 0, first.stderr);
+      assert.ok(fs.existsSync(near('mark')), 'the second writer holds the lock and is about to commit');
+      fs.rmSync(guardOf(f));
+      assert.equal(JSON.parse(fs.readFileSync(lockOf(f), 'utf8')).pid_ns, 'pid:[another]', 'its lock is still there');
+      const third = run(f, 'transition', '--expected-rev', '2', '--next', 'third', '--lock-timeout-ms', '200');
+      assert.equal(third.status, 1, third.stdout);
+      assert.match(third.stderr, /LOCK_TIMEOUT/);
+    } finally {
+      fs.writeFileSync(near('mark.go'), '');
+    }
+    const finished = () => /^}/m.test(fs.readFileSync(near('out'), 'utf8')) && !fs.existsSync(lockOf(f));
+    for (let i = 0; i < 1200 && !finished(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(JSON.parse(fs.readFileSync(near('out'), 'utf8')).rev, 3);
+    assert.match(run(f, 'transition', '--expected-rev', '2', '--next', 'third').stderr, /REV_CONFLICT/);
+    assert.equal(ok(f, 'show', '--json').next, 'second');
+    assert.equal(shadowLog(f).length, 3);
+    assert.deepEqual(leftovers(f), []);
   });
 
   test('an oversized lock file is not read whole and counts as a lock without an owner', () => {

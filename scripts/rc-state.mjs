@@ -926,10 +926,9 @@ function writeAtomic(file, text, held) {
 // lock
 //
 // The lock is one file, created atomically with its owner record already inside (hard link from a
-// private temp file, so it is never visible half-written). The lock file is only deleted while
-// holding a second, short-lived guard file, and only after re-reading the owner token under that
-// guard. A release and a stale reclaim therefore cannot remove a lock that changed hands. The one
-// exception is releaseLock, for its own lock while nobody can count it as stale.
+// private temp file, so it is never visible half-written). The lock file is only ever deleted
+// while holding a second, short-lived guard file, and only after re-reading the owner token under
+// that guard. A release and a stale reclaim therefore cannot remove a lock that changed hands.
 //
 // Age never outranks a live owner: a delayed writer is still a writer. Age only decides about an
 // owner this process cannot check (another host or PID namespace), and an owner record that names no
@@ -1107,7 +1106,7 @@ function describeHolder({ lock: lockFile, guard }, staleMs) {
   const status = ownerStatus(owner);
   const remove = `remove the lock: ${printedCommand(`rm -- ${shellQuote(lockFile)}`)}`;
   if (status === 'alive') return `held by process ${owner.pid}, which is still running on this host; wait for it to finish. If that process is not an rc-state command, ${remove}`;
-  if (status === 'elsewhere') return `held by process ${owner.pid} on host "${owner.host}", which cannot be checked from here; it is taken over once it is older than ${staleMs} ms`;
+  if (status === 'elsewhere') return `held by process ${owner.pid} on host "${owner.host}", which cannot be checked from here; it is taken over once it is older than ${staleMs} ms${ageMs(lockFile) > staleMs && ageMs(guard) !== null ? `. It is old enough, but ${describeGuard(guard)}` : ''}`;
   if (status === 'unknown' && ageMs(lockFile) !== null) return `the lock does not say which process holds it, so it is never taken over. Once no other rc-state command is running, ${remove}`;
   if (status === 'dead' && ageMs(guard) !== null) return `left by process ${owner.pid}, which no longer runs, but ${describeGuard(guard)}`;
   return 'held by another writer';
@@ -1174,9 +1173,7 @@ function releaseLock(paths, token, staleMs) {
   }
   if (problem === null) return;
   try {
-    // The owner is alive, so another process can only judge this lock by its age. Until it is old enough
-    // for that, nobody else may remove or replace it, and it needs no guard.
-    if (owned() && ageMs(paths.lock) <= staleMs) removeLockFile(paths.lock);
+    // Without the guard the lock is not touched, not even as its owner: it can change hands at any moment.
     const left = [];
     if (owned()) left.push(`the lock ${paths.lock} is still there. Once no other rc-state command is running, remove it: ${printedCommand(`rm -- ${shellQuote(paths.lock)}`)}`);
     if (ageMs(paths.guard) !== null) left.push(describeGuard(paths.guard));

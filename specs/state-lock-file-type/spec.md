@@ -23,9 +23,10 @@ Nothing but a regular file is ever removed at the lock or guard path, however ol
 object, a guard that stays busy for two seconds, or any error stops the release after a command finished,
 the result of the command stands. A note on stderr names each file that is left and how to remove it.
 
-The writer then removes its own lock without the guard, but only while the lock is younger than the stale
-age. Its owner is alive, so until then nobody else may count it as stale, remove it or replace it. An older
-lock stays and is named. A later writer that finds it learns that its owner is gone and the guard is in the way.
+The lock is never removed without the guard, not even by its owner: a writer in another PID namespace or on
+another host may take it over at any moment, and the removal would then hit the lock of that writer. A
+blocked release therefore leaves both files and names both. A later writer learns that the owner is gone,
+or that the lock is old enough, and that the guard is in the way. Without the guard it reclaims the lock.
 
 ## Non-Overlapping File Slices
 
