@@ -86,8 +86,9 @@ Builders: <all committed content authors> | Reviewer: <reviewer_model> | Fresh c
   `[SKIM]`, each with a `file:line` anchor. Tier 3 paths are always `[HIGH]`.
 - **Assumptions & Tradeoffs Checklist** carries forward every `assumptions` entry from the
   admitted receipts.
-- **Cross-Model Audit Ledger** lists every finding with its outcome. Dismissing a `Blocker` needs
-  the human's explicit agreement; record it as an override.
+- **Cross-Model Audit Ledger** lists every finding with its outcome. An open `Blocker`
+  closes only by a fix and a re-audit, or by a fresh audit that no longer reports it. The human
+  decides between fixing and abandoning, and cannot waive it.
 - **Verification Matrix** shows real commands and real results. Write "not run" where that is true.
   Map every requested outcome or acceptance criterion to the check that demonstrates it.
   Include direct evidence and the observed result, or mark it unverified with the reason.

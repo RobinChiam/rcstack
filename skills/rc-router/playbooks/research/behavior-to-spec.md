@@ -58,6 +58,6 @@ Derives an independent, evidence-traced implementation specification and behavio
 - Every essential acceptance criterion in the independent implementation plan traces to an evidence anchor or explicit scope decision, with alternatives, failure handling, and milestones documented beside `spec.md`.
 - No product source extraction and no product implementation occurred in this run.
 - The `verify` command exits `0` and the integrated receipt was `ADMITTED` by `rc-receipt.mjs`.
-- An `independent_reviewer` different from the author audited traceability, critical observations, and overclaims in a fresh context; `0` open `Blocker`s remain (or unresolved unknowns are explicitly surfaced for human decision).
+- An `independent_reviewer` different from the author audited traceability, critical observations, and overclaims in a fresh context; `0` open `Blocker`s remain. Unknowns that do not prevent a credible plan are explicitly surfaced for human decision.
 - Shipping requires achieved assurance of at least `A2`, or the human's explicit acceptance of a permitted gap on the exact revision under the router's **Assurance shipping invariant**. Acceptance never replaces independent review, and an `ASSURANCE GAP` banner alone does not permit shipping. Otherwise the human chooses between supplying the missing evidence with a current independent audit and abandoning the task with `rc-state.mjs close --abandon`.
 - The Review Map was delivered and the telemetry row was appended by `rc-log.mjs`.

@@ -1,8 +1,8 @@
 # Contract: Audit Findings
 
 **Produced by:** the `independent_reviewer`, during `AUDITING`, in a fresh context.
-**Consumed by:** `rc-router`, which fixes or dismisses each finding and records the outcome in the
-Review Map's Cross-Model Audit Ledger.
+**Consumed by:** `rc-router`, which has each finding fixed, or dismisses one that does not block
+shipping, and records the outcome in the Review Map's Cross-Model Audit Ledger.
 
 The reviewer is a different model from the builder and sees only the diff, the spec, and the
 repo's rules. It does not see the builder's reasoning. It reports; it never edits.
