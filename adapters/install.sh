@@ -405,6 +405,14 @@ check_profiles collide
 [ "$collisions" -eq 0 ] ||
   die "refusing to overwrite $collisions conflicting destination(s); move them aside and re-run. Nothing was changed"
 
+# True when $1 or a directory above it has a .git, usable or not.
+below_git() {
+  local p="$1"
+  while ! present "$p/.git"; do
+    [ -n "$p" ] || return 1
+    p="${p%/*}"
+  done
+}
 if [ "$FROM_RELEASE" -eq 1 ]; then
   meta_source="release"
   commit_sha="$RELEASE_COMMIT"
@@ -415,7 +423,12 @@ else
   [ -n "$commit_sha" ] || commit_sha="unknown"
   dirty="false"
   # --no-optional-locks: reading the status must not refresh (write) the source checkout's index.
-  if [ -n "$(git -C "$SRC" --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null || true)" ]; then dirty="true"; fi
+  if changes="$(git -C "$SRC" --no-optional-locks status --porcelain --untracked-files=normal 2>/dev/null)"; then
+    if [ -n "$changes" ]; then dirty="true"; fi
+  elif [ "$commit_sha" != "unknown" ] || below_git "$SRC"; then
+    dirty="unknown" # git failed on a checkout: never record that as clean
+    printf 'install: warning: git status failed in %s; whether it has uncommitted changes is unknown\n' "$SRC" >&2
+  fi
 fi
 
 # ---------------------------------------------------------------------------- plan
@@ -520,8 +533,10 @@ fi
 say "$DO write $RC_HOME/install-meta.json (version $RCSTACK_VERSION, source $meta_source)"
 if [ "$DRY_RUN" -eq 0 ]; then
   meta_tmp="$RC_HOME/.install-meta.json.$$"
-  printf '{\n  "version": "%s",\n  "commit_sha": "%s",\n  "source": "%s",\n  "dirty": %s,\n  "installed_at": "%s"\n}\n' \
-    "$RCSTACK_VERSION" "$commit_sha" "$meta_source" "$dirty" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$meta_tmp"
+  meta_dirty="" # left out when unknown
+  if [ "$dirty" != "unknown" ]; then meta_dirty="  \"dirty\": $dirty,"$'\n'; fi
+  printf '{\n  "version": "%s",\n  "commit_sha": "%s",\n  "source": "%s",\n%s  "installed_at": "%s"\n}\n' \
+    "$RCSTACK_VERSION" "$commit_sha" "$meta_source" "$meta_dirty" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$meta_tmp"
   mv "$meta_tmp" "$RC_HOME/install-meta.json"
 fi
 

@@ -367,6 +367,42 @@ describe('--from-local promote', () => {
     assert.deepEqual(fs.readdirSync(rc).filter((n) => n.startsWith('.')), [], 'no staging directory or lock is left behind');
   });
 
+  test('records unknown instead of clean when git cannot read the checkout', () => {
+    const { repo } = createTaggedRepo(null);
+    const script = path.join(repo, 'adapters/install.sh');
+    const plain = copySource();
+    const git = path.join(repo, '.git');
+    const index = path.join(git, 'index');
+    const goodIndex = fs.readFileSync(index);
+    const readme = path.join(repo, 'README.md');
+    for (const [label, source, expected, prepare] of [
+      ['a clean checkout', script, false, () => {}],
+      ['a modified checkout', script, true, () => fs.appendFileSync(readme, '\n<!-- local edit -->\n')],
+      ['a damaged index', script, undefined, () => fs.writeFileSync(index, 'garbage')],
+      ['a .git that git cannot open', script, undefined, () => {
+        fs.writeFileSync(index, goodIndex);
+        fs.renameSync(git, path.join(SANDBOX, 'moved-git'));
+        fs.writeFileSync(git, 'gitdir: /missing/worktree\n');
+      }],
+      ['a copy without git', path.join(plain, 'adapters/install.sh'), false, () => {}],
+    ]) {
+      prepare();
+      const home = freshHome();
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, args, { script: source });
+        assert.equal(res.status, 0, `${label}\n${res.out}`);
+        assert.ok(res.stdout.includes(`uncommitted changes: ${expected ?? 'unknown'})`), `${label}\n${res.stdout}`);
+        if (expected === undefined) assert.match(res.stderr, /^install: warning: git status failed in .*unknown/, label);
+        else assert.equal(res.stderr, '', label);
+      }
+      const meta = JSON.parse(fs.readFileSync(path.join(home, '.rcstack/install-meta.json'), 'utf8'));
+      assert.equal(meta.dirty, expected, label);
+      assert.deepEqual(Object.keys(meta), ['version', 'commit_sha', 'source', ...(expected === undefined ? [] : ['dirty']), 'installed_at'], label);
+      const status = spawnSync(path.join(home, '.local/bin/rcstack'), ['status', '--home', home], { encoding: 'utf8', cwd: home, env: gitEnv({ HOME: home }) });
+      assert.ok(status.stdout.includes(`dirty: ${expected ?? 'unknown'})`), `${label}\n${status.stdout}${status.stderr}`);
+    }
+  });
+
   test('installs dist read-only', () => {
     const home = freshHome();
     assert.equal(install(home).status, 0);
