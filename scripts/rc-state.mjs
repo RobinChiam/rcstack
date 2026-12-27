@@ -1077,21 +1077,36 @@ function assertStatePath(ctx) {
 }
 
 /**
+ * The working file as text, or null without one. The path is checked first, then the object that was
+ * opened, without following a link or waiting: opening a named pipe would block for as long as nobody writes.
+ */
+function readWorkingFile(ctx, held) {
+  held();
+  let fd;
+  try {
+    fd = fs.openSync(ctx.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    if (fs.fstatSync(fd).isFile()) return fs.readFileSync(fd, 'utf8');
+  } catch {
+    // no working file, or none that can be read
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  held(); // names an object that took its place since the first check
+  return null;
+}
+
+/**
  * Under the lock: make the working file equal the last commit, byte for byte. Anything else on
  * disk was left by a writer that died before committing, or was written by hand; it is not state.
  * The comparison reads the bytes directly, so no ignore rule or git status quirk can hide a file.
  */
 function syncWithHistory(ctx, held) {
   const committed = committedText(ctx);
-  let disk = null;
-  try {
-    disk = fs.readFileSync(ctx.file, 'utf8');
-  } catch {
-    // no working file
-  }
+  const disk = readWorkingFile(ctx, held);
   if (disk === committed) return;
   held();
   shadowGit(ctx.runtimeDir, ['reset', '-q', '--', ctx.rel]);
+  held(); // again: git took its time, and what follows moves or creates files by path
   if (committed === null) {
     // Never committed: set it aside instead of adopting it or destroying what a human may want.
     fs.renameSync(ctx.file, `${ctx.file}.orphan`);
@@ -1265,6 +1280,7 @@ function cmdInit(flags) {
       next: '',
       blockers: [],
     };
+    held();
     fs.mkdirSync(path.dirname(ctx.file), { recursive: true });
     const candidate = renderState(state);
     parseState(candidate);

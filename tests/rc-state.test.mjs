@@ -1585,6 +1585,71 @@ describe('transition', () => {
     }
   });
 
+  test('recovery checks the path again after every git call, before it reads, moves or creates anything', () => {
+    // Replace TARGET after the git call named POINT returns: with a link to LINK, or with a named pipe.
+    const swapAfter = (f, point, target, link, ...command) => {
+      const preload = path.join(path.dirname(f.repo), 'swap-after-git.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const child = require('node:child_process');
+        const { POINT, TARGET, LINK } = process.env;
+        const real = child.spawnSync;
+        let done = false;
+        child.spawnSync = (name, args, ...rest) => {
+          const result = real(name, args, ...rest);
+          if (!done && name === 'git' && args.includes(POINT)) {
+            done = true;
+            fs.rmSync(TARGET, { recursive: true, force: true });
+            if (LINK) fs.symlinkSync(LINK, TARGET);
+            else real('mkfifo', [TARGET]);
+          }
+          return result;
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      const res = spawnSync(process.execPath, [SCRIPT, command[0], '--repo', f.repo, '--runtime-dir', f.runtime, ...command.slice(1)], {
+        encoding: 'utf8', timeout: 60000, env: { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, POINT: point, TARGET: target, LINK: link },
+      });
+      assert.equal(res.error, undefined, `${point}: the writer did not return: ${res.error?.message}`);
+      return res;
+    };
+    const next = ['transition', '--expected-rev', '1', '--next', 'x'];
+    const state = (f) => path.join(f.runtime, 'state');
+    const cases = {
+      'set aside through a linked directory': [(f) => {
+        ok(f, ...NEW_TASK, '--repo-name', 'unrelated');
+        fs.mkdirSync(path.dirname(stateFile(f)));
+        fs.writeFileSync(stateFile(f), 'never committed\n');
+      }, 'reset', (f) => path.dirname(stateFile(f)), true, next],
+      'restore into a linked directory': [(f) => {
+        init(f);
+        fs.rmSync(state(f), { recursive: true });
+      }, 'reset', state, true, next],
+      'start a task in a linked directory': [(f) => ok(f, ...NEW_TASK, '--repo-name', 'unrelated'), 'merge-base', state, true, NEW_TASK],
+      'read a named pipe': [(f) => {
+        init(f);
+        fs.writeFileSync(stateFile(f), 'left by a dead writer\n');
+      }, 'ls-tree', stateFile, false, next],
+    };
+    for (const [label, [prepare, point, target, linked, command]] of Object.entries(cases)) {
+      const f = fixture();
+      commitFile(f.repo, 'notes/main.md', 'a note, not task state\n', 'note');
+      prepare(f);
+      const before = treeOf(f.repo);
+      const log = shadowLog(f);
+      const res = swapAfter(f, point, target(f), linked ? path.join(f.repo, 'notes') : '', ...command);
+      assert.equal(res.status, 1, `${label}: ${res.stdout}`);
+      assert.match(res.stderr, linked ? /^rc-state: STATE_PATH_INVALID: .* is a link/m : /^rc-state: STATE_PATH_INVALID: .* is not a regular file/m, label);
+      assert.deepEqual(treeOf(f.repo), before, `${label}: the target is untouched`);
+      assert.deepEqual(shadowLog(f), log, label);
+      // With the object out of the way the same command works, or finds no task as before.
+      fs.rmSync(target(f));
+      const again = run(f, ...command);
+      if (label.startsWith('set aside')) assert.match(again.stderr, /NO_STATE/, label);
+      else assert.equal(again.status, 0, `${label}: ${again.stderr}`);
+    }
+  });
+
   test('an object that is no state file is refused at once, and a link to the runtime itself still works', () => {
     const f = fixture();
     init(f);

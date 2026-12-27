@@ -21,6 +21,11 @@ repository is found and used through the same path. The check runs once the lock
 recovery, and again wherever lock ownership is checked: before a write, rename, commit, rollback or
 removal. Readers use only the shadow history and are unaffected.
 
+Recovery reads the working file only after checking the path and then the opened object, without
+following a link or waiting. Every git call takes time, so the path is checked again after it, directly
+before a rename or a new directory. Node offers no file calls relative to an open directory. A swap
+between that last check and the one system call after it therefore stays possible.
+
 ## Non-Overlapping File Slices
 
 | Work | Files | Depends on | Capability |
