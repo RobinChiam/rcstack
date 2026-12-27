@@ -654,8 +654,10 @@ describe('model-name detection', () => {
         const why = `${label}: ${JSON.stringify(variant)}`;
         assert.equal(sameModel(name, variant), true, why);
         assert.equal(sameModel(variant, name), true, why);
-        assert.match(audited(name, variant), /self-review/, why);
-        assert.match(audited(variant, name), /self-review/, why);
+        // Telemetry refuses the characters themselves before it compares any names (DEC-251).
+        const refusal = /[^\x20-\x7e]/.test(variant) ? /model identity (?:contains a character outside printable ASCII|must not contain control or invisible)/ : /self-review/;
+        assert.match(audited(name, variant), refusal, why);
+        assert.match(audited(variant, name), refusal, why);
         assert.equal(sameModel(variant, other), false, `${why} against ${other}`);
       }
       // The profile refuses the character itself, wherever the name is bound; some also collide.

@@ -455,6 +455,43 @@ describe('reviewer != builder', () => {
     assert.equal(errorsOf({ builders: ['openai/gpt-6.2-astra', 'Claude Opus 5.5 (high)', 'Gemma 3 27B'], reviewers: ['gemini-4-neon-preview'], audit_accepted: {}, audit_dismissed: {} }), '');
   });
 
+  test('an opaque identifier in a refused row is printed nowhere, wherever it stands', () => {
+    const file = tmpFile();
+    const uuid = '550e8400-e29b-41d4-a716-446655440000';
+    const bad = `Atlas ${uuid}`;
+    const twin = `atlas-${uuid}`;
+    const none = { audit_accepted: {}, audit_dismissed: {} };
+    const consensus = { profile: 'rcstack-research', playbook: 'consensus', builders: ['Iris 2', 'Sage 3', bad], reviewers: ['Delta 4'], ...none };
+    const rows = {
+      builder: { builders: [bad], ...none },
+      reviewer: { reviewers: [bad], ...none },
+      'accepted key': { audit_accepted: { [bad]: 1 } },
+      'dismissed key': { audit_dismissed: { [bad]: 1 } },
+      'all three': { builders: [bad], reviewers: [bad], audit_accepted: { [bad]: 1 }, audit_dismissed: { [twin]: 1 } },
+      'two spellings': { builders: [bad, twin], reviewers: [twin, bad], ...none },
+      'one of several builders': { builders: ['Iris 2', bad], reviewers: ['Iris 2', twin], ...none },
+      'a degraded row': { builders: [bad], reviewers: [bad], audit_accepted: { [bad]: 1 }, audit_dismissed: {}, degraded_single_harness: true, achieved_assurance: 'A1' },
+      'a consensus panel': consensus,
+      'a consensus overlap': { ...consensus, reviewers: [bad], audit_accepted: { [twin]: 1 } },
+      'a malformed name': { builders: [`${bad}?`], reviewers: [uuid, `${uuid}, 1`], ...none },
+      'a count of the wrong type': { audit_accepted: { [bad]: 'many' } },
+    };
+    for (const [label, row] of Object.entries(rows)) {
+      const res = cli(['--file', file, '--json', JSON.stringify(event(row))]);
+      assert.equal(res.status, 1, label);
+      assert.equal((res.stdout + res.stderr).includes('550e8400'), false, `${label}: ${res.stdout}`);
+      assert.match(res.stdout, /opaque identifier/, label);
+    }
+    assert.equal(fs.existsSync(file), false);
+    // A refused name is reported once per field and compared with nothing; accepted names still are.
+    assert.deepEqual(validateEvent(event({ builders: ['Iris 2'], reviewers: [bad, 'iris-2'], audit_accepted: { 'Sage 3': 1 }, audit_dismissed: {} }), SCHEMA), [
+      'reviewers: model identity contains an opaque identifier; name the model and its version only',
+      'self-review: "Iris 2" is the sole builder and is also listed as a reviewer (reviewer != builder)',
+      'audit_accepted counts findings for "Sage 3", which is not listed in reviewers',
+    ]);
+    assert.match(errorsOf({ reviewers: [], ...none }), /requires an independent audit/);
+  });
+
   test('statistics still read rows whose names the appender now refuses, and tell foreign names apart', () => {
     const runtime = path.dirname(tmpFile());
     fs.mkdirSync(runtime);
@@ -543,7 +580,7 @@ describe('other cross-field rules', () => {
     );
   });
   test('audit counts may only name listed reviewers', () => {
-    assert.match(errorsOf({ audit_dismissed: { Stranger: 2 } }), /audit_dismissed counts findings for "Stranger", which is not listed in reviewers/);
+    assert.match(errorsOf({ audit_dismissed: { 'Stranger 5': 2 } }), /audit_dismissed counts findings for "Stranger 5", which is not listed in reviewers/);
   });
   test('semanticErrors is exported for a schema-valid event', () => {
     assert.deepEqual(semanticErrors(event()), []);
@@ -1184,7 +1221,8 @@ test('consensus rejects empty and effort-only participant identities before appe
     const invalidReviewer = { ...base, reviewers: ['---'], [key]: { '???': 2 } };
     const result = append(invalidReviewer);
     assert.equal(result.status, 1);
-    assert.ok(result.json.errors.some(error => error.includes(key) && error.includes('not listed')));
+    // A refused key is reported by the name rule and compared with no reviewer (DEC-251).
+    assert.ok(result.json.errors.includes(`${key}: model identity "???" is malformed or ambiguous`));
     assert.deepEqual(fs.readFileSync(file), before);
   }
   const labeled = { ...base, builders: ['Atlas 1 High', 'Iris 2', 'Sage 3'], reviewers: ['Delta 4 medium'],

@@ -20,7 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { checkSchemaKeywords, validateSchema, sameModel, normalizeModelName, PLAYBOOKS, ASSURANCE_LEVELS, ANY_OF_MISMATCH, TELEMETRY_REQUIRED_FIELDS } from './verify.mjs';
-import { evaluateReceipt } from './rc-receipt.mjs';
+import { modelIdentityError } from './rc-receipt.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SCHEMA = path.join(HERE, '..', 'contracts', 'telemetry-event.schema.json');
@@ -109,36 +109,38 @@ export function countErrors(event) {
     .map((field) => `${field} count is too large to store exactly (maximum ${Number.MAX_SAFE_INTEGER})`);
 }
 
-/**
- * Why the receipt gate would refuse this model identity, or null. The gate judges its contributor list
- * whatever the receipt holds, so an empty one asks for that rule alone: no git call, no file read. The
- * name counts only when the gate hands it back, so an answer without a verdict refuses it (DEC-251).
- */
-function modelIdentityError(name) {
-  const { contributors, reasons } = evaluateReceipt({ receiptText: '', repo: null, contributors: [name] });
-  if (contributors.length === 1) return null;
-  const reason = reasons.find((r) => r.startsWith('audit_evidence: contributor '));
-  return reason ? reason.replace('audit_evidence: contributor ', 'model ') : 'model identity could not be checked';
-}
+const COUNT_FIELDS = ['audit_accepted', 'audit_dismissed'];
 
-/** Every name in the row meets that rule. Which names denote one model is decided by the comparisons below. */
-function nameErrors(event) {
-  return ['builders', 'reviewers', 'audit_accepted', 'audit_dismissed'].flatMap((field) => {
-    const names = Array.isArray(event[field]) ? event[field] : Object.keys(event[field]);
-    return names.map(modelIdentityError).filter(Boolean).map((reason) => `${field}: ${reason}`);
-  });
+/** Replace count keys that hold an opaque identifier: the schema names the key in its errors (DEC-142). */
+function withoutIdentifiers(errors, event) {
+  const keys = COUNT_FIELDS.flatMap((field) => (isPlainObject(event[field]) ? Object.keys(event[field]) : []))
+    .filter((key) => errors.some((error) => error.includes(key)) && modelIdentityError(key)?.includes('opaque identifier'));
+  return errors.map((error) => keys.reduce((text, key) => text.replaceAll(key, '(opaque identifier)'), error));
 }
 
 /** Cross-field rules. Call only on a schema-valid event. */
 export function semanticErrors(event) {
-  const errors = [...countErrors(event), ...nameErrors(event)];
+  const errors = countErrors(event);
   const compare = modelComparator(event.playbook);
+  // Every name must be one the receipt gate accepts. A refused name is reported here, by the gate's own
+  // reason, and takes no part in the comparisons below, which would repeat it (DEC-251).
+  const accepted = {};
+  for (const field of ['builders', 'reviewers', ...COUNT_FIELDS]) {
+    const names = Array.isArray(event[field]) ? event[field] : Object.keys(event[field]);
+    accepted[field] = names.filter((name) => {
+      const reason = modelIdentityError(name);
+      if (reason !== null) errors.push(`${field}: ${reason}`);
+      return reason === null;
+    });
+  }
+  const { builders, reviewers } = accepted;
+  const allAccepted = builders.length === event.builders.length && reviewers.length === event.reviewers.length;
   for (const field of ['builders', 'reviewers']) {
-    const list = event[field];
+    const list = accepted[field];
     const twin = list.find((name, i) => list.slice(0, i).some((other) => compare(other, name)));
     if (twin !== undefined) errors.push(`${field} lists the same model twice under different spellings ("${twin}")`);
   }
-  const overlap = event.builders.filter((b) => event.reviewers.some((r) => compare(r, b)));
+  const overlap = builders.filter((b) => reviewers.some((r) => compare(r, b)));
 
   // reviewer != builder. Degraded runs had no independent reviewer at all, so reviewers and audit
   // counts must be empty; on audited runs, overlap is only legitimate when several builders
@@ -155,7 +157,7 @@ export function semanticErrors(event) {
   } else if (overlap.length > 0 && event.playbook !== 'consensus') {
     if (event.builders.length === 1) {
       errors.push(`self-review: "${overlap[0]}" is the sole builder and is also listed as a reviewer (reviewer != builder)`);
-    } else if (!independentlyReviewed(event)) {
+    } else if (allAccepted && !independentlyReviewed(event)) {
       const alone = event.builders.filter((b) => !event.reviewers.some((r) => !sameModel(r, b)));
       errors.push(`self-review: no reviewer other than itself for builder(s) ${alone.map((b) => `"${b}"`).join(', ')}`);
     }
@@ -171,7 +173,7 @@ export function semanticErrors(event) {
         if (consensusModelIdentity(name) === '') errors.push(`consensus ${field} entry "${name}" has no model identity after removing effort markers`);
       }
     }
-    const named = event.builders.filter((name) => consensusModelIdentity(name) !== '');
+    const named = builders.filter((name) => consensusModelIdentity(name) !== '');
     const distinctBuilders = distinctModelCount(named, compare);
     if (distinctBuilders < 3) {
       errors.push(`consensus requires at least 3 identity-distinct contributors in builders (got ${distinctBuilders})`);
@@ -193,7 +195,7 @@ export function semanticErrors(event) {
   if (ASSURANCE_LEVELS.indexOf(event.achieved_assurance) >= 2) {
     if (event.degraded_single_harness) {
       errors.push(`achieved_assurance ${event.achieved_assurance} is impossible for a degraded_single_harness run: without an independent reviewer it tops out at A1`);
-    } else if (!independentlyReviewed(event, compare)) {
+    } else if (event.reviewers.length === 0 || (allAccepted && !independentlyReviewed(event, compare))) {
       errors.push(`achieved_assurance ${event.achieved_assurance} requires an independent audit: every builder needs a reviewer other than itself`);
     }
   }
@@ -215,8 +217,8 @@ export function semanticErrors(event) {
 
   if (!event.degraded_single_harness) {
     for (const field of ['audit_accepted', 'audit_dismissed']) {
-      for (const model of Object.keys(event[field])) {
-        if (!event.reviewers.some((r) => compare(r, model))) errors.push(`${field} counts findings for "${model}", which is not listed in reviewers`);
+      for (const model of accepted[field]) {
+        if (!reviewers.some((r) => compare(r, model))) errors.push(`${field} counts findings for "${model}", which is not listed in reviewers`);
       }
     }
   }
@@ -236,14 +238,14 @@ export function validateEvent(event, schema = shippedContract()) {
   const canonical = shippedContract();
   const extra = schema === canonical ? [] : validateSchema(event, schema);
   const errors = validateSchema(event, canonical);
-  if (errors.length === 0) return extra.length ? extra : semanticErrors(event);
+  if (errors.length === 0) return extra.length ? withoutIdentifiers(extra, event) : semanticErrors(event);
   // If every property passed shape/type checks and only a root cross-field rule failed,
   // return the specific semantic errors instead of a generic shape mismatch.
   if (errors.length === 1 && errors[0] === `$: ${ANY_OF_MISMATCH}`) {
     const semantic = semanticErrors(event);
     if (semantic.length > 0) return semantic;
   }
-  return errors;
+  return withoutIdentifiers(errors, event);
 }
 
 /** Append one line. Refuses to follow a symlink, and repairs a missing trailing newline first. */

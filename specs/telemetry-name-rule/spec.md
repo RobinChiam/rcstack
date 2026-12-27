@@ -16,20 +16,22 @@ names of that kind are one seat.
 
 `semanticErrors` in `scripts/rc-log.mjs` passes every entry of `builders` and `reviewers` and every key
 of `audit_accepted` and `audit_dismissed` through the gate, for every playbook. An error reads
-`<field>: model identity ...`. The gate exports no check for one name, so `evaluateReceipt` is called
-with an empty receipt and that one contributor: it judges the list first and touches neither git nor files.
-A name counts only when the gate returns it as accepted. For names outside ASCII, which only stored
-rows hold, the consensus comparison removes trailing effort words and leaves the rest to `sameModel`.
+`<field>: model identity ...`. `scripts/rc-receipt.mjs` exports `modelIdentityError(name, label)`, the
+gate's own rule for one name: null when it is accepted, else the reason. It never repeats an opaque
+identifier. A refused name takes no part in the later comparisons, and schema errors show a count key
+that holds an identifier as `(opaque identifier)`. For names outside ASCII, which only stored rows hold,
+the consensus comparison removes trailing effort words and leaves the rest to `sameModel`.
 
 ## Non-Overlapping File Slices
 
 | Slice | Owns | Depends on | Capability |
 | :--- | :--- | :--- | :--- |
-| S1 rule | `scripts/rc-log.mjs`, `contracts/telemetry-event.schema.json` (description), `tests/rc-log.test.mjs`, `specs/telemetry-name-rule/**` | — | `security_builder` |
+| S1 rule | `scripts/rc-receipt.mjs` (export), `scripts/rc-log.mjs`, `contracts/telemetry-event.schema.json` (description), `tests/rc-log.test.mjs`, `tests/rc-receipt.test.mjs`, `tests/verify.test.mjs`, `specs/telemetry-name-rule/**` | — | `security_builder` |
 
 ## Failure Modes
 
-- The gate stops answering for an empty receipt → every name is refused, none passes unchecked.
+- The export and the gate drift apart → a receipt test compares their verdicts name by name.
+- A later message repeats a refused identifier → refused names are not compared, and a test searches the output.
 - A degraded A1 row with a name outside ASCII is refused → intended; use the profile's ASCII name.
 - An unversioned label such as `Builder One` is refused → intended; the gate refuses it as well.
 

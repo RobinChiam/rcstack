@@ -363,6 +363,21 @@ function modelNameError(value, label) {
 }
 
 /**
+ * Judge one model name by the rules the gate applies to a contributor or reviewer. Returns null for a name
+ * the gate accepts, else the reason, which starts with "<label> identity". Pure: it reads no file, runs no
+ * git and never throws. A reason may quote the name, but never one that holds an opaque identifier: that is
+ * looked for first, because the other reasons quote what they refuse (DEC-142, DEC-251).
+ */
+export function modelIdentityError(raw, label = 'model') {
+  if (typeof raw === 'string' && OPAQUE_ID.test(raw)) return modelNameError(raw, label);
+  try {
+    return modelNameError(validateModelIdentity(raw, label), label);
+  } catch (err) {
+    return err.message;
+  }
+}
+
+/**
  * Validate a list of contributor model identities. Allows an empty list (for unaudited runs);
  * throws on non-arrays, malformed/ambiguous identities, or duplicates under sameContributor.
  */

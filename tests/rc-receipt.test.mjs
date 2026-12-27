@@ -21,6 +21,7 @@ import {
   contributorConflict,
   expandSystemAlias,
   matchesGlob,
+  modelIdentityError,
   schemaErrors,
   validateContributors,
 } from '../scripts/rc-receipt.mjs';
@@ -1942,6 +1943,42 @@ describe('audit evidence trust boundary and hardened checks', () => {
     rejects(run('Violet 04'), /reviewer != builder/);
   });
 
+  test('modelIdentityError judges one name as the gate does, and never repeats an identifier', () => {
+    const shipped = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8');
+    const bound = [...shipped.matchAll(/^ {4}model: "(.*)"$/gm)].map((m) => m[1]);
+    assert.equal(bound.length, 8);
+    const gate = (name) => evaluateReceipt({ receiptText: '', repo: SANDBOX, contributors: [name] }).reasons.filter((r) => r.startsWith('audit_evidence: '));
+    for (const name of [...bound, 'openai/gpt-6.2-astra', 'gemini-4-neon-high', 'Gemma 3 27B', '  Claude Opus 5.5  ', 'reviewer 1']) {
+      assert.equal(modelIdentityError(name), null, name);
+      assert.deepEqual(gate(name), [], name);
+    }
+    const uuid = '550e8400-e29b-41d4-a716-446655440000';
+    const digits = '12345678-1234-1234-1234-123456789012';
+    const refused = {
+      'model identity contains a character outside printable ASCII and cannot be verified': ['\u901a\u4e49 4', 'Cl\u0430ude Opus 5.5', `\u901a\u4e49 ${uuid}`],
+      'model identity must not contain control or invisible formatting characters': ['Claude Opus\u200b 5.5', 'Claude\n5'],
+      'model identity must not be empty': ['', '  '],
+      'model identity must be a string': [null, undefined, 5, ['Claude Opus 5.5']],
+      'model identity contains an opaque identifier; name the model and its version only': [
+        uuid, digits, `Claude Opus 5.5 ${uuid}`, `${uuid}?`, `Atlas ${uuid}, 4`, 'Atlas 0x1f', '0x1f', 'Atlas 0X1F', 'Atlas 0x1f?', 'Atlas 3f2a9c1b'],
+    };
+    for (const [reason, names] of Object.entries(refused)) {
+      for (const name of names) {
+        // An identifier is reported first in a plain ASCII name; no reason repeats one either way.
+        const actual = modelIdentityError(name);
+        if (name !== `\u901a\u4e49 ${uuid}`) assert.equal(actual, reason, JSON.stringify(name));
+        assert.doesNotMatch(String(actual), /550e8400|12345678|0x1f|3f2a9c1b/i);
+        assert.notDeepEqual(gate(name), [], JSON.stringify(name));
+      }
+    }
+    for (const [name, reason] of [['?', 'is malformed or ambiguous'], ['Claude Opus', 'is malformed or ambiguous'], ['5.5', 'is malformed or ambiguous'],
+      ['v1', 'names no model; give the model name and its version'], ['high 4', 'names no model; give the model name and its version'], ['openai 1', 'names no model; give the model name and its version'],
+      ['unknown 1', 'is a numbered placeholder, not a versioned model name']]) {
+      assert.equal(modelIdentityError(name), `model identity "${name}" ${reason}`);
+      assert.equal(modelIdentityError(name, 'reviewer'), `reviewer identity "${name}" ${reason}`);
+      assert.notDeepEqual(gate(name), [], name);
+    }
+  });
   test('an opaque identifier or a numbered placeholder is no reviewer or author evidence', () => {
     const f = makeRepo();
     const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
