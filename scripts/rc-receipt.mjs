@@ -540,7 +540,8 @@ function walkAuditPath(auditPath) {
  * Read a separate bounded regular JSON audit file outside the target repository.
  * Rejects stdin ("-"), symlinks (including any ancestor directory), non-regular files,
  * paths inside the repository or its git admin dirs, oversized files, invalid UTF-8,
- * non-JSON content, and duplicate JSON keys.
+ * non-JSON content, and duplicate JSON keys. Returns the record and a seal over the file's identity,
+ * size, times and text, so that a second call shows whether anything about it changed (DEC-140).
  */
 function readAuditFile(auditPath, repoRoots) {
   if (typeof auditPath !== 'string' || auditPath.trim() === '' || auditPath.includes('\0')) {
@@ -570,7 +571,13 @@ function readAuditFile(auditPath, repoRoots) {
   }
 
   let buf;
+  let stamp;
+  const readStamp = () => {
+    const s = fs.fstatSync(fd, { bigint: true });
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  };
   try {
+    stamp = readStamp();
     const fst = fs.fstatSync(fd);
     if (!fst.isFile()) throw new Error('audit file must be a regular file');
     if (fst.dev !== targetStat.dev || fst.ino !== targetStat.ino) {
@@ -591,6 +598,8 @@ function readAuditFile(auditPath, repoRoots) {
       }
       chunks.push(Buffer.from(chunk.subarray(0, n)));
     }
+    // Two halves of different records can look like a third one that nobody wrote.
+    if (readStamp() !== stamp) throw new Error('audit file changed while it was being read');
     buf = Buffer.concat(chunks, total);
   } finally {
     fs.closeSync(fd);
@@ -627,7 +636,7 @@ function readAuditFile(auditPath, repoRoots) {
     throw new Error(`audit file is not valid JSON: ${err.message}`);
   }
   assertNoDuplicateJsonKeys(text, 'audit');
-  return parsed;
+  return { record: parsed, seal: `${stamp}\n${text}` };
 }
 
 /** Validate the 11-field machine-readable audit summary per contracts/audit-findings.md. */
@@ -965,12 +974,13 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
   }
 
   let auditSummary = null;
+  let auditSeal = null;
+  const repoRoots = auditPath === null ? [] : resolveRepoRoots(boundary?.repo ?? repo);
   if (auditPath !== null) {
     const auditErrors = [];
-    const repoRoots = resolveRepoRoots(boundary?.repo ?? repo);
     let parsedAudit = null;
     try {
-      parsedAudit = readAuditFile(auditPath, repoRoots);
+      ({ record: parsedAudit, seal: auditSeal } = readAuditFile(auditPath, repoRoots));
     } catch (err) {
       auditErrors.push(err.message);
     }
@@ -1040,6 +1050,15 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
   if (reasons.length === 0) {
     add('git_boundary', finalBoundaryErrors(boundary));
     if (reasons.length > 0) checks.git_boundary = 'fail';
+  }
+  // The same record before and after the clean checkout: both held at one moment (DEC-140, DEC-141).
+  if (reasons.length === 0 && auditSeal !== null) {
+    try {
+      if (readAuditFile(auditPath, repoRoots).seal !== auditSeal) throw new Error('audit file changed while the receipt was being checked');
+    } catch (err) {
+      add('audit_evidence', [err.message]);
+      checks.assurance_tagging = 'fail';
+    }
   }
   if (reasons.length > 0) return result;
 

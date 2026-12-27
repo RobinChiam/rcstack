@@ -1800,6 +1800,106 @@ describe('audit evidence trust boundary and hardened checks', () => {
     assert.equal(JSON.parse(admitted.stdout).achieved_assurance, 'A2');
   });
 
+  /** Two rejected records of equal size: the first half of one and the second half of the other approve. */
+  function halves(f) {
+    const pad = (data) => JSON.stringify(data).replace(',"audit_majors"', () => `,${' '.repeat(8000)}"audit_majors"`).padEnd(12288);
+    const before = pad(auditRecord(f.base, f.head, { cross_family: 0 }));
+    const after = pad(auditRecord(f.base, f.head, { reviewer: 'Claude Opus 5.5' }));
+    assert.equal(before.length, after.length);
+    assert.equal(JSON.parse(before.slice(0, 4096) + after.slice(4096)).reviewer, 'Gemini 4 Neon');
+    assert.equal(JSON.parse(before.slice(0, 4096) + after.slice(4096)).cross_family, true);
+    return { before, after };
+  }
+  /** Run `change` before the numbered read of the audit; every read still returns the real bytes. */
+  function beforeRead(t, wanted, change) {
+    const real = fs.readSync;
+    let reads = 0;
+    const mocked = t.mock.method(fs, 'readSync', (...args) => {
+      if ((reads += 1) === wanted) change();
+      return real(...args);
+    });
+    return () => {
+      mocked.mock.restore();
+      assert.ok(reads >= wanted, 'the scheduled change ran');
+    };
+  }
+
+  test('an audit rewritten between two reads never combines into an approval', (t) => {
+    const f = auditGate();
+    const { before, after } = halves(f);
+    const inPlace = (file, text) => fs.writeFileSync(file, text);
+    const patched = (file, text) => { const fd = fs.openSync(file, 'r+'); fs.writeSync(fd, text, 0); fs.closeSync(fd); };
+    const renamed = (file, text) => { fs.writeFileSync(`${file}.new`, text); fs.renameSync(`${file}.new`, file); };
+    for (const [name, change] of Object.entries({ inPlace, patched, renamed })) {
+      const file = writeAudit(before);
+      rejects(f.check(file), /cross_family must be a boolean/);
+      const done = beforeRead(t, 2, () => change(file, after));
+      const result = f.check(file);
+      done();
+      rejects(result, /audit_evidence: audit file changed while it was being read/);
+      assert.equal(result.reasons.length, 1, `${name}: no part of the record is judged`);
+      assert.equal(fs.readFileSync(file, 'utf8'), after);
+      rejects(f.check(file), /reviewer != builder/);
+    }
+    // The same bytes written again are refused too, and accepted once the file is at rest.
+    const good = JSON.stringify(auditRecord(f.base, f.head)).padEnd(12288);
+    const file = writeAudit(good);
+    const done = beforeRead(t, 2, () => fs.writeFileSync(file, good));
+    const touched = f.check(file);
+    done();
+    rejects(touched, /audit file changed while it was being read/);
+    assert.equal(f.check(file).assurance, 'A3');
+  });
+
+  test('a rewrite that file times are too coarse to show is still refused', (t) => {
+    const f = auditGate();
+    const { before, after } = halves(f);
+    const file = writeAudit(before);
+    const real = fs.fstatSync;
+    const frozen = t.mock.method(fs, 'fstatSync', (...args) => Object.assign(real(...args), { mtimeNs: 0n, ctimeNs: 0n }));
+    const done = beforeRead(t, 2, () => fs.writeFileSync(file, after));
+    const result = f.check(file);
+    done();
+    rejects(result, /audit file changed while the receipt was being checked/);
+    assert.equal(f.check(writeAudit(auditRecord(f.base, f.head))).assurance, 'A3', 'control');
+    frozen.mock.restore();
+  });
+
+  test('an audit that changes after it was read is refused before any credit is granted', (t) => {
+    const f = auditGate();
+    const good = JSON.stringify(auditRecord(f.base, f.head));
+    const adverse = JSON.stringify(auditRecord(f.base, f.head, { verdict: 'CHANGES_REQUESTED', audit_blockers: 1 }));
+    for (const [change, pattern] of [
+      [(file) => fs.writeFileSync(file, adverse), /audit file changed while the receipt was being checked/],
+      [(file) => { fs.writeFileSync(`${file}.new`, adverse); fs.renameSync(`${file}.new`, file); }, /audit file changed while the receipt was being checked/],
+      [(file) => fs.rmSync(file), /cannot resolve audit file/],
+      [(file) => { fs.renameSync(file, `${file}.old`); fs.symlinkSync(`${file}.old`, file); }, /refusing symlinked audit path/],
+    ]) {
+      const file = writeAudit(good);
+      const close = fs.closeSync;
+      let changed = false;
+      const mocked = t.mock.method(fs, 'closeSync', (fd) => {
+        close(fd);
+        if (!changed) { changed = true; change(file); }
+      });
+      const result = f.check(file);
+      mocked.mock.restore();
+      assert.equal(changed, true, 'the scheduled change ran');
+      rejects(result, pattern);
+      assert.equal(result.checks.assurance_tagging, 'fail');
+    }
+  });
+
+  test('an audit of several reads and one of exactly the maximum size are still admitted', () => {
+    const f = auditGate();
+    const record = JSON.stringify(auditRecord(f.base, f.head));
+    for (const size of [4096, 4097, 12288, MAX_AUDIT_BYTES]) {
+      const result = f.check(writeAudit(record.padEnd(size)));
+      assert.equal(result.assurance, 'A3', `${size}: ${result.reasons.join('\n')}`);
+    }
+    rejects(f.check(writeAudit(record.padEnd(MAX_AUDIT_BYTES + 1))), /exceeds maximum size/);
+  });
+
   test('never executes verify_cmd strings from receipts', () => {
     const f = makeRepo();
     const marker = path.join(SANDBOX, 'must-not-exist.marker');
