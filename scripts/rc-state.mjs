@@ -594,8 +594,11 @@ function nowIso() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-/** Publish `text` as `file`, whole or not at all: a write may store fewer bytes than it was given. */
-function writeAtomic(file, text) {
+/**
+ * Publish `text` as `file`, whole or not at all: a write may store fewer bytes than it was given.
+ * `held` throws when the lock is no longer ours; storing the bytes may have taken any amount of time.
+ */
+function writeAtomic(file, text, held) {
   const bytes = Buffer.from(text, 'utf8');
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {
@@ -610,9 +613,11 @@ function writeAtomic(file, text) {
     } finally {
       fs.closeSync(fd);
     }
+    held();
     fs.renameSync(tmp, file);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
+    if (err instanceof StateError) throw err;
     fail('WRITE_FAILED', `could not write ${file}: ${err.message}; nothing was recorded`);
   }
 }
@@ -624,6 +629,10 @@ function writeAtomic(file, text) {
 // private temp file, so it is never visible half-written). The lock file is only ever deleted
 // while holding a second, short-lived guard file, and only after re-reading the owner token under
 // that guard. A release and a stale reclaim therefore cannot remove a lock that changed hands.
+//
+// Age never outranks a live owner: a delayed writer is still a writer. Age only decides about an
+// owner this process cannot check (another host or PID namespace), and an owner record that names no
+// process is never reclaimed; a human removes that lock.
 // ------------------------------------------------------------------------------------------
 
 function sleep(ms) {
@@ -703,14 +712,42 @@ function withGuard(paths, staleMs, fn) {
   return true;
 }
 
+/** The PID namespace of this process, where the system has them: containers can share a host name. */
+function pidNamespace() {
+  try {
+    return fs.readlinkSync('/proc/self/ns/pid');
+  } catch {
+    return null;
+  }
+}
+
+/** 'alive' or 'dead' where this process can tell, 'elsewhere' where it cannot, 'unknown' without a usable record. */
+function ownerStatus(owner) {
+  if (typeof owner?.token !== 'string' || typeof owner.host !== 'string' || !Number.isInteger(owner.pid) || owner.pid < 1) return 'unknown';
+  const here = pidNamespace();
+  if (owner.host !== os.hostname() || (owner.pid_ns && here && owner.pid_ns !== here)) return 'elsewhere';
+  return pidAlive(owner.pid) ? 'alive' : 'dead';
+}
+
 function isStale(lockFile, owner, staleMs) {
   const age = ageMs(lockFile);
   if (age === null) return false;
-  const ownerDead = owner !== null && owner.host === os.hostname() && Number.isInteger(owner.pid) && !pidAlive(owner.pid);
-  return ownerDead || age > staleMs;
+  const status = ownerStatus(owner);
+  return status === 'dead' || (status === 'elsewhere' && age > staleMs);
 }
 
-/** Remove a lock whose owner died or that outlived `staleMs`, re-checking it under the guard. */
+/** Why a lock was not taken over, and what the operator can do about it. */
+function describeHolder(lockFile, staleMs) {
+  const owner = readOwner(lockFile);
+  const status = ownerStatus(owner);
+  const remove = `remove the lock: rm -- ${shellQuote(lockFile)}`;
+  if (status === 'alive') return `held by process ${owner.pid}, which is still running on this host; wait for it to finish. If that process is not an rc-state command, ${remove}`;
+  if (status === 'elsewhere') return `held by process ${owner.pid} on host ${JSON.stringify(owner.host)}, which cannot be checked from here; it is taken over once it is older than ${staleMs} ms`;
+  if (status === 'unknown' && ageMs(lockFile) !== null) return `the lock does not say which process holds it, so it is never taken over. Once no other rc-state command is running, ${remove}`;
+  return 'held by another writer';
+}
+
+/** Remove a lock whose owner died, or that outlived `staleMs` where that cannot be checked, re-checking it under the guard. */
 function reclaimIfStale(paths, staleMs) {
   const seen = readOwner(paths.lock);
   if (!isStale(paths.lock, seen, staleMs)) return;
@@ -724,20 +761,20 @@ function reclaimIfStale(paths, staleMs) {
 
 function acquireLock(paths, { timeoutMs, staleMs }) {
   const token = crypto.randomBytes(12).toString('hex');
-  const record = { token, pid: process.pid, host: os.hostname(), acquired_at: new Date().toISOString() };
+  const record = { token, pid: process.pid, pid_ns: pidNamespace(), host: os.hostname(), acquired_at: new Date().toISOString() };
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (tryCreateLock(paths.lock, record)) return token;
     reclaimIfStale(paths, staleMs);
     if (Date.now() >= deadline) {
-      fail('LOCK_TIMEOUT', `could not acquire the state lock within ${timeoutMs} ms (${paths.lock} is held by another writer)`);
+      fail('LOCK_TIMEOUT', `could not acquire the state lock within ${timeoutMs} ms (${paths.lock}): ${describeHolder(paths.lock, staleMs)}`);
     }
     sleep(20 + Math.floor(Math.random() * 40));
   }
 }
 
 function assertHeld(paths, token) {
-  if (readOwner(paths.lock)?.token !== token) fail('LOCK_LOST', 'the state lock was taken over by another writer; nothing was written');
+  if (readOwner(paths.lock)?.token !== token) fail('LOCK_LOST', 'the state lock was taken over by another writer; nothing was recorded');
 }
 
 function releaseLock(paths, token, staleMs) {
@@ -821,7 +858,7 @@ function committedText(ctx, rel = ctx.rel) {
  * disk was left by a writer that died before committing, or was written by hand; it is not state.
  * The comparison reads the bytes directly, so no ignore rule or git status quirk can hide a file.
  */
-function syncWithHistory(ctx) {
+function syncWithHistory(ctx, held) {
   const committed = committedText(ctx);
   let disk = null;
   try {
@@ -830,6 +867,7 @@ function syncWithHistory(ctx) {
     // no working file
   }
   if (disk === committed) return;
+  held();
   shadowGit(ctx.runtimeDir, ['reset', '-q', '--', ctx.rel]);
   if (committed === null) {
     // Never committed: set it aside instead of adopting it or destroying what a human may want.
@@ -838,7 +876,7 @@ function syncWithHistory(ctx) {
     note(`set aside ${ctx.rel}.orphan: a state file that was never committed is not state`);
   } else {
     fs.mkdirSync(path.dirname(ctx.file), { recursive: true });
-    writeAtomic(ctx.file, committed);
+    writeAtomic(ctx.file, committed, held);
     note('discarded an uncommitted state write; the last shadow commit is authoritative');
   }
 }
@@ -856,9 +894,10 @@ function withLock(ctx, flags, fn) {
   ensureRuntime(ctx.runtimeDir);
   const token = acquireLock(ctx.locks, ctx.lock);
   try {
+    const held = () => assertHeld(ctx.locks, token);
     refreshIdentity(ctx, flags);
-    syncWithHistory(ctx);
-    return fn(() => assertHeld(ctx.locks, token));
+    syncWithHistory(ctx, held);
+    return fn(held);
   } finally {
     releaseLock(ctx.locks, token, ctx.lock.staleMs);
   }
@@ -903,11 +942,12 @@ function subject(meta, from, to) {
   return `state(${meta.repo}/${meta.branch}): ${from} -> ${to} (rev ${meta.rev}, ${meta.achieved_assurance})`;
 }
 
-function commitPath(ctx, message, body) {
+function commitPath(ctx, held, message, body) {
   const add = shadowGit(ctx.runtimeDir, ['add', '-f', '--', ctx.rel]);
   if (!add.ok) throw new Error(`git add failed: ${add.stderr}`);
   const args = ['commit', '-q', '--no-verify', '-m', message];
   if (body) args.push('-m', body);
+  held();
   const commit = shadowGit(ctx.runtimeDir, [...args, '--', ctx.rel]);
   if (!commit.ok) throw new Error(`git commit failed: ${commit.stderr || commit.stdout.trim()}`);
   return shadowGit(ctx.runtimeDir, ['rev-parse', 'HEAD']).stdout.trim();
@@ -997,11 +1037,10 @@ function cmdInit(flags) {
     fs.mkdirSync(path.dirname(ctx.file), { recursive: true });
     const candidate = renderState(state);
     parseState(candidate);
-    held();
-    writeAtomic(ctx.file, candidate);
+    writeAtomic(ctx.file, candidate, held);
     let sha;
     try {
-      sha = commitPath(ctx, subject(state.meta, 'NONE', 'TRIAGE'));
+      sha = commitPath(ctx, held, subject(state.meta, 'NONE', 'TRIAGE'));
     } catch (err) {
       try {
         held();
@@ -1010,6 +1049,7 @@ function cmdInit(flags) {
       } catch {
         // the lock is no longer ours: leave the file for the next writer to set aside
       }
+      if (err instanceof StateError) throw err;
       fail('COMMIT_FAILED', `${err.message}; the state was not created`);
     }
     console.log(JSON.stringify(summary('init', state, sha), null, 2));
@@ -1146,23 +1186,22 @@ function cmdTransition(flags) {
 
     const candidate = renderState(state);
     parseState(candidate);
-    held();
-    writeAtomic(ctx.file, candidate);
+    writeAtomic(ctx.file, candidate, held);
     let sha;
     try {
-      sha = commitPath(ctx, subject(meta, from, target), gapNote);
+      sha = commitPath(ctx, held, subject(meta, from, target), gapNote);
     } catch (err) {
       // Undo only while the lock is still ours. If it is not, the next writer discards the
       // uncommitted file anyway, so the shadow history stays the single source of truth.
       let restored = false;
       try {
-        held();
-        writeAtomic(ctx.file, previousText);
+        writeAtomic(ctx.file, previousText, held);
         shadowGit(ctx.runtimeDir, ['reset', '-q', '--', ctx.rel]);
         restored = true;
       } catch {
         // leave the file for the next writer to discard
       }
+      if (err instanceof StateError) throw err;
       fail('COMMIT_FAILED', `${err.message}; ${restored ? 'the previous state was restored' : 'the uncommitted write will be discarded by the next writer'}`);
     }
     const out = summary('transition', state, sha);
@@ -1253,6 +1292,7 @@ function cmdClose(flags) {
     held();
     const rm = shadowGit(ctx.runtimeDir, ['rm', '-q', '--', ctx.rel]);
     if (!rm.ok) fail('COMMIT_FAILED', `git rm failed: ${rm.stderr}`);
+    held();
     const commit = shadowGit(ctx.runtimeDir, ['commit', '-q', '--no-verify', '-m', subject(meta, from, end), '--', ctx.rel]);
     if (!commit.ok) {
       // The staged deletion is uncommitted, so the next writer restores the file from history.

@@ -1237,6 +1237,121 @@ describe('locking', () => {
     assert.deepEqual(leftovers(f), []);
   });
 
+  /**
+   * Preloaded into a writer: once it has synced its record, renamed it, or staged a close, either
+   * wait for `<mark>.go` or let another writer own the lock.
+   */
+  const interrupt = (f, point, mark = '') => {
+    const preload = path.join(path.dirname(f.repo), 'interrupt.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const child = require('node:child_process');
+      const { POINT, MARK, LOCK } = process.env;
+      const reached = (point) => {
+        if (point !== POINT) return;
+        if (!MARK) return fs.writeFileSync(LOCK, JSON.stringify({ token: 'successor', pid: process.pid, host: 'another-host' }));
+        fs.writeFileSync(MARK, '');
+        for (let i = 0; i < 2400 && !fs.existsSync(MARK + '.go'); i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      };
+      const after = (object, name, point) => {
+        const real = object[name];
+        object[name] = (...args) => {
+          const result = real(...args);
+          reached(point(args));
+          return result;
+        };
+      };
+      after(fs, 'fsyncSync', () => 'sync');
+      after(fs, 'renameSync', () => 'rename');
+      after(child, 'spawnSync', ([, args]) => (args.includes('rm') ? 'rm' : ''));
+      require('node:module').syncBuiltinESMExports();
+    `);
+    return { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, POINT: point, MARK: mark, LOCK: lockOf(f) };
+  };
+
+  test('a delayed live writer keeps its lock however old it is, so one revision is committed once', async () => {
+    const f = fixture();
+    init(f);
+    const mark = path.join(path.dirname(f.repo), 'paused');
+    const first = new Promise((resolve) => {
+      const child = spawn(process.execPath, [SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--to', 'RESEARCHING', '--expected-rev', '1', '--next', 'A'],
+        { env: interrupt(f, 'sync', mark) });
+      let stderr = '';
+      child.stdout.resume();
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      child.on('close', (code) => resolve({ code, stderr, pid: child.pid }));
+    });
+    for (let i = 0; i < 1200 && !fs.existsSync(mark); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(fs.existsSync(mark), 'the first writer is paused with its record on disk');
+    const old = new Date(Date.now() - 86400000);
+    fs.utimesSync(lockOf(f), old, old);
+    const held = fs.readFileSync(lockOf(f), 'utf8');
+    const second = run(f, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1', '--next', 'B', '--stale-lock-ms', '0', '--lock-timeout-ms', '300');
+    const heldAfter = fs.existsSync(lockOf(f)) && fs.readFileSync(lockOf(f), 'utf8');
+    fs.writeFileSync(`${mark}.go`, '');
+    const done = await first;
+    assert.equal(second.status, 1, second.stdout);
+    assert.match(second.stderr, new RegExp(`LOCK_TIMEOUT: .*process ${done.pid}, which is still running on this host`));
+    assert.equal(heldAfter, held);
+    assert.equal(done.code, 0, done.stderr);
+    assert.deepEqual(shadowLog(f), ['state(widgets/main): TRIAGE -> RESEARCHING (rev 2, A0)', 'state(widgets/main): NONE -> TRIAGE (rev 1, A0)']);
+    assert.equal(ok(f, 'show', '--json').next, 'A');
+    assert.match(run(f, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1').stderr, /REV_CONFLICT/);
+    assert.deepEqual(leftovers(f), []);
+  });
+
+  test('a writer that lost its lock commits nothing, whether it notices before the rename or before the commit', () => {
+    const start = ['--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g'];
+    for (const [point, command, ...args] of [
+      ['sync', 'transition', '--expected-rev', '1', '--next', 'x'],
+      ['rename', 'transition', '--expected-rev', '1', '--next', 'x'],
+      ['rm', 'close', '--expected-rev', '1', '--abandon'],
+      ['rename', 'init', '--branch', 'main', '--repo-name', 'other', ...start],
+    ]) {
+      const label = `${command} at ${point}`;
+      const f = fixture();
+      init(f);
+      const before = fs.readFileSync(stateFile(f), 'utf8');
+      const res = spawnSync(process.execPath, [SCRIPT, command, '--repo', f.repo, '--runtime-dir', f.runtime, ...args], { encoding: 'utf8', env: interrupt(f, point) });
+      assert.equal(res.status, 1, `${label}: ${res.stdout}`);
+      assert.match(res.stderr, /rc-state: LOCK_LOST: .*nothing was recorded/, label);
+      assert.equal(res.stdout, '', label);
+      assert.equal(shadowLog(f).length, 1, `${label}: no shadow commit`);
+      assert.equal(JSON.parse(fs.readFileSync(lockOf(f), 'utf8')).token, 'successor', `${label}: the new owner keeps its lock`);
+      if (point === 'sync') assert.equal(fs.readFileSync(stateFile(f), 'utf8'), before, `${label}: the record was not replaced`);
+      fs.rmSync(lockOf(f));
+      assert.equal(ok(f, 'transition', '--expected-rev', '1', '--next', 'recovered').rev, 2, label);
+      assert.equal(ok(f, 'show', '--json').next, 'recovered');
+      assert.deepEqual(leftovers(f), []);
+    }
+  });
+
+  test('a lock whose owner cannot be identified is never taken over, and the refusal says how to recover', () => {
+    const f = fixture();
+    init(f);
+    const owner = { token: 't', pid: deadPid(), host: os.hostname() };
+    const old = new Date(Date.now() - 86400000);
+    const attempt = (...args) => run(f, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1', '--stale-lock-ms', '0', '--lock-timeout-ms', '100', ...args);
+    for (const body of ['', 'not json', 'null', ...[{ token: undefined }, { host: undefined }, { pid: undefined }, { pid: String(owner.pid) }, { pid: 0 }, { pid: -1 }].map((change) => JSON.stringify({ ...owner, ...change }))]) {
+      fs.writeFileSync(lockOf(f), body);
+      fs.utimesSync(lockOf(f), old, old);
+      const res = attempt();
+      assert.equal(res.status, 1, body);
+      assert.match(res.stderr, /LOCK_TIMEOUT: .*does not say which process holds it.*no other rc-state command is running.*rm -- '.*\.rc-state\.lock'/, body);
+      assert.equal(fs.readFileSync(lockOf(f), 'utf8'), body, 'the lock is left alone');
+    }
+    if (process.platform === 'linux') {
+      // A process number from another PID namespace says nothing here, so only age can release it.
+      holdLock(f, { ...owner, pid_ns: 'pid:[1]' });
+      const young = run(f, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1', '--lock-timeout-ms', '100');
+      assert.match(young.stderr, /LOCK_TIMEOUT: .*cannot be checked from here/);
+    }
+    fs.rmSync(lockOf(f));
+    assert.equal(ok(f, 'show', '--json').rev, 1);
+    assert.equal(attempt().status, 0, 'removing the lock as described is enough');
+    assert.deepEqual(leftovers(f), []);
+  });
+
   test('never deletes a lock while another writer holds the guard', () => {
     const f = fixture();
     init(f);
