@@ -1010,6 +1010,60 @@ describe('release packaging and standalone installer', () => {
     assert.equal(res.status, 0, res.out);
     assertPair(outDir);
   });
+
+
+  test('build-release.sh refuses an output link that is redirected into the source during the build', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const real = freshDir('alias-real');
+    const alias = path.join(freshDir('alias'), 'out');
+    fs.symlinkSync(real, alias);
+    const before = snapshot(repo);
+    const res = buildRelease(repo, alias, { PATH: toolShims({ gzip: `rm -f "${alias}"; ln -s "${repo}/assets" "${alias}"` }) });
+    assert.deepEqual(snapshot(repo), before, 'nothing is written into the source');
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /--out-dir .* changed during the build/);
+    assert.deepEqual(snapshot(real), []);
+  });
+
+  test('build-release.sh follows stable output paths and refuses any other change to them', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const before = snapshot(repo);
+
+    // Stable: an alias, a missing nested path, and a relative TMPDIR.
+    const real = freshDir('stable-real');
+    const alias = path.join(freshDir('stable'), 'out');
+    fs.symlinkSync(real, alias);
+    const viaAlias = buildRelease(repo, alias, { TMPDIR: path.relative(process.cwd(), freshDir('relative-tmp')) });
+    assert.equal(viaAlias.status, 0, viaAlias.out);
+    assertPair(real);
+    const nested = path.join(freshDir('nested'), 'a b', 'c');
+    const viaNested = buildRelease(repo, nested);
+    assert.equal(viaNested.status, 0, viaNested.out);
+    assertPair(nested);
+
+    // Static overlap through an alias.
+    const inside = path.join(freshDir('inside'), 'out');
+    fs.symlinkSync(path.join(repo, 'docs'), inside);
+    assert.match(buildRelease(repo, inside).stderr, /inside the source repository/);
+
+    // A renamed parent, with and without another directory put in its place.
+    for (const replacement of ['', 'mkdir -p "$P/out"']) {
+      const parent = path.join(freshDir('renamed'), 'parent');
+      fs.mkdirSync(path.join(parent, 'out'), { recursive: true });
+      const res = buildRelease(repo, path.join(parent, 'out'), {
+        PATH: toolShims({ gzip: `P="${parent}"; [ -e "$P.old" ] || { mv "$P" "$P.old"; ${replacement || ':'}; }` }),
+      });
+      assert.notEqual(res.status, 0, replacement);
+      assert.match(res.stderr, /changed during the build/, replacement);
+      assert.deepEqual(snapshot(path.dirname(parent)).filter((entry) => !entry.endsWith('/')), [], 'no asset in either directory');
+    }
+
+    // A missing path component that turns into a link to the source.
+    const missing = path.join(freshDir('missing'), 'later');
+    const res = buildRelease(repo, path.join(missing, 'out'), { PATH: toolShims({ gzip: `[ -L "${missing}" ] || ln -s "${repo}" "${missing}"` }) });
+    assert.notEqual(res.status, 0);
+    assert.deepEqual(snapshot(repo), before, 'nothing is written into the source');
+  });
 });
 
 describe('refusals', () => {

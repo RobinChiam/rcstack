@@ -122,7 +122,8 @@ SOURCE_REPO="$(cd -P "$SOURCE_REPO" && pwd -P)"
 
 OUT_DIR="$(normalize "$(absolute "$OUT_DIR")")"
 [ "$OUT_DIR" != "/" ] || die "refusing to use / as --out-dir"
-case "$(physical "$OUT_DIR")/" in
+OUT_PHYSICAL="$(physical "$OUT_DIR")"
+case "$OUT_PHYSICAL/" in
   "$SOURCE_REPO"/*) die "--out-dir ($OUT_DIR) is inside the source repository ($SOURCE_REPO); choose an output directory outside it" ;;
 esac
 
@@ -162,6 +163,54 @@ check_asset_slot() {
 
 # rename(2) never moves a file into a directory that holds the target name; mv does.
 rename_entry() { node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2"; }
+
+directory_identity() {
+  node -e 'const s = require("node:fs").statSync(process.argv[1], { bigint: true }); console.log(`${s.dev}:${s.ino}`)' "$1"
+}
+
+# True when the current directory is SOURCE_REPO or below it, or when that cannot be ruled out.
+inside_source() {
+  local up="."
+  while :; do
+    [ ! "$up" -ef "$SOURCE_REPO" ] || return 0
+    [ -d "$up/.." ] || return 0
+    [ ! "$up" -ef "$up/.." ] || return 1
+    up="$up/.."
+  done
+}
+
+out_dir_changed() { die "--out-dir ($OUT_DIR) changed during the build; no asset was written"; }
+
+# Make the checked output directory the current directory, creating the missing part one component at a
+# time. A working directory stays the same directory when a path to it is renamed or linked elsewhere, so
+# everything after this uses relative names.
+enter_out_dir() {
+  local rest="${OUT_PHYSICAL#"${OUT_ANCHOR%/}"}" seg
+  local -a parts
+  cd -P "$OUT_ANCHOR" 2>/dev/null || out_dir_changed
+  [ "$(directory_identity .)" = "$OUT_ANCHOR_ID" ] || out_dir_changed
+  [ "$(physical "$OUT_DIR")" = "$OUT_PHYSICAL" ] || out_dir_changed
+  ! inside_source || out_dir_changed
+  IFS=/ read -r -a parts <<<"$rest"
+  for seg in ${parts[@]+"${parts[@]}"}; do
+    [ -n "$seg" ] || continue
+    [ ! -L "./$seg" ] || out_dir_changed
+    [ -d "./$seg" ] || mkdir "./$seg" || [ -d "./$seg" ] || die "cannot create --out-dir: $OUT_DIR"
+    cd -P "./$seg" || out_dir_changed
+  done
+  check_out_dir
+}
+
+# --out-dir must still name the current directory, outside the source.
+check_out_dir() {
+  [ . -ef "$OUT_DIR" ] || out_dir_changed
+  ! inside_source || out_dir_changed
+}
+
+# The nearest directory that already exists on the way to --out-dir, and what it is now.
+OUT_ANCHOR="$OUT_PHYSICAL"
+while [ ! -d "$OUT_ANCHOR" ]; do OUT_ANCHOR="$(dirname "$OUT_ANCHOR")"; done
+OUT_ANCHOR_ID="$(directory_identity "$OUT_ANCHOR")"
 
 commit_sha="$(git -C "$SOURCE_REPO" rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" || true)"
 [ -n "$commit_sha" ] || die "git tag not found or does not point to a commit: $TAG"
@@ -205,6 +254,7 @@ old_umask="$(umask)"
 umask 077
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/rcstack-build-release.XXXXXX")"
 chmod 700 "$WORKDIR"
+WORKDIR="$(cd -P "$WORKDIR" && pwd -P)" # TMPDIR may be relative, and publication changes directory
 umask "$old_umask"
 
 archive_tmp="$WORKDIR/$ARCHIVE_NAME"
@@ -314,12 +364,9 @@ if ! wrapper_dry_out="$(HOME="$dry_home" bash "$script_tmp" --dry-run --home "$d
 fi
 
 # ---------------------------------------------------------------------------- 4. write release outputs
-mkdir -p "$OUT_DIR"
-out_archive="$OUT_DIR/$ARCHIVE_NAME"
-out_script="$OUT_DIR/install.sh"
-
+enter_out_dir
 # A new private directory on the output filesystem: no name in it can already exist or be a link.
-OUT_STAGE="$(mktemp -d "$OUT_DIR/.rcstack-release.XXXXXX")"
+OUT_STAGE="$(mktemp -d "./.rcstack-release.XXXXXX")"
 cp "$archive_tmp" "$OUT_STAGE/$ARCHIVE_NAME"
 chmod 644 "$OUT_STAGE/$ARCHIVE_NAME"
 cp "$script_tmp" "$OUT_STAGE/install.sh"
@@ -327,10 +374,11 @@ chmod 755 "$OUT_STAGE/install.sh"
 for name in "$ARCHIVE_NAME" install.sh; do
   { [ -f "$OUT_STAGE/$name" ] && [ ! -L "$OUT_STAGE/$name" ]; } || die "staged asset is not a regular file: $name"
 done
-check_asset_slot "$out_archive"
-check_asset_slot "$out_script"
-rename_entry "$OUT_STAGE/$ARCHIVE_NAME" "$out_archive"
-rename_entry "$OUT_STAGE/install.sh" "$out_script"
+check_asset_slot "./$ARCHIVE_NAME"
+check_asset_slot ./install.sh
+check_out_dir
+rename_entry "$OUT_STAGE/$ARCHIVE_NAME" "./$ARCHIVE_NAME"
+rename_entry "$OUT_STAGE/install.sh" ./install.sh
 
 say "build-release: OK"
 say "  tag:      $TAG"
@@ -338,5 +386,5 @@ say "  commit:   $commit_sha"
 say "  repo:     $GITHUB_REPO"
 say "  url:      $ARCHIVE_URL"
 say "  sha256:   $archive_sha256"
-say "  archive:  $out_archive"
-say "  script:   $out_script"
+say "  archive:  $OUT_DIR/$ARCHIVE_NAME"
+say "  script:   $OUT_DIR/install.sh"
