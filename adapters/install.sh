@@ -278,13 +278,27 @@ done
 for parent in "$HOME_DIR/.local" "$HOME_DIR/.local/bin"; do
   if present "$parent" && [ ! -d "$parent" ]; then collide "$parent exists and is not a directory"; fi
 done
+# True when a CLI link target belongs to the installed dist, so the link may be repointed. The text must
+# name a path below dist without ".", ".." or empty components, and must not leave dist through a link.
+# A relative target is refused: this installer only ever writes absolute ones.
+owned_cli_target() {
+  local parent dist
+  [ "$1" != "$DIST/bin/rcstack" ] || return 0
+  case "$1/" in
+    */../* | */./* | *//*) return 1 ;;
+    "$DIST"/*) ;;
+    *) return 1 ;;
+  esac
+  [ ! -L "$1" ] || return 1
+  parent="$(physical "$(dirname "$1")")" || return 1
+  dist="$(physical "$DIST")" || return 1
+  within "$parent" "$dist"
+}
 cli_dest="$HOME_DIR/.local/bin/rcstack"
 if [ -L "$cli_dest" ]; then
   cli_current="$(readlink "$cli_dest")"
-  case "$cli_current" in
-    "$DIST"/* | "$RC_HOME"/dist/*) ;;
-    *) collide "$cli_dest is a symbolic link to an unrelated target ($cli_current); refusing to repoint it" ;;
-  esac
+  owned_cli_target "$cli_current" ||
+    collide "$cli_dest is a symbolic link to an unrelated target ($cli_current); refusing to repoint it"
 elif [ -e "$cli_dest" ]; then
   collide "$cli_dest exists and is not a symbolic link"
 fi
@@ -538,6 +552,7 @@ if [ -L "$cli_dest" ]; then
   if [ "$current" = "$cli_target" ]; then
     say "$DO keep $cli_dest -> $cli_target"
   else
+    owned_cli_target "$current" || die "refusing to repoint $cli_dest -> $current (it changed during the install)"
     say "$DO repoint $cli_dest -> $cli_target (was -> $current)"
     if [ "$DRY_RUN" -eq 0 ]; then
       rm -f "$cli_dest"

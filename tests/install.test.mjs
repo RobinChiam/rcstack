@@ -1877,6 +1877,67 @@ describe('refusals', () => {
     assert.equal(fs.existsSync(outside), false, 'no repository was created where the symlink points');
   });
 
+  test('refuses a CLI link that only starts with the dist path, in dry-run and for real', () => {
+    const home = freshHome();
+    const dist = path.join(home, '.rcstack', 'dist');
+    const cliLink = path.join(home, '.local/bin/rcstack');
+    const other = path.join(home, 'other-tool');
+    fs.mkdirSync(path.join(dist, 'skills/rc-router'), { recursive: true });
+    fs.writeFileSync(path.join(dist, 'skills/rc-router/SKILL.md'), 'an rcstack dist\n');
+    fs.symlinkSync(home, path.join(dist, 'escape'));
+    fs.symlinkSync(other, path.join(dist, 'leaf'));
+    fs.mkdirSync(path.dirname(cliLink), { recursive: true });
+    fs.writeFileSync(other, 'keep\n');
+    for (const target of [
+      `${dist}/../../other-tool`,
+      `${dist}/bin/../../../other-tool`,
+      `${dist}/..`,
+      `${dist}/escape/other-tool`,
+      `${dist}/escape/`,
+      `${dist}/leaf`,
+      `${dist}-other/bin/rcstack`,
+      '../../.rcstack/dist/bin/rcstack',
+    ]) {
+      fs.rmSync(cliLink, { force: true });
+      fs.symlinkSync(target, cliLink);
+      const before = snapshot(home);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, args);
+        assert.equal(res.status, 1, `${target} ${args.join(' ')}\n${res.out}`);
+        assert.match(res.stderr, /COLLISION: .*\.local\/bin\/rcstack is a symbolic link to an unrelated target/, target);
+        assert.deepEqual(snapshot(home), before, `${target}: the link and its target are kept`);
+      }
+    }
+  });
+
+  test('keeps an exact CLI link and repoints one to another path inside dist', () => {
+    const home = freshHome();
+    const cliLink = path.join(home, '.local/bin/rcstack');
+    const cliTarget = path.join(home, '.rcstack/dist/bin/rcstack');
+    fs.mkdirSync(path.dirname(cliLink), { recursive: true });
+    // Both start out dangling: dist does not exist before the first install.
+    fs.symlinkSync(path.join(home, '.rcstack/dist/old/rcstack'), cliLink);
+    const first = install(home);
+    assert.equal(first.status, 0, first.out);
+    assert.match(first.stdout, /-> repoint .*\.local\/bin\/rcstack -> /);
+    assert.equal(fs.readlinkSync(cliLink), cliTarget);
+    const inode = fs.lstatSync(cliLink).ino;
+    const second = install(home);
+    assert.equal(second.status, 0, second.out);
+    assert.match(second.stdout, /-> keep .*\.local\/bin\/rcstack -> /);
+    assert.equal(fs.lstatSync(cliLink).ino, inode, 'an exact link is not rewritten');
+  });
+
+  test('refuses to repoint a CLI link that changed during the install', () => {
+    const home = freshHome();
+    const cliLink = path.join(home, '.local/bin/rcstack');
+    const env = shimDuringStaging(`mkdir -p '${path.dirname(cliLink)}'; ln -s /unrelated/tool '${cliLink}'`);
+    const res = install(home, [], { env });
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.stderr, /error: refusing to repoint .*\.local\/bin\/rcstack -> \/unrelated\/tool/);
+    assert.equal(fs.readlinkSync(cliLink), '/unrelated/tool');
+  });
+
   test('refuses an install-meta.json that is not a regular file', () => {
     const home = freshHome();
     fs.mkdirSync(path.join(home, '.rcstack', 'install-meta.json'), { recursive: true });
