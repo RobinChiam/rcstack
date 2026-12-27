@@ -242,8 +242,8 @@ function isInside(child, parent) {
 
 /**
  * Refuse a path this script cannot pass on or print unchanged. A name that is not UTF-8 was already
- * decoded with U+FFFD in it, and so reads as a different path. `rcstack gate` passes this message on
- * and must be able to name the exact path, so main() escapes it only on a terminal.
+ * decoded with U+FFFD in it, and so reads as a different path. The error keeps the exact path; main()
+ * prints it escaped like every other line, and `rcstack gate` undoes that where it names the path.
  */
 function assertUsablePath(p, what) {
   if (CONTROL.test(p) || p.includes('\ufffd')) {
@@ -1959,9 +1959,7 @@ export function main(argv) {
     return privately(() => COMMANDS[command].run(flags)); // goals and receipts are private
   } catch (err) {
     if (err instanceof StateError) {
-      const message = `${err.message}${err.hint ?? ''}`;
-      const shown = err.code === 'UNSUPPORTED_PATH' && !process.stderr.isTTY ? message : visible(message);
-      console.error([`rc-state: ${err.code}: ${shown}`, ...err.items.map((item) => `  - ${visible(item)}`)].join('\n'));
+      console.error([`rc-state: ${err.code}: ${visible(`${err.message}${err.hint ?? ''}`)}`, ...err.items.map((item) => `  - ${visible(item)}`)].join('\n'));
       if (err.code === 'USAGE') console.error(`\n${USAGE}`);
       return 1;
     }

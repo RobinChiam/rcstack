@@ -757,6 +757,13 @@ function runReconcile(repoDir, runtimeDir) {
   return spawnSync(process.execPath, [STATE_SCRIPT, 'reconcile', '--repo', repoDir, '--runtime-dir', runtimeDir], { encoding: 'utf8' });
 }
 
+// rc-state prints an unsupported path escaped. The gate names the exact path in JSON and escapes the plain
+// line itself, so the reversible escape is undone here instead of being applied twice (DEC-245).
+function exactPath(message) {
+  if (!message.startsWith('rc-state: UNSUPPORTED_PATH: ')) return message;
+  return message.replace(/\\(\\|u[0-9a-f]{4})/g, (_, code) => (code === '\\' ? code : String.fromCharCode(parseInt(code.slice(1), 16))));
+}
+
 function cmdGate(argv) {
   let opts;
   try {
@@ -857,7 +864,7 @@ function cmdGate(argv) {
     // Mode B / C: shadow-git state check
     const reconcile = () => {
       const rec = runReconcile(repoDir, runtimeDir);
-      if (rec.status !== 0 && rec.status !== 2) throw new Error(`rc-state reconcile failed: ${rec.stderr || rec.stdout}`);
+      if (rec.status !== 0 && rec.status !== 2) throw new Error(`rc-state reconcile failed: ${exactPath(rec.stderr || rec.stdout)}`);
       return JSON.parse(rec.stdout);
     };
     const recData = reconcile();

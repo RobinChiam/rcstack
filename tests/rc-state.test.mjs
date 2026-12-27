@@ -1657,6 +1657,32 @@ describe('transition', () => {
     assert.doesNotMatch(typed.stdout, /^rc-state: OK/m);
   });
 
+  test('an unsupported path is one escaped line, and the gate shows it once escaped or exactly in JSON', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    const odd = 'a\\b \\u000a\n\u001b[2K\u009b\u2028\u202erc-state: OK';
+    const shown = 'a\\\\b \\\\u000a\\u000a\\u001b[2K\\u009b\\u2028\\u202erc-state: OK';
+    fs.mkdirSync(near(odd));
+    fs.cpSync(f.repo, path.join(near(odd), 'widgets'), { recursive: true });
+    const why = 'contains a control character or is not valid UTF-8; rename it or use another path:';
+    for (const [what, at, raw, escaped] of [
+      ['repository path', { ...f, repo: path.join(near(odd), 'widgets') }, path.join(near(odd), 'widgets'), `${near(shown)}/widgets`],
+      ['runtime directory', { ...f, runtime: near(odd) }, near(odd), near(shown)],
+    ]) {
+      for (const command of [['show'], ['reconcile'], ['close', '--expected-rev', '1', '--abandon']]) {
+        assert.equal(run(at, ...command).stderr, `rc-state: UNSUPPORTED_PATH: the ${what} ${why} ${escaped}\n`, command[0]);
+      }
+      const gate = (...args) => spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', at.repo, '--runtime-dir', at.runtime, ...args], { encoding: 'utf8', env: ENV });
+      const plain = gate();
+      assert.equal(plain.status, 1);
+      assert.equal(plain.stderr, `rcstack: error: rc-state reconcile failed: rc-state: UNSUPPORTED_PATH: the ${what} ${why} ${escaped}\n`);
+      assert.ok(JSON.parse(gate('--json').stdout).error.endsWith(`${why} ${raw}\n`), 'JSON keeps the exact path');
+    }
+    // Only the unsupported character changes: every ordinary one is printed as it is.
+    const plainName = 'caf\u00e9 (1) \u4e2d "q" $x\'s';
+    assert.equal(run({ ...f, runtime: near(`${plainName}\t`) }, 'show').stderr, `rc-state: UNSUPPORTED_PATH: the runtime directory ${why} ${near(plainName)}\\u0009\n`);
+  });
+
   test('the marker of an empty section is refused as a goal or next step, and kept as a blocker', () => {
     const start = ['--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal'];
     const f = fixture();
