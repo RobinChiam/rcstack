@@ -2808,6 +2808,75 @@ describe('custom top-level paths and git-ignored paths (DEC-015)', () => {
     }
   });
 
+  /** Run `fn` with `vars` in the environment of this process, and restore it. */
+  const withEnv = (vars, fn) => {
+    const saved = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, vars);
+    try {
+      return fn();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  };
+
+  test('no git location variable reaches git or changes what is ignored, alone or with the others', () => {
+    const root = gitRepo('.archive/\nspecs/draft/\n');
+    fillArchive(root);
+    write(root, 'specs/draft/notes.txt');
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-other-'));
+    tmpDirs.push(other);
+    git(other, 'init', '-q');
+    const hostile = {
+      GIT_DIR: path.join(other, '.git'), GIT_WORK_TREE: other, GIT_COMMON_DIR: path.join(other, '.git'), GIT_INDEX_FILE: path.join(other, 'index'),
+      GIT_OBJECT_DIRECTORY: path.join(other, 'none'), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(other, 'none'), GIT_NAMESPACE: 'other', GIT_CEILING_DIRECTORIES: root, GIT_PREFIX: 'specs/',
+    };
+    assert.deepEqual(Object.keys(hostile).sort(), [...GIT_LOCATION_ENV].sort());
+    for (const vars of [...Object.entries(hostile).map(([key, value]) => ({ [key]: value })), hostile]) {
+      withEnv(vars, () => {
+        assert.deepEqual([...gitIgnoredPaths(root)].sort(), ['.archive/', 'specs/draft/'], Object.keys(vars).join(' '));
+        // Below the root, git has to climb to the repository, which a ceiling would forbid.
+        assert.deepEqual([...gitIgnoredPaths(path.join(root, 'specs'))], ['draft/'], Object.keys(vars).join(' '));
+      });
+    }
+    // What git is given is recorded by a stand-in, so a variable without a visible effect counts too.
+    const bin = path.join(other, 'bin');
+    write(bin, 'git', `#!/bin/sh\nenv > '${path.join(other, 'seen')}'\nexit 1\n`);
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    withEnv({ ...hostile, GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: "'a.b'='c'", PATH: `${bin}${path.delimiter}${process.env.PATH}` }, () => assert.equal(gitIgnoredPaths(root).size, 0));
+    const seen = fs.readFileSync(path.join(other, 'seen'), 'utf8').split('\n').map((line) => line.split('=')[0]);
+    assert.deepEqual(seen.filter((key) => key in hostile || /^GIT_CONFIG_(?:COUNT|PARAMETERS)$/.test(key)), []);
+    for (const key of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) assert.ok(seen.includes(key), key);
+  });
+
+  test('an excludes file injected through the environment hides nothing, and the configured ones still count', () => {
+    const root = gitRepo();
+    write(root, 'rules/extra.md');
+    const excludes = path.join(root, '.git', 'injected');
+    fs.writeFileSync(excludes, 'extra.md\n');
+    const refused = /rules\/extra\.md is not part of the system spec's tree/;
+    assert.match(failures(root, 2), refused);
+    for (const vars of [
+      { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: excludes },
+      { GIT_CONFIG_COUNT: '11', ...Object.fromEntries(Array.from({ length: 11 }, (_, i) => [[`GIT_CONFIG_KEY_${i}`, 'core.excludesfile'], [`GIT_CONFIG_VALUE_${i}`, excludes]]).flat()) },
+      { GIT_CONFIG_PARAMETERS: `'core.excludesfile'='${excludes}'` },
+    ]) {
+      withEnv(vars, () => {
+        assert.match(git(root, 'status', '--porcelain', '--ignored'), /^!! rules\/extra\.md$/m, 'git itself honours the injected file');
+        assert.match(failures(root, 2), refused, Object.keys(vars).join(' '));
+        assert.match(cli(root, ['--slice=2', '--quiet']).stdout, refused);
+      });
+    }
+    // The repository's own exclude file and the user's configuration are documented sources.
+    const config = path.join(root, '.git', 'user-config');
+    fs.writeFileSync(config, `[core]\n\texcludesFile = ${excludes}\n`);
+    withEnv({ GIT_CONFIG_GLOBAL: config }, () => assert.equal(failures(root, 2), ''));
+    fs.writeFileSync(path.join(root, '.git/info/exclude'), 'extra.md\n');
+    assert.equal(failures(root, 2), '');
+  });
+
   test('fixture commands never write into a repository named by inherited git location variables', () => {
     // Git exports GIT_DIR to hooks and to rebase --exec in a linked worktree; a suite started there inherits it.
     const decoy = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-decoy-'));

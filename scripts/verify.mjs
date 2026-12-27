@@ -1467,7 +1467,9 @@ function read(root, rel, options) {
 }
 
 /** Environment variables that point git at another repository; a hook or wrapper may have set them. */
-const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_PREFIX'];
+const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX'];
+/** Configuration passed in the environment itself, which can name an excludes file that no configuration file mentions. */
+const GIT_INJECTED_CONFIG = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
 
 /**
  * Whether each part of `rel` is the name of exactly one entry of its directory. Bytes that are not
@@ -1486,14 +1488,15 @@ function namesOneEntry(dir, rel) {
 /**
  * The paths under `dir` that git ignores and does not track, relative to `dir`; an ignored
  * directory is one entry ending in "/". Git decides, so every ignore source it honours counts
- * (`.gitignore`, `.git/info/exclude`, the user's excludes file) and none is parsed here. A
+ * (`.gitignore`, `.git/info/exclude`, the user's excludes file) and none is parsed here. The
+ * environment is no such source: a location or setting it injects is dropped. A
  * tracked file is never in the set, even when an ignore pattern matches it: only untracked paths
  * are listed. A name that could also stand for another entry is left out, so it hides nothing.
  * Outside a git worktree, or when git fails for any reason, the set is empty, which
  * means nothing is skipped and every path is judged.
  */
 export function gitIgnoredPaths(dir) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !GIT_LOCATION_ENV.includes(key)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !GIT_LOCATION_ENV.includes(key) && !GIT_INJECTED_CONFIG.test(key)));
   // core.fsmonitor can name a program; listing files must never run one.
   const args = ['-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'];
   const res = spawnSync('git', args, { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 });
