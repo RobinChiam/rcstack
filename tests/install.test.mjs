@@ -639,6 +639,73 @@ describe('release packaging and standalone installer', () => {
     }
   });
 
+  // The real template rendered around a stub archive: the stub promoter only records its arguments.
+  function stubRelease(promoter = '') {
+    const dir = freshDir('stub-release');
+    const log = path.join(dir, 'promoter-arguments');
+    const root = `rcstack-${VERSION}`;
+    fs.mkdirSync(path.join(dir, root, 'adapters'), { recursive: true });
+    fs.writeFileSync(path.join(dir, root, 'adapters/install.sh'), `printf '<%s>' "$#" "$@" > ${JSON.stringify(log)}\n${promoter}`);
+    const archive = path.join(dir, `${root}.tar.gz`);
+    const packed = spawnSync('tar', ['-czf', archive, '-C', dir, root], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(packed.status, 0, packed.stderr);
+    const url = `https://example.invalid/${root}.tar.gz`;
+    const values = { VERSION, TAG, COMMIT: 'a'.repeat(40), ARCHIVE_NAME: `${root}.tar.gz`, ARCHIVE_URL: url, ARCHIVE_SHA256: sha256File(archive) };
+    let text = fs.readFileSync(path.join(ROOT, 'adapters/release-install.sh'), 'utf8');
+    for (const [name, value] of Object.entries(values)) text = text.replaceAll(`__RCSTACK_${name}__`, value);
+    assert.equal(text.includes('__RCSTACK_'), false);
+    const script = path.join(dir, 'install.sh');
+    fs.writeFileSync(script, text);
+    const curlLog = path.join(dir, 'curl-log');
+    const bin = createMockCurl({ expectedUrl: url, serveFile: archive, logFile: curlLog });
+    const home = freshHome();
+    const tmp = freshDir('stub-release-tmp');
+    const cwd = freshDir('stub-release-cwd');
+    const run = (args, { file = script, input } = {}) => {
+      for (const old of [log, curlLog]) fs.rmSync(old, { force: true });
+      const res = spawnSync('bash', [...(input === undefined ? [file] : ['-s', '--']), ...args], {
+        encoding: 'utf8', cwd, input, timeout: 60000, env: gitEnv({ HOME: home, TMPDIR: tmp, PATH: `${bin}:${process.env.PATH}` }),
+      });
+      return {
+        ...res, downloaded: fs.existsSync(curlLog), promoted: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : null,
+        left: [...snapshot(home), ...snapshot(tmp), ...snapshot(cwd)],
+      };
+    };
+    return { dir, home, text, run };
+  }
+
+  test('release installer path options never swallow a following option', () => {
+    const { home, run } = stubRelease();
+    const rc = path.join(home, 'runtime');
+    for (const [flag, other] of [['--rcstack-home', ['--home', home]], ['--home', ['--rcstack-home', rc]]]) {
+      for (const bad of [[flag, '--dry-run'], [`${flag}=--dry-run`], [flag, '', '--dry-run'], [`${flag}=`, '--dry-run'],
+        [flag, '-h'], [flag, '--sync-shipped-profiles', '--dry-run'], ['--dry-run', flag]]) {
+        const res = run([...other, ...bad]);
+        const label = JSON.stringify([...other, ...bad]);
+        assert.deepEqual([res.downloaded, res.promoted, res.left], [false, null, []], `${label}: nothing ran\n${res.stdout}`);
+        assert.equal(res.status, 1, `${label}\n${res.stdout}\n${res.stderr}`);
+        assert.equal(res.stderr, `release-install: error: ${flag} needs a value\n`, label);
+        assert.equal(res.stdout, '', label);
+      }
+    }
+  });
+
+  test('release installer accepts directories whose names resemble options when spelled as paths', () => {
+    const { home, run } = stubRelease();
+    for (const literal of ['./--dry-run', './-h', '-dir', path.join(home, '--dry-run')]) {
+      for (const args of [['--rcstack-home', literal], [`--rcstack-home=${literal}`]]) {
+        const preview = run(['--home', home, ...args, '--dry-run']);
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.ok(preview.stdout.includes(`rcstack home:  ${literal}\n`), preview.stdout);
+        assert.deepEqual([preview.downloaded, preview.promoted, preview.left], [false, null, []]);
+        const real = run(['--home', home, ...args]);
+        assert.equal(real.status, 0, real.stderr);
+        assert.ok(real.promoted.endsWith(`<--rcstack-home><${literal}>`), real.promoted);
+        assert.deepEqual(real.left, []);
+      }
+    }
+  });
+
   test('build-release.sh refuses missing tags, out-dir inside repo, and unverified commits', () => {
     const builder = path.join(ROOT, 'adapters/build-release.sh');
     const { repo } = createTaggedRepo(TAG);

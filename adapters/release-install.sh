@@ -34,6 +34,13 @@ die() {
   exit 1
 }
 
+# An empty value or a following option is never a path; the installed CLI applies the same rule (DEC-225).
+need_value() {
+  case "$2" in
+    "" | -h | --*) die "$1 needs a value" ;;
+  esac
+}
+
 # ---------------------------------------------------------------------------- arguments
 DRY_RUN=0
 SYNC_SHIPPED_PROFILES=0
@@ -44,17 +51,23 @@ while [ "$#" -gt 0 ]; do
     --sync-shipped-profiles) SYNC_SHIPPED_PROFILES=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --home)
-      [ "$#" -ge 2 ] || die "--home needs a directory"
+      need_value "$1" "${2-}"
       HOME_DIR="$2"
       shift
       ;;
-    --home=*) HOME_DIR="${1#*=}" ;;
+    --home=*)
+      need_value --home "${1#*=}"
+      HOME_DIR="${1#*=}"
+      ;;
     --rcstack-home)
-      [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+      need_value "$1" "${2-}"
       RC_HOME="$2"
       shift
       ;;
-    --rcstack-home=*) RC_HOME="${1#*=}" ;;
+    --rcstack-home=*)
+      need_value --rcstack-home "${1#*=}"
+      RC_HOME="${1#*=}"
+      ;;
     -h | --help)
       usage
       exit 0
