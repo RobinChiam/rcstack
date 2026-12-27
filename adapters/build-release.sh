@@ -175,7 +175,11 @@ done
 
 # ---------------------------------------------------------------------------- private temp workspace
 WORKDIR=""
+OUT_STAGE=""
 cleanup() {
+  if [ -n "$OUT_STAGE" ]; then
+    rm -rf "$OUT_STAGE" || true
+  fi
   if [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
     chmod -R u+w "$WORKDIR" 2>/dev/null || true
     rm -rf "$WORKDIR"
@@ -302,14 +306,17 @@ mkdir -p "$OUT_DIR"
 out_archive="$OUT_DIR/$ARCHIVE_NAME"
 out_script="$OUT_DIR/install.sh"
 
-out_archive_tmp="$OUT_DIR/.$ARCHIVE_NAME.$$"
-out_script_tmp="$OUT_DIR/.install.sh.$$"
-cp "$archive_tmp" "$out_archive_tmp"
-chmod 644 "$out_archive_tmp"
-cp "$script_tmp" "$out_script_tmp"
-chmod 755 "$out_script_tmp"
-mv "$out_archive_tmp" "$out_archive"
-mv "$out_script_tmp" "$out_script"
+# A new private directory on the output filesystem: no name in it can already exist or be a link.
+OUT_STAGE="$(mktemp -d "$OUT_DIR/.rcstack-release.XXXXXX")"
+cp "$archive_tmp" "$OUT_STAGE/$ARCHIVE_NAME"
+chmod 644 "$OUT_STAGE/$ARCHIVE_NAME"
+cp "$script_tmp" "$OUT_STAGE/install.sh"
+chmod 755 "$OUT_STAGE/install.sh"
+for name in "$ARCHIVE_NAME" install.sh; do
+  { [ -f "$OUT_STAGE/$name" ] && [ ! -L "$OUT_STAGE/$name" ]; } || die "staged asset is not a regular file: $name"
+done
+mv "$OUT_STAGE/$ARCHIVE_NAME" "$out_archive"
+mv "$OUT_STAGE/install.sh" "$out_script"
 
 say "build-release: OK"
 say "  tag:      $TAG"

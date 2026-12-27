@@ -913,6 +913,61 @@ describe('release packaging and standalone installer', () => {
     const ok = buildRelease(repo, outDir);
     assert.equal(ok.status, 0, ok.out);
   });
+
+
+  /** A PATH entry whose tools run `body` first. Each drops itself from PATH before calling the real tool. */
+  function toolShims(bodies) {
+    const dir = freshDir('shims');
+    for (const [tool, body] of Object.entries(bodies)) {
+      fs.writeFileSync(path.join(dir, tool), `#!/bin/sh\nPATH="\${PATH#*:}"\n${body}\nexec ${tool} "$@"\n`, { mode: 0o755 });
+    }
+    return `${dir}:${process.env.PATH}`;
+  }
+
+  const ASSETS = [`rcstack-${VERSION}.tar.gz`, 'install.sh'];
+
+  /** The published directory holds exactly one matching pair (plus `others`), with the expected types and modes. */
+  function assertPair(outDir, others = []) {
+    assert.deepEqual(fs.readdirSync(outDir).sort(), [...ASSETS, ...others].sort());
+    const [archive, script] = ASSETS.map((name) => path.join(outDir, name));
+    assert.ok(fs.lstatSync(archive).isFile() && fs.lstatSync(script).isFile(), 'both assets are regular files');
+    assert.equal(fs.statSync(archive).mode & 0o777, 0o644);
+    assert.equal(fs.statSync(script).mode & 0o777, 0o755);
+    assert.ok(fs.readFileSync(script, 'utf8').includes(`ARCHIVE_SHA256="${sha256File(archive)}"`), 'installer pins this archive');
+  }
+
+  test('build-release.sh never stages through a name that already exists in the output directory', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const outDir = freshDir('staging-out');
+    const sample = path.join(freshDir('sample'), 'sample.txt');
+    fs.writeFileSync(sample, 'unrelated\n', { mode: 0o600 });
+    // Link every name built from the builder's process ID to the unrelated file.
+    const res = buildRelease(repo, outDir, {
+      PATH: toolShims({
+        gzip: ASSETS.map((name) => `ln -s '${sample}' "${outDir}/.${name}.$PPID" 2>/dev/null || :`).join('\n'),
+      }),
+    });
+    assert.equal(res.status, 0, res.out);
+    assert.equal(fs.readFileSync(sample, 'utf8'), 'unrelated\n');
+    assert.equal(fs.statSync(sample).mode & 0o777, 0o600);
+    const planted = fs.readdirSync(outDir).filter((name) => fs.lstatSync(path.join(outDir, name)).isSymbolicLink());
+    assert.ok(planted.length >= 2, 'the planted links existed and are still there');
+    assertPair(outDir, planted);
+  });
+
+  test('build-release.sh removes only its own staging files when a copy fails', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const outDir = freshDir('staging-fail-out');
+    fs.mkdirSync(path.join(outDir, '.rcstack-release.other'));
+    fs.writeFileSync(path.join(outDir, '.rcstack-release.other', 'keep'), 'mine\n');
+    fs.writeFileSync(path.join(outDir, ASSETS[0]), 'prior archive\n');
+    fs.writeFileSync(path.join(outDir, ASSETS[1]), 'prior installer\n');
+    const before = snapshot(outDir);
+    const res = buildRelease(repo, outDir, { PATH: toolShims({ cp: 'case "$*" in *install.sh*) exit 1 ;; esac' }) });
+    assert.notEqual(res.status, 0);
+    assert.deepEqual(snapshot(outDir), before);
+    assert.equal(fs.readFileSync(path.join(outDir, ASSETS[0]), 'utf8'), 'prior archive\n');
+  });
 });
 
 describe('refusals', () => {
