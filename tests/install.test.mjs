@@ -2897,6 +2897,70 @@ test('an interrupted, failing or overlapping rollback never loses the current pr
   assert.equal(Object.values(after).filter(text => text === old).length, 1);
 });
 
+// Everything a refused rollback must leave alone, with each entry's type, identity, mode and content.
+function profileEntries(profiles) {
+  return Object.fromEntries(fs.readdirSync(profiles).sort().map(name => {
+    const file = path.join(profiles, name);
+    const st = fs.lstatSync(file);
+    return [name, [st.mode, st.ino, st.isFile() ? fs.readFileSync(file, 'utf8') : st.isSymbolicLink() ? fs.readlinkSync(file) : '']];
+  }));
+}
+
+test('rollback refuses every target that is not a regular file, in the preview too', () => {
+  const pipe = file => assert.equal(spawnSync('mkfifo', [file], { env: gitEnv() }).status, 0);
+  const aside = path.join(freshDir('rollback-aside'), 'aside.yaml');
+  fs.copyFileSync(path.join(ROOT, 'profiles', MAIN_PROFILE), aside);
+  for (const [kind, make] of [
+    ['pipe', pipe],
+    ['directory', file => fs.mkdirSync(file)],
+    ['link to a valid profile', file => fs.symlinkSync(aside, file)],
+    ['dangling link', file => fs.symlinkSync(`${aside}.gone`, file)],
+  ]) {
+    const { main, saved, profiles, run } = rollbackFixture(null);
+    make(main);
+    const before = profileEntries(profiles);
+    for (const args of [['--latest', '--dry-run'], ['--latest'], ['--profile', path.basename(saved), '--dry-run'], ['--profile', path.basename(saved)]]) {
+      const res = run(['rollback', ...args]);
+      assert.equal(res.status, 1, `${kind} ${args}\n${res.stdout}`);
+      assert.equal(res.stderr, `rcstack: error: refusing to overwrite non-regular target: ${main}\n`);
+      assert.equal(res.stdout, '');
+      assert.deepEqual(profileEntries(profiles), before, `${kind} ${args}`);
+    }
+  }
+  // An absent target is still restored.
+  const absent = rollbackFixture(null);
+  assert.equal(absent.run(['rollback', '--latest']).status, 0);
+  assert.equal(fs.readFileSync(absent.main, 'utf8'), fs.readFileSync(absent.saved, 'utf8'));
+});
+
+test('rollback puts back a pipe or link that appears after its last check', () => {
+  for (const kind of ['pipe', 'link']) {
+    const { main, profiles, run } = rollbackFixture();
+    const special = path.join(profiles, 'special');
+    if (kind === 'link') fs.symlinkSync('/nonexistent/profile', special);
+    else assert.equal(spawnSync('mkfifo', [special], { env: gitEnv() }).status, 0);
+    const before = profileEntries(profiles);
+    const preload = path.join(freshDir('rollback-swap'), 'swap.cjs');
+    fs.writeFileSync(preload, `
+const fs = require('node:fs');
+const { renameSync } = fs;
+const target = ${JSON.stringify(main)};
+fs.renameSync = (from, to) => {
+  if (from === target) {
+    renameSync(target, ${JSON.stringify(path.join(profiles, 'previous'))});
+    renameSync(${JSON.stringify(special)}, target);
+  }
+  return renameSync(from, to);
+};
+`);
+    const res = run(['rollback', '--latest'], { NODE_OPTIONS: `--require ${preload}` });
+    assert.equal(res.status, 1, res.stdout);
+    assert.equal(res.stderr, `rcstack: error: refusing to overwrite non-regular target: ${main}\n`);
+    const { special: swapped, [MAIN_PROFILE]: current, ...others } = before;
+    assert.deepEqual(profileEntries(profiles), { ...others, previous: current, [MAIN_PROFILE]: swapped }, kind);
+  }
+});
+
 test('version and the structured commands refuse an empty home like the other commands', () => {
   const { home, rc, run } = shellFixture();
   const local = path.join(home, '.rcstack');

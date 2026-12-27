@@ -1152,10 +1152,14 @@ function putBack() {
 
 function restore() {
   const current = entry(target);
+  const refusal = `refusing to overwrite non-regular target: ${target}`;
+  if (current && !current.isFile()) throw new Error(refusal);
   if (current && alreadyRestored()) return 'same';
   if (current) {
     if (entry(backup)) throw new Error(`backup name is already taken: ${backup}`);
     fs.renameSync(target, backup);
+    // Something else can take the name after the check above.
+    if (!entry(backup)?.isFile()) throw new Error(putBack() ? refusal : `${refusal}; it was moved to ${backup}`);
   }
   try {
     publish();
@@ -1280,7 +1284,8 @@ cmd_rollback() {
   target_name="${target_name%.bak-*}"
   local target_path="$profiles_dir/$target_name"
 
-  if [ -L "$target_path" ] || [ -d "$target_path" ]; then
+  # Only an absent target or a regular file can be replaced; publish_profile checks again (DEC-231).
+  if [ -L "$target_path" ] || { [ -e "$target_path" ] && [ ! -f "$target_path" ]; }; then
     die "refusing to overwrite non-regular target: $target_path"
   fi
 
@@ -1320,8 +1325,6 @@ cmd_rollback() {
     die "backup $backup_name failed profile validation; refusing to restore"
   fi
 
-  [ ! -L "$target_path" ] && [ ! -d "$target_path" ] ||
-    die "refusing to overwrite non-regular target: $target_path"
   local pre_bak="$profiles_dir/.${target_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)-$$" outcome
   outcome="$(publish_profile "$ROLLBACK_TMP" "$target_path" "$pre_bak")" ||
     die "${outcome:-the rollback was interrupted; if $target_path is missing, its last version is $pre_bak}"
