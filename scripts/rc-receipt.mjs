@@ -782,9 +782,19 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
   const repo = top.stdout.replace(/\r?\n$/, '');
   out.repo = repo;
   const resolve = (sha, label) => {
-    const res = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
-    if (!res.ok) errors.push(`${label} ${sha} is not a commit in this repository`);
-    return res.ok ? res.stdout.trim() : null;
+    // Look among the objects first: revision lookup alone also accepts a branch or tag of that name (DEC-139).
+    const commits = git(repo, ['rev-parse', `--disambiguate=${sha}`]).stdout.split('\n')
+      .filter((id) => id.startsWith(sha) && git(repo, ['cat-file', '-t', id]).stdout.trim() === 'commit');
+    if (commits.length === 0) {
+      errors.push(`${label} ${sha} is not a commit in this repository`);
+      return null;
+    }
+    const named = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).stdout.trim();
+    if (commits.length > 1 || named !== commits[0]) {
+      errors.push(`${label} ${sha} does not identify one commit; use the full commit SHA`);
+      return null;
+    }
+    return commits[0];
   };
   out.base = resolve(receipt.base_sha, 'base_sha');
   out.head = resolve(receipt.head_sha, 'head_sha');

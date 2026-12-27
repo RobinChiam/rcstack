@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   AUDIT_FIELDS,
@@ -461,6 +462,93 @@ describe('rejection', () => {
     git(f.repo, 'add', '-A');
     git(f.repo, 'commit', '-q', '-m', 'side work');
     rejects(gate(f), /head_sha [0-9a-f]{12} is not contained in the checked-out branch/);
+  });
+
+  test('a branch or tag whose name looks like a commit ID cannot stand in for one', () => {
+    const f = makeRepo();
+    const full = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const opts = { auditPath: writeAudit(auditRecord(f.base, f.head)), contributors: ['Claude Opus 5.5'] };
+    const run = (overrides) => gate(f, { ...full, ...overrides }, null, opts);
+    // No object in this small repository starts with these; 64 digits is not this repository's ID width.
+    const names = ['deadbeef', 'abcdef0123', 'c'.repeat(64)];
+    const objects = git(f.repo, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)');
+    for (const name of names) assert.equal(objects.split('\n').some((id) => id.startsWith(name)), false);
+    for (const [field, commit] of [['head_sha', f.head], ['base_sha', f.base]]) {
+      for (const name of names) {
+        for (const kind of ['heads', 'tags']) {
+          git(f.repo, 'update-ref', `refs/${kind}/${name}`, commit);
+          rejects(run({ [field]: name }), new RegExp(`${field} ${name} is not a commit in this repository`));
+          git(f.repo, 'update-ref', '-d', `refs/${kind}/${name}`);
+        }
+      }
+    }
+    // The ID of an annotated tag, tree or file is a real object, but not the commit.
+    git(f.repo, 'tag', '-a', 'v1', '-m', 'release', f.head);
+    for (const rev of ['refs/tags/v1', `${f.head}^{tree}`, `${f.head}:src/a.js`]) {
+      const id = git(f.repo, 'rev-parse', rev);
+      rejects(run({ head_sha: id }), /is not a commit in this repository/);
+      rejects(run({ head_sha: id.slice(0, 12) }), /is not a commit in this repository/);
+    }
+  });
+
+  test('a commit prefix must be unique and must not also name a ref for something else', () => {
+    const f = makeRepo();
+    // Two sibling commits whose IDs share their first seven digits, found without git.
+    const tree = git(f.repo, 'rev-parse', `${f.head}^{tree}`);
+    const seen = new Map();
+    let pair = null;
+    for (let n = 0; pair === null; n += 1) {
+      const body = `tree ${tree}\nparent ${f.base}\nauthor a <a@example.invalid> 1 +0000\ncommitter a <a@example.invalid> 1 +0000\n\nslice ${n}\n`;
+      const id = createHash('sha1').update(`commit ${body.length}\0${body}`).digest('hex');
+      const twin = seen.get(id.slice(0, 7));
+      if (twin) pair = [twin, { id, body }];
+      else seen.set(id.slice(0, 7), { id, body });
+    }
+    const [{ id: head }, { id: other }] = pair;
+    const store = ({ id, body }) => {
+      const res = spawnSync('git', ['-C', f.repo, 'hash-object', '-t', 'commit', '-w', '--stdin'], { encoding: 'utf8', input: body });
+      assert.equal(res.stdout.trim(), id);
+    };
+    store(pair[0]);
+    git(f.repo, 'reset', '-q', '--hard', head);
+    const run = (sha) => gate({ ...f, head: sha });
+    const short = head.slice(0, 7);
+    assert.equal(run(short).head_sha, head, 'control: a unique prefix is admitted');
+
+    git(f.repo, 'update-ref', `refs/heads/${short}`, head);
+    assert.equal(run(short).head_sha, head, 'a ref for the same commit leaves no doubt');
+    git(f.repo, 'update-ref', `refs/heads/${short}`, f.base);
+    rejects(run(short), /head_sha [0-9a-f]{7} does not identify one commit; use the full commit SHA/);
+    assert.equal(run(head).status, 'ADMITTED', 'a full ID is never read as a ref');
+
+    store(pair[1]);
+    git(f.repo, 'update-ref', `refs/heads/${short}`, head);
+    rejects(run(short), /does not identify one commit; use the full commit SHA/);
+    git(f.repo, 'update-ref', '-d', `refs/heads/${short}`);
+    rejects(run(short), /does not identify one commit; use the full commit SHA/);
+    const unique = [...head].findIndex((c, i) => c !== other[i]) + 1;
+    assert.equal(run(head.slice(0, unique)).head_sha, head);
+    assert.equal(run(head).head_sha, head);
+  });
+
+  test('commit IDs keep the width of the repository they name', (t) => {
+    const f = makeRepo();
+    const wide = `${f.repo}-sha256`;
+    const init = spawnSync('git', ['init', '-q', '-b', 'main', '--object-format=sha256', wide], { encoding: 'utf8' });
+    if (init.status !== 0) return t.skip('this git has no SHA-256 repositories');
+    for (const message of ['base', 'slice']) {
+      write(wide, 'src/a.js', `// ${message}\n`);
+      write(wide, 'tests/a.test.js', `// ${message}\n`);
+      git(wide, 'add', '-A');
+      git(wide, 'commit', '-q', '-m', message);
+    }
+    const [head, base] = [git(wide, 'rev-parse', 'HEAD'), git(wide, 'rev-parse', 'HEAD^')];
+    assert.equal(head.length, 64);
+    for (const width of [64, 40, 10]) {
+      const result = gate({ repo: wide, base: base.slice(0, width), head: head.slice(0, width) });
+      assert.equal(result.head_sha, head, result.reasons.join('\n'));
+    }
+    rejects(gate({ ...f, head: `${f.head}${'0'.repeat(24)}` }), /is not a commit in this repository/);
   });
 
   test('rejects when --repo is not a git work tree', () => {
