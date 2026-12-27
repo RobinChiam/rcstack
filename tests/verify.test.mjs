@@ -830,6 +830,46 @@ describe('repository validation', () => {
     assert.match(res.stderr, /--quiet takes no value/);
   });
 
+  test('CLI refuses an argument it would ignore, and an empty path', () => {
+    const [profile, schema] = ['profiles/rcstack-main.yaml', 'profiles/schema.json'].map((rel) => path.join(ROOT, rel));
+    const quick = ['--slice=1', '--quiet'];
+    for (const [args, message] of [
+      [[...quick, '--schema', 'missing.json'], /--schema requires --profile/],
+      [[...quick, '--schema', schema], /--schema requires --profile/],
+      [['--profile', profile, '--schema', schema, '--root', ROOT], /cannot be combined with --root/],
+      [[...quick, '-h=yes'], /-h takes no value/],
+      [['-h='], /-h takes no value/],
+      [['--help=yes'], /--help takes no value/],
+      ...['', ' ', '\t'].flatMap((empty) => [
+        [[...quick, `--root=${empty}`], /--root needs a directory/],
+        [[...quick, '--root', empty], /--root needs a directory/],
+        [['--profile', empty], /--profile needs a file/],
+        [['--profile', profile, '--domain', 'study', `--schema=${empty}`], /--schema needs a file/],
+        [['--specs', empty], /--specs needs a directory/],
+      ]),
+      [[...quick, '--root', path.join(ROOT, 'missing'), '--root', ROOT], /--root is given twice/],
+      [['--profile', 'missing.yaml', `--profile=${profile}`], /--profile is given twice/],
+    ]) {
+      const res = cli(ROOT, args);
+      assert.equal(res.status, 1, JSON.stringify(args));
+      assert.match(res.stderr, message, JSON.stringify(args));
+      assert.equal(res.stdout, '', JSON.stringify(args));
+    }
+  });
+
+  test('CLI keeps every documented combination of arguments', () => {
+    const [profile, schema] = ['profiles/rcstack-main.yaml', 'profiles/schema.json'].map((rel) => path.join(ROOT, rel));
+    for (const args of [['-h'], ['--help'], ['--quiet', '-h']]) assert.match(cli(ROOT, args).stdout, /^Usage:/, args.join(' '));
+    for (const args of [
+      ['--slice=1'], ['--slice', '1', '--root', ROOT, '--quiet', '--quiet'], ['--slice=1', `--root=${ROOT}`, '--include-ignored'],
+      ['--profile', profile], [`--profile=${profile}`, `--schema=${schema}`, '--quiet'], ['--profile', profile, '--root', ROOT], ['--profile', profile, '--domain', 'study', '--schema', schema],
+      ['--specs', path.join(ROOT, 'specs'), '--quiet'], ['--specs', path.join(ROOT, 'specs'), '--include-ignored'],
+    ]) {
+      const res = cli(ROOT, args);
+      assert.equal(res.status, 0, `${args.join(' ')}\n${res.stdout}${res.stderr}`);
+    }
+  });
+
   test('fails on a rogue top-level skill', () => {
     expectFailure((root) => {
       fs.mkdirSync(path.join(root, 'skills/rc-audit'));

@@ -2402,6 +2402,7 @@ Exit status: 0 on a full pass, 1 on any failure or usage error.`;
 
 export function main(argv) {
   const opts = { slice: null, quiet: false, includeIgnored: false, root: null, profile: null, domain: null, schema: null, specs: null };
+  const given = new Set();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const eq = arg.indexOf('=');
@@ -2413,7 +2414,7 @@ export function main(argv) {
       return argv[i];
     };
     try {
-      if ((flag === '--help' || flag === '--quiet' || flag === '--include-ignored') && eq !== -1) throw new Error(`${flag} takes no value`);
+      if ((flag === '--help' || flag === '-h' || flag === '--quiet' || flag === '--include-ignored') && eq !== -1) throw new Error(`${flag} takes no value`);
       if (flag === '--help' || flag === '-h') {
         console.log(USAGE);
         return 0;
@@ -2426,6 +2427,13 @@ export function main(argv) {
       else if (flag === '--schema') opts.schema = value();
       else if (flag === '--specs') opts.specs = value();
       else throw new Error(`unknown argument "${arg}"`);
+      // Only one path of a kind can be used, and an empty one would select the current directory.
+      const key = flag.slice(2);
+      if (['root', 'profile', 'schema', 'specs'].includes(key)) {
+        if (opts[key].trim() === '') throw new Error(`${flag} needs a ${key === 'root' || key === 'specs' ? 'directory' : 'file'}`);
+        if (given.has(flag)) throw new Error(`${flag} is given twice`);
+        given.add(flag);
+      }
     } catch (err) {
       console.error(`verify: ${printable(err.message)}\n${USAGE}`);
       return 1;
@@ -2447,11 +2455,11 @@ export function main(argv) {
     console.error('verify: --domain requires --profile and one of engineering, study or research');
     return 1;
   }
+  if (opts.schema !== null && (opts.profile === null || opts.root !== null)) {
+    console.error(`verify: --schema requires --profile and cannot be combined with --root, which only selects the default schema\n${USAGE}`);
+    return 1;
+  }
   if (opts.specs !== null) {
-    if (opts.specs.trim() === '') {
-      console.error(`verify: --specs needs a directory\n${USAGE}`);
-      return 1;
-    }
     const label = opts.specs.replace(/\/+$/, '') || '/';
     const r = runSpecsCheck({ specsPath: opts.specs, label, includeIgnored: opts.includeIgnored });
     printReport(r, { quiet: opts.quiet, label: 'verify --specs' });
