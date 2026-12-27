@@ -968,6 +968,48 @@ describe('release packaging and standalone installer', () => {
     assert.deepEqual(snapshot(outDir), before);
     assert.equal(fs.readFileSync(path.join(outDir, ASSETS[0]), 'utf8'), 'prior archive\n');
   });
+
+
+  test('build-release.sh refuses an asset name that is not a regular file', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const target = freshDir('asset-target');
+    fs.writeFileSync(path.join(target, 'file'), 'unrelated\n');
+    const kinds = {
+      directory: (p) => fs.mkdirSync(p),
+      'link to a directory': (p) => fs.symlinkSync(target, p),
+      'link into the source': (p) => fs.symlinkSync(path.join(repo, 'docs'), p),
+      'link to a file': (p) => fs.symlinkSync(path.join(target, 'file'), p),
+      'dangling link': (p) => fs.symlinkSync(path.join(target, 'missing'), p),
+      pipe: (p) => assert.equal(spawnSync('mkfifo', [p], { env: gitEnv() }).status, 0),
+    };
+    for (const [index, name] of ASSETS.entries()) {
+      for (const [kind, make] of Object.entries(kinds)) {
+        const outDir = freshDir('asset-type-out');
+        make(path.join(outDir, name));
+        fs.writeFileSync(path.join(outDir, ASSETS[1 - index]), 'prior asset\n');
+        const before = [snapshot(outDir), snapshot(target), snapshot(repo)];
+        const res = buildRelease(repo, outDir);
+        assert.notEqual(res.status, 0, `${name} as ${kind}`);
+        assert.match(res.stderr, /exists and is not a regular file/, `${name} as ${kind}`);
+        assert.deepEqual([snapshot(outDir), snapshot(target), snapshot(repo)], before, `${name} as ${kind}`);
+      }
+    }
+  });
+
+  test('build-release.sh refuses a directory that takes an asset name during the build, and replaces a prior pair', () => {
+    const { repo } = createTaggedRepo(TAG);
+    for (const name of ASSETS) {
+      const late = freshDir('asset-late-out');
+      const res = buildRelease(repo, late, { PATH: toolShims({ gzip: `mkdir -p "${late}/${name}"` }) });
+      assert.notEqual(res.status, 0, name);
+      assert.deepEqual(snapshot(late), [`${name}/`], name);
+    }
+    const outDir = freshDir('asset-replace-out');
+    for (const name of ASSETS) fs.writeFileSync(path.join(outDir, name), 'prior asset\n', { mode: 0o600 });
+    const res = buildRelease(repo, outDir);
+    assert.equal(res.status, 0, res.out);
+    assertPair(outDir);
+  });
 });
 
 describe('refusals', () => {

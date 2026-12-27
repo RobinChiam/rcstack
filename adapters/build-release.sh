@@ -127,7 +127,7 @@ case "$(physical "$OUT_DIR")/" in
 esac
 
 # ---------------------------------------------------------------------------- preflight
-for tool in git node tar gzip chmod cp mv rm mkdir mktemp find sed bash tr; do
+for tool in git node tar gzip chmod cp rm mkdir mktemp find sed bash tr; do
   command -v "$tool" >/dev/null 2>&1 || die "required command not found: $tool"
 done
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' ||
@@ -153,6 +153,16 @@ sha256_file() {
   fi
 }
 
+# An existing asset may be replaced only when it is itself a regular file, not a link to one.
+check_asset_slot() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+    die "$1 exists and is not a regular file; move it away or choose another --out-dir"
+  fi
+}
+
+# rename(2) never moves a file into a directory that holds the target name; mv does.
+rename_entry() { node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2"; }
+
 commit_sha="$(git -C "$SOURCE_REPO" rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" || true)"
 [ -n "$commit_sha" ] || die "git tag not found or does not point to a commit: $TAG"
 [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit SHA for $TAG: $commit_sha"
@@ -160,6 +170,8 @@ commit_sha="$(git -C "$SOURCE_REPO" rev-parse --verify --quiet "refs/tags/${TAG}
 VERSION="${TAG#v}"
 ARCHIVE_NAME="rcstack-${VERSION}.tar.gz"
 ARCHIVE_URL="https://github.com/${GITHUB_REPO}/releases/download/${TAG}/${ARCHIVE_NAME}"
+check_asset_slot "$OUT_DIR/$ARCHIVE_NAME"
+check_asset_slot "$OUT_DIR/install.sh"
 
 archive_paths=()
 for p in "${REQUIRED_ARCHIVE_PATHS[@]}"; do
@@ -315,8 +327,10 @@ chmod 755 "$OUT_STAGE/install.sh"
 for name in "$ARCHIVE_NAME" install.sh; do
   { [ -f "$OUT_STAGE/$name" ] && [ ! -L "$OUT_STAGE/$name" ]; } || die "staged asset is not a regular file: $name"
 done
-mv "$OUT_STAGE/$ARCHIVE_NAME" "$out_archive"
-mv "$OUT_STAGE/install.sh" "$out_script"
+check_asset_slot "$out_archive"
+check_asset_slot "$out_script"
+rename_entry "$OUT_STAGE/$ARCHIVE_NAME" "$out_archive"
+rename_entry "$OUT_STAGE/install.sh" "$out_script"
 
 say "build-release: OK"
 say "  tag:      $TAG"
