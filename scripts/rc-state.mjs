@@ -126,7 +126,7 @@ function note(message) {
 
 /** Variables that point git at another repository, index or history; a hook or wrapper may have set them. */
 const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_REPLACE_REF_BASE'];
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_REPLACE_REF_BASE', 'GIT_QUARANTINE_PATH'];
 
 /**
  * The environment of every git call here: the caller's, except that `-C` alone selects the
@@ -1216,7 +1216,7 @@ function cmdTransition(flags) {
         const tagged = state.blockers.filter((b) => b.startsWith(BLOCKED_TAG));
         if (tagged.length === 1) state.blockers = state.blockers.filter((b) => b !== tagged[0]);
         // Older versions accepted the label in a user's text, and nothing says which entry that is.
-        else if (!flags['--resolve-blockers']) note(`kept ${tagged.length} blockers labelled "${BLOCKED_TAG.trim()}": at least one is not a suspension marker; clear them with --resolve-blockers`);
+        else if (tagged.length > 1 && !flags['--resolve-blockers']) note(`kept ${tagged.length} blockers labelled "${BLOCKED_TAG.trim()}": at least one is not a suspension marker; clear them with --resolve-blockers`);
       } else if (to === 'BLOCKED') {
         if (blocker === undefined) fail('USAGE', 'entering BLOCKED needs --blocker "<reason>"');
         meta.blocked_from = from;

@@ -559,6 +559,11 @@ describe('transition', () => {
     assert.deepEqual(step('--to', 'EXECUTING'), ['[BLOCKED] unresolved regression', '[BLOCKED] waiting']);
     step('--to', 'BLOCKED', '--blocker', 'again');
     assert.deepEqual(step('--to', 'EXECUTING', '--resolve-blockers'), []);
+    // A record without any label has nothing to keep, so nothing is announced.
+    step('--to', 'BLOCKED', '--blocker', 'again');
+    commitBlockers(f, () => []);
+    const resumed = run(f, 'transition', '--to', 'EXECUTING', '--expected-rev', String(rev));
+    assert.deepEqual([resumed.status, resumed.stderr], [0, '']);
   });
 
   /** A task in review at A2, and the arguments that would admit another audited receipt for it. */
@@ -1768,6 +1773,7 @@ describe('git isolation', () => {
       GIT_CEILING_DIRECTORIES: f.repo,
       GIT_PREFIX: 'sub/',
       GIT_SHALLOW_FILE: path.join(path.dirname(f.repo), 'shallow'),
+      GIT_QUARANTINE_PATH: path.join(other, '.git', 'objects'),
     });
     const names = Object.keys(variables({ repo: '/x' }, '/y'));
     const cases = [...names.map((name) => [name, false]), ['GIT_DIR GIT_WORK_TREE', false], [names.join(' '), false], [names.join(' '), true]];
