@@ -450,7 +450,9 @@ function isJson(source) {
 /** The YAML parser rescans a long bare number from every digit; no valid field starts with one. */
 function assertShortBareNumbers(source) {
   for (const line of source.split('\n')) {
-    if (/(?:^|\s)[-+]?\d{100}/.test(line.split(/["#]/, 1)[0])) {
+    // Quoted text, a key included, becomes empty quotes; a quote that never closes runs to the end of the line.
+    const bare = line.replace(/"[^"\\]*(?:\\[^][^"\\]*)*(?:"|\\?$)/g, '""').split(/(?:^|\s)#/, 1)[0];
+    if (/(?:^|\s)[-+]?\d{100}/.test(bare)) {
       throw new Error('a bare value starts with 100 or more digits; double-quote it');
     }
   }

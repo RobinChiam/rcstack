@@ -1406,6 +1406,17 @@ describe('receipt formats and CLI', () => {
       'a long nesting prefix beside a receipt': `${first}${'> '.repeat(room / 2)}x`,
       'a bare value of digits': `slice: ${'1'.repeat(room)}x`,
       'a bare list item of digits': `assumptions:\n  - -${'1'.repeat(room)}x`,
+      'digits after a double-quoted key': `"slice": ${'1'.repeat(room)}x`,
+      'digits after a quoted key in a fence': `\`\`\`yaml\n"slice":  -${'1'.repeat(room)}x\n\`\`\`\n`,
+      'digits after a key with escaped quotes': `"a\\"b\\\\": ${'1'.repeat(room)}x`,
+      'digits after a quoted key in a list': `assumptions:\n  - "a # b": ${'1'.repeat(room)}x`,
+      'digits after a single-quoted key': `'slice': ${'1'.repeat(room)}x`,
+      'digits after an unusual space': `"slice": \u00a0${'1'.repeat(room)}x`,
+      'digits in a flow list': `assumptions: [${'1'.repeat(room)}x]`,
+      'digits in a list of a list': `assumptions:\n  - - ${'1'.repeat(room)}x`,
+      'escaped quotes that never close': `slice: "${'\\"'.repeat(room / 2)}`,
+      'escaped quotes before an escaped line separator': `slice: "${'\\"'.repeat(room / 2 - 4)}\\\u2028`,
+      'many quoted keys': fill('"a": "b" "\n'),
       'one unknown field per few bytes': `{${Array.from({ length: Math.floor(room / 10) }, (_, i) => `"${i.toString(36)}":1`).join(',')}}`,
       'repeated field names': `${first}${fill('slice\n\n\n').slice(0, room)}`,
     })) {
@@ -1413,6 +1424,16 @@ describe('receipt formats and CLI', () => {
       const result = rejectedInTime(label, ['--receipt', '-', '--repo', f.repo], text);
       assert.doesNotMatch(result.reasons[0], /maximum size/, label);
     }
+  });
+
+  test('long digits inside quotes, comments or the middle of a value stay valid in a YAML receipt', () => {
+    const digits = '7'.repeat(5000);
+    const data = receipt('a'.repeat(40), 'b'.repeat(40), { verify_cmd: `check ${digits} "${digits}" # ${digits}`, assumptions: [` ${digits}x`] });
+    const yaml = toYaml(data);
+    assert.deepEqual(parseReceipt(yaml), data);
+    assert.deepEqual(parseReceipt(yaml.replace(/^(\w+):/gm, '"$1":')), data);
+    assert.deepEqual(parseReceipt(yaml.replace(/^slice: .*$/m, (line) => `${line} # a comment, ${digits}x`)), data);
+    assert.throws(() => parseReceipt(yaml.replace(/^slice: .*$/m, `"slice": ${digits}x`)), /100 or more digits; double-quote it/);
   });
 
   test('a receipt over the maximum size is rejected, and one of exactly that size is admitted', () => {
