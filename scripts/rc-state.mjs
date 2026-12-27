@@ -214,6 +214,17 @@ function isInside(child, parent) {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+/**
+ * Refuse a path this script cannot pass on or print unchanged. A name that is not UTF-8 was already
+ * decoded with U+FFFD in it, and so reads as a different path. The message carries the path as it is,
+ * like every message here; `rcstack gate` escapes it for display.
+ */
+function assertUsablePath(p, what) {
+  if (CONTROL.test(p) || p.includes('\ufffd')) {
+    fail('UNSUPPORTED_PATH', `the ${what} contains a control character or is not valid UTF-8; rename it or use another path: ${p}`);
+  }
+}
+
 /** Make sure the runtime directory is a local-only git repository of its own. */
 export function ensureRuntime(runtimeDir) {
   if (!hasShadowRepo(runtimeDir)) {
@@ -222,7 +233,7 @@ export function ensureRuntime(runtimeDir) {
     if (!init.ok) fail('RUNTIME_INIT_FAILED', `git init failed in ${runtimeDir}: ${init.stderr}`);
   }
   const top = runGit(runtimeDir, ['rev-parse', '--show-toplevel']);
-  if (!top.ok || realpathOrSelf(top.stdout.trim()) !== realpathOrSelf(runtimeDir)) {
+  if (!top.ok || realpathOrSelf(printedPath(top, 'root', runtimeDir)) !== realpathOrSelf(runtimeDir)) {
     fail('RUNTIME_NOT_A_REPO', `${runtimeDir} is not the root of its own git repository`);
   }
   const remotes = runGit(runtimeDir, ['remote']).stdout.trim();
@@ -234,8 +245,8 @@ export function ensureRuntime(runtimeDir) {
 /** The one path a `git rev-parse` call printed, with any whitespace that belongs to the name. */
 function printedPath(res, what, repo) {
   const printed = res.stdout.replace(/\n$/, '');
-  // Bytes that are not UTF-8 decode to U+FFFD, so two different paths could read the same.
-  if (!res.ok || printed === '' || printed.includes('\ufffd')) fail('GIT_FAILED', `cannot determine the ${what} of ${repo}: ${res.stderr || 'unusable path'}`);
+  if (!res.ok || printed === '') fail('GIT_FAILED', `cannot determine the ${what} of ${repo}: ${res.stderr || 'unusable path'}`);
+  assertUsablePath(printed, what);
   return printed;
 }
 
@@ -252,6 +263,7 @@ function physicalCommonDir(repo, printed) {
 /** Identity of the target repository: its name, git directory, branch, HEAD, and whether the tree is dirty. */
 function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = {}) {
   const repo = path.resolve(repoArg);
+  assertUsablePath(repo, 'repository path');
   const top = runGit(repo, ['rev-parse', '--show-toplevel']);
   if (!top.ok) fail('NOT_A_REPO', `${repo} is not a git work tree`);
   const topDir = printedPath(top, 'work tree', repo);
@@ -850,6 +862,7 @@ function releaseLock(paths, token, staleMs) {
 
 function context(flags) {
   const runtimeDir = path.resolve(flags['--runtime-dir'] ?? path.join(os.homedir(), '.rcstack', 'runtime'));
+  assertUsablePath(runtimeDir, 'runtime directory');
   const id = repoIdentity(flags['--repo'] ?? process.cwd(), { branch: flags['--branch'], name: flags['--repo-name'] });
   if (isInside(realpathOrSelf(runtimeDir), realpathOrSelf(id.top))) {
     fail('RUNTIME_IN_REPO', 'the runtime directory is inside the target repository; task state never enters a target repo');
@@ -889,7 +902,7 @@ function neverCommitted(runtimeDir) {
 function committedText(ctx, rel = ctx.rel) {
   if (!hasShadowRepo(ctx.runtimeDir)) return null;
   const top = shadowGit(ctx.runtimeDir, ['rev-parse', '--show-toplevel']);
-  if (!top.ok || realpathOrSelf(top.stdout.trim()) !== realpathOrSelf(ctx.runtimeDir)) {
+  if (!top.ok || realpathOrSelf(printedPath(top, 'root', ctx.runtimeDir)) !== realpathOrSelf(ctx.runtimeDir)) {
     fail('GIT_FAILED', `the shadow repository in ${ctx.runtimeDir} cannot be read: ${top.stderr || 'it is not the root of its own repository'}`);
   }
   const headResolves = () => shadowGit(ctx.runtimeDir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).ok;

@@ -393,6 +393,78 @@ describe('init', () => {
     assert.equal(init(f, '--branch', 'main').rev, 1);
   });
 
+  test('whitespace at either end of a repository or runtime name selects that directory, never its neighbor', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    const heads = new Map();
+    for (const name of ['app', 'app ', ' app', 'app  ']) {
+      fs.mkdirSync(path.join(near(name), 'sub'), { recursive: true });
+      git(near(name), 'init', '-q', '-b', 'main');
+      heads.set(name, commitFile(near(name), 'sub/file', name, name));
+      git(near(name), 'worktree', 'add', '-q', '-b', 'side', near(`tree of ${name}`));
+    }
+    // Only one of the neighbors is dirty.
+    fs.writeFileSync(path.join(near('app'), 'scratch.txt'), 'x');
+    for (const runtime of ['rt', 'rt ', ' rt']) {
+      for (const [name, head] of heads) {
+        const at = { ...f, repo: near(name), runtime: near(runtime) };
+        const label = JSON.stringify([name, runtime]);
+        const created = init({ ...at, repo: path.join(at.repo, 'sub') });
+        assert.deepEqual([created.repo.trim(), created.head_sha], ['app', head], label);
+        const seen = run(at, 'reconcile');
+        assert.deepEqual([seen.json?.git.head_sha, seen.json?.git.dirty_paths], [head, name === 'app' ? 1 : 0], `${label} ${seen.stderr}`);
+        assert.equal(init({ ...at, repo: near(`tree of ${name}`) }).head_sha, head, label);
+        assert.equal(ok(at, 'transition', '--expected-rev', '1', '--next', name).rev, 2, label);
+      }
+      assert.equal(fs.readdirSync(path.join(near(runtime), 'state')).length, heads.size, 'one namespace for each repository');
+      assert.equal(shadowLog({ runtime: near(runtime) }).length, 3 * heads.size, 'every task went to the runtime that was named');
+    }
+    assert.match(run({ ...f, repo: near('app   ') }, 'show').stderr, /NOT_A_REPO/, 'a missing name does not fall back');
+  });
+
+  test('a path with a control character or without a UTF-8 name is refused before git or the runtime is used', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    const refused = (at, command = 'init') => {
+      const res = run(at, command, ...(command === 'init' ? [...START, 'g'] : []));
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /^rc-state: UNSUPPORTED_PATH: the [a-z ]+ contains a control character or is not valid UTF-8; /);
+    };
+    for (const name of ['tab\tbed', 'line\n', 'line\nrc-state: OK', '\u007f']) {
+      fs.mkdirSync(near(name));
+      fs.cpSync(f.repo, path.join(near(name), 'widgets'), { recursive: true });
+      for (const command of ['init', 'show', 'reconcile']) refused({ ...f, repo: path.join(near(name), 'widgets') }, command);
+      refused({ ...f, runtime: path.join(near(name), 'runtime') });
+      assert.deepEqual(fs.readdirSync(near(name)), ['widgets']);
+    }
+    // Reached through a link with a plain name, the repository is still the one git names.
+    fs.symlinkSync(path.join(near('tab\tbed'), 'widgets'), near('plain'));
+    refused({ ...f, repo: near('plain') });
+    const shown = spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', path.join(near('line\nrc-state: OK'), 'widgets'), '--runtime-dir', f.runtime], { encoding: 'utf8', env: ENV });
+    assert.equal(shown.status, 1);
+    assert.match(shown.stderr, /^rcstack: error: [^\n]*UNSUPPORTED_PATH[^\n]*line\\u000arc-state: OK[^\n]*\n$/, 'the gate prints the path escaped on one line');
+    assert.equal(fs.existsSync(f.runtime), false);
+
+    // Not every file system stores such a name.
+    const bytes = Buffer.concat([Buffer.from(near('n')), Buffer.from([0xff])]);
+    try {
+      fs.mkdirSync(bytes);
+    } catch {
+      return;
+    }
+    // The name as it decodes belongs to a neighbor, where a relative runtime path would lead.
+    fs.cpSync(f.repo, near('n\ufffd'), { recursive: true });
+    for (const args of [['--repo', f.repo, '--runtime-dir', 'runtime'], ['--runtime-dir', f.runtime]]) {
+      const script = 'cd "$1"/n$\'\\xff\' && shift && exec "$@"';
+      const res = spawnSync('bash', ['-c', script, 'bash', near(''), process.execPath, SCRIPT, 'init', ...args, ...START, 'g'], { encoding: 'utf8', env: ENV });
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /^rc-state: UNSUPPORTED_PATH: /);
+    }
+    assert.deepEqual(fs.readdirSync(near('n\ufffd')).sort(), ['.git', 'README.md']);
+    assert.equal(fs.existsSync(f.runtime), false);
+    assert.equal(init({ ...f, runtime: near('plain r\u00fcntime') }).rev, 1, 'other characters are fine');
+  });
+
   test('a task recorded by name only is neither adopted, hidden nor overwritten', () => {
     const f = fixture("it's/4.x");
     // Exactly what the older version wrote: the folder name and branch, and no owner.
