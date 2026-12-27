@@ -562,12 +562,18 @@ function nowIso() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
+/** Publish `text` as `file`, whole or not at all: a write may store fewer bytes than it was given. */
 function writeAtomic(file, text) {
+  const bytes = Buffer.from(text, 'utf8');
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {
     const fd = fs.openSync(tmp, 'wx', 0o600);
     try {
-      fs.writeSync(fd, text);
+      for (let done = 0; done < bytes.length; ) {
+        const count = fs.writeSync(fd, bytes, done, bytes.length - done);
+        if (count <= 0) throw new Error(`only ${done} of ${bytes.length} bytes could be stored`);
+        done += count;
+      }
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -575,7 +581,7 @@ function writeAtomic(file, text) {
     fs.renameSync(tmp, file);
   } catch (err) {
     fs.rmSync(tmp, { force: true });
-    throw err;
+    fail('WRITE_FAILED', `could not write ${file}: ${err.message}; nothing was recorded`);
   }
 }
 

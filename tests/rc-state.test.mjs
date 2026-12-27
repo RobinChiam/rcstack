@@ -989,6 +989,68 @@ describe('transition', () => {
     assert.equal(move(f, 'RESEARCHING', 1).rev, 2);
   });
 
+  test('a short write never publishes a truncated state record', () => {
+    const f = fixture();
+    init(f);
+    ok(f, 'transition', '--expected-rev', '1', '--next', 'h\u00e9llo \u2014 next', '--blocker', 'open audit');
+    const before = fs.readFileSync(stateFile(f));
+    const log = shadowLog(f);
+    // Preloaded into the child: how many bytes the disk accepts for each write of the state record.
+    const preload = path.join(path.dirname(f.repo), 'short-write.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const real = fs.writeSync;
+      const open = fs.openSync;
+      const steps = JSON.parse(process.env.SHORT_WRITES);
+      let record;
+      fs.openSync = (file, ...rest) => {
+        const fd = open(file, ...rest);
+        if (/\\.md\\.[^/]*\\.tmp$/.test(file)) record = fd;
+        return fd;
+      };
+      fs.closeSync = ((close) => (fd) => {
+        if (fd === record) record = undefined;
+        return close(fd);
+      })(fs.closeSync);
+      fs.writeSync = (fd, data, ...rest) => {
+        if (fd !== record) return real(fd, data, ...rest);
+        const [offset = 0, length] = rest;
+        const bytes = Buffer.from(data);
+        const end = typeof length === 'number' ? offset + length : bytes.length;
+        const step = steps.length > 1 ? steps.shift() : steps[0];
+        if (typeof step === 'string') throw Object.assign(new Error(step + ': simulated'), { code: step });
+        return step === 0 ? 0 : real(fd, bytes, offset, Math.min(end - offset, step));
+      };
+    `);
+    const limited = (steps, ...args) => runEnv({ NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, SHORT_WRITES: JSON.stringify(steps) }, f, ...args);
+    const update = ['transition', '--expected-rev', '2', '--next', 'x'];
+    // The record is cut just before its last lines, which hold the blocker.
+    const cut = before.length - 20;
+    for (const steps of [[cut, 0], [cut, 'ENOSPC'], [0], ['EIO']]) {
+      const res = limited(steps, ...update);
+      assert.equal(res.status, 1, `${steps}: ${res.stdout}`);
+      assert.match(res.stderr, /^rc-state: WRITE_FAILED: .*main\.md/, String(steps));
+      assert.equal(res.stdout, '');
+      assert.deepEqual(fs.readFileSync(stateFile(f)), before, `${steps}: the record is untouched`);
+      assert.deepEqual(fs.readdirSync(path.dirname(stateFile(f))), ['main.md'], `${steps}: no partial file is left`);
+      assert.deepEqual(shadowLog(f), log, `${steps}: no shadow commit`);
+      assert.equal(fs.existsSync(path.join(f.runtime, '.rc-state.lock')), false);
+    }
+    // Short writes that make progress, also inside a multi-byte character, still store every byte.
+    const slow = limited([1, 7, cut, 3], ...update.slice(0, 3), '--blocker', '\u00e9\u2014\u00e9\u2014');
+    assert.equal(slow.status, 0, slow.stderr);
+    const shown = ok(f, 'show', '--json');
+    assert.deepEqual([shown.rev, shown.next, shown.blockers], [3, 'h\u00e9llo \u2014 next', ['open audit', '\u00e9\u2014\u00e9\u2014']]);
+    assert.equal(git(f.runtime, 'status', '--porcelain'), '');
+
+    const fresh = fixture();
+    const failed = runEnv({ NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, SHORT_WRITES: '[100,0]' }, fresh,
+      'init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g');
+    assert.equal(failed.status, 1, failed.stdout);
+    assert.match(run(fresh, 'show').stderr, /NO_STATE/);
+    assert.equal(init(fresh).rev, 1);
+  });
+
   test('parseState rejects malformed state with CORRUPT_STATE', () => {
     const f = fixture();
     init(f);
