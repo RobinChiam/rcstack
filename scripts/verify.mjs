@@ -1175,6 +1175,27 @@ function lstat(p) {
 }
 
 /**
+ * The absolute path a caller's argument selects. path.resolve() folds ".." as text, but after a
+ * linked directory the filesystem goes to the parent of the link's target, so everything up to the
+ * last ".." is resolved the way the filesystem walks it. What follows keeps its links, so a link at
+ * the end is still seen as one. Where both readings agree the plain spelling is kept. Throws when
+ * the part before ".." does not exist.
+ */
+function selectedPath(arg) {
+  const up = /^(?:.*\/)?\.\.(?=\/|$)/s.exec(arg)?.[0];
+  if (up === undefined) return path.resolve(arg);
+  let physical;
+  try {
+    physical = fs.realpathSync.native(up);
+  } catch (err) {
+    throw new Error(`"${arg}" cannot be resolved: ${err.message}`);
+  }
+  const folded = path.resolve(up);
+  const agree = fs.existsSync(folded) && fs.realpathSync.native(folded) === physical;
+  return path.resolve(agree ? folded : physical, `.${arg.slice(up.length)}`);
+}
+
+/**
  * What `rel` is, looking only at real entries inside `root`: 'file', 'directory', or null. Every
  * component on the way must be a real directory, so nothing reached through a symbolic link
  * counts, and neither does a link, pipe, socket or device at the end of the path. A path that git
@@ -1329,9 +1350,14 @@ const SPEC_DIR_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  */
 export function checkSpecsTree(dirArg, label = 'specs', { ignored = new Set() } = {}) {
   if (typeof dirArg !== 'string' || dirArg === '') return [`${label}/ does not exist`];
-  // Resolve the path lexically first: a trailing "/" or "/." would make lstat follow a symlinked
-  // specs directory instead of seeing the link.
-  const dir = path.resolve(dirArg);
+  // Normalize the path first: a trailing "/" or "/." would make lstat follow a symlinked specs
+  // directory instead of seeing the link.
+  let dir;
+  try {
+    dir = selectedPath(dirArg);
+  } catch (err) {
+    return [err.message];
+  }
   const top = lstat(dir);
   if (!top) return [`${label}/ does not exist`];
   if (!top.isDirectory()) return [`${label} exists but is not a directory`];
@@ -1990,8 +2016,13 @@ export function runProfileCheck({ profilePath, schemaPath }) {
 export function runSpecsCheck({ specsPath, label, includeIgnored = false }) {
   const r = new Report();
   // Git is only pointed at a real directory: through a link it would read another repository.
-  const real = typeof specsPath === 'string' && specsPath !== '' && lstat(path.resolve(specsPath))?.isDirectory();
-  const ignored = includeIgnored || !real ? new Set() : gitIgnoredPaths(path.resolve(specsPath));
+  let dir = null;
+  try {
+    if (typeof specsPath === 'string' && specsPath !== '') dir = selectedPath(specsPath);
+  } catch {
+    // checkSpecsTree() reports it
+  }
+  const ignored = includeIgnored || !(dir && lstat(dir)?.isDirectory()) ? new Set() : gitIgnoredPaths(dir);
   r.check(`${label} follows the feature-local spec layout`, checkSpecsTree(specsPath, label, { ignored }));
   return r;
 }
@@ -2077,17 +2108,26 @@ export function main(argv) {
       return 1;
     }
     const label = opts.specs.replace(/\/+$/, '') || '/';
-    const r = runSpecsCheck({ specsPath: path.resolve(opts.specs), label, includeIgnored: opts.includeIgnored });
+    const r = runSpecsCheck({ specsPath: opts.specs, label, includeIgnored: opts.includeIgnored });
     printReport(r, { quiet: opts.quiet, label: 'verify --specs' });
     return r.ok ? 0 : 1;
   }
-  const root = path.resolve(opts.root ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  let root;
+  let profilePath;
+  let schemaPath;
+  try {
+    root = opts.root === null ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') : selectedPath(opts.root);
+    if (opts.profile !== null) profilePath = selectedPath(opts.profile);
+    if (opts.schema !== null) schemaPath = selectedPath(opts.schema);
+  } catch (err) {
+    console.error(`verify: ${err.message}`);
+    return 1;
+  }
 
   if (opts.profile !== null) {
     // Source checkouts keep the schema in profiles/; an installed dist keeps it in defaults/profiles/.
     const defaults = [path.join(root, 'profiles/schema.json'), path.join(root, 'defaults/profiles/schema.json')];
-    const schemaPath = opts.schema ?? defaults.find((p) => fs.existsSync(p)) ?? defaults[0];
-    const r = runProfileCheck({ profilePath: path.resolve(opts.profile), schemaPath: path.resolve(schemaPath) });
+    const r = runProfileCheck({ profilePath, schemaPath: schemaPath ?? defaults.find((p) => fs.existsSync(p)) ?? defaults[0] });
     if (opts.domain !== null) {
       if (!r.ok) {
         for (const failure of r.failures) for (const error of failure.errors) console.error(error);

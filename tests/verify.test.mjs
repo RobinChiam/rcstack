@@ -1208,6 +1208,7 @@ describe('feature-local specs', () => {
     const dir = specsTree({ 'a/spec.md': SPEC });
     const link = path.join(path.dirname(dir), 'specs-link');
     fs.symlinkSync(dir, link);
+    fs.mkdirSync(path.join(path.dirname(link), 'x'));
     for (const form of [link, `${link}/`, `${link}//`, `${link}/.`, `${link}/./`, `${path.dirname(link)}/x/../specs-link/`]) {
       assert.deepEqual(checkSpecsTree(form, 'specs-link'), ['specs-link exists but is not a directory'], form);
     }
@@ -1216,6 +1217,69 @@ describe('feature-local specs', () => {
     assert.deepEqual(checkSpecsTree(`${dangling}/`, 'dangling'), ['dangling exists but is not a directory']);
     assert.deepEqual(checkSpecsTree(`${dir}/`), [], 'a real directory with a trailing slash is still accepted');
     assert.equal(cli(ROOT, ['--specs', `${link}/`]).status, 1);
+  });
+
+  test('--specs, --root, --profile and --schema judge the input that a linked directory and ".." really select', () => {
+    // near/alias leads to far/deep, so "near/alias/../x" is far/x to the filesystem and near/x once folded.
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-traversal-')));
+    tmpDirs.push(base);
+    const [near, far] = ['near', 'far'].map((name) => path.join(base, name));
+    fs.mkdirSync(path.join(far, 'deep'), { recursive: true });
+    fs.mkdirSync(near);
+    fs.symlinkSync(path.join(far, 'deep'), path.join(near, 'alias'));
+    const main = path.join(ROOT, 'profiles/rcstack-main.yaml');
+    const schema = path.join(ROOT, 'profiles/schema.json');
+    const place = (dir, valid) => {
+      fs.mkdirSync(path.join(dir, 'specs/a'), { recursive: true });
+      if (valid) fs.writeFileSync(path.join(dir, 'specs/a/spec.md'), SPEC);
+      fs.writeFileSync(path.join(dir, 'p.yaml'), valid ? fs.readFileSync(main) : 'broken: [\n');
+      fs.writeFileSync(path.join(dir, 's.json'), valid ? fs.readFileSync(schema) : '{"format":"x"}');
+      if (valid) copyTree(ROOT, path.join(dir, 'repo'));
+      else fs.mkdirSync(path.join(dir, 'repo'));
+    };
+    const run = (dir, cwd) => [
+      ['--specs', `${dir}/specs`],
+      ['--specs', `${dir}/specs/`],
+      ['--profile', `${dir}/p.yaml`],
+      ['--profile', main, '--schema', `${dir}/s.json`],
+      ['--root', `${dir}/repo`, '--slice=1', '--quiet'],
+    ].map((args) => spawnChild(process.execPath, [path.join(ROOT, 'scripts/verify.mjs'), ...args], { encoding: 'utf8', cwd }));
+    const statuses = (dir, cwd) => run(dir, cwd).map((res) => res.status);
+
+    place(near, true);
+    place(far, false);
+    assert.deepEqual(statuses(far), [1, 1, 1, 1, 1], 'the selected inputs are invalid when named directly');
+    assert.deepEqual(statuses(`${near}/alias/..`), [1, 1, 1, 1, 1], 'and when reached through the link');
+    assert.deepEqual(statuses('alias/..', near), [1, 1, 1, 1, 1], 'also from a relative path');
+    assert.match(checkSpecsTree(`${near}/alias/../specs`).join('\n'), /specs\/a\/ has no spec\.md/);
+
+    // The other way round: the folded path is invalid, the selected one is valid.
+    for (const dir of [near, far]) for (const name of ['specs', 'p.yaml', 's.json', 'repo']) fs.rmSync(path.join(dir, name), { recursive: true });
+    place(near, false);
+    place(far, true);
+    for (const res of run(`${near}/alias/..`)) assert.equal(res.status, 0, res.stdout + res.stderr);
+  });
+
+  test('".." through ordinary directories changes nothing, and through a missing one selects nothing', () => {
+    const dir = specsTree({ 'a/spec.md': SPEC });
+    const parent = path.dirname(dir);
+    const main = path.join(ROOT, 'profiles/rcstack-main.yaml');
+    const plain = cli(ROOT, ['--profile', main]);
+    const dotted = cli(ROOT, ['--profile', path.join(ROOT, 'tests') + '/../profiles/./rcstack-main.yaml']);
+    assert.equal(plain.status, 0, plain.stdout);
+    assert.deepEqual([dotted.status, dotted.stdout], [plain.status, plain.stdout]);
+    assert.equal(cli(ROOT, ['--specs', `${dir}/a/..`]).status, 0);
+
+    // A link may still be the last component: ".." after it, not the link itself, is what is resolved.
+    fs.symlinkSync(dir, path.join(parent, 'linked'));
+    assert.deepEqual(checkSpecsTree(`${dir}/../linked`, 'linked'), ['linked exists but is not a directory']);
+
+    assert.match(checkSpecsTree(`${parent}/missing/../specs`).join('\n'), /missing\/\.\.\/specs" cannot be resolved: ENOENT/);
+    for (const args of [['--specs', `${parent}/missing/../specs`], ['--profile', `${ROOT}/missing/../profiles/rcstack-main.yaml`], ['--root', `${ROOT}/missing/..`, '--slice=1']]) {
+      const res = cli(ROOT, args);
+      assert.equal(res.status, 1, args.join(' '));
+      assert.match(res.stdout + res.stderr, /cannot be resolved: ENOENT/, args.join(' '));
+    }
   });
 
   test('judges the shape of the tree, never the prose: any non-empty spec.md is accepted', () => {
