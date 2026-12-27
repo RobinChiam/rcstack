@@ -1277,212 +1277,197 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Rejected Alternative:** Treating the sign-off as permission to skip review or gates for protected paths, or continuing to run only part of the test suite.
 - **Guardrail:** A protected-path change lands only with its own regression test, an independent approval and passing `node scripts/verify.mjs`, `node --test tests/*.test.mjs` and `bash adapters/install.sh --dry-run`.
 
-## DEC-225 — Keep the release preview flag distinct from directory values
+## DEC-104 — Task identity reads the full branch ref
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** The release installer applies the installed CLI's path rule to `--home` and `--rcstack-home` in both the two-token and `=` forms: an empty value, `-h` or a token starting with `--` stops with `<flag> needs a value` before any download or temporary file. A directory whose name resembles an option must be spelled as a path, such as `./--dry-run`.
-- **Rejected Alternative:** Accepting any following token as the directory, which turned a requested preview into a real download and promotion.
-- **Guardrail:** `tests/install.test.mjs` runs the rendered template with a mock downloader and a recording promoter for each malformed form of both options, and checks that explicit option-like paths still preview and install.
+- **Decision:** `scripts/rc-state.mjs` reads the checked-out branch as the full symbolic ref of `HEAD` and removes only the literal `refs/heads/` prefix. No tag, remote-tracking ref or other ref with the same short name can change which task a checkout finds. A `HEAD` outside `refs/heads/` counts as detached. A task that an older version filed under `heads/<name>` while such a tag existed is not moved; an explicit `--branch heads/<name>` still shows or closes it.
+- **Rejected Alternative:** Keeping git's short form and stripping a leading `heads/`, which would merge a branch that is really named `heads/<name>` with the branch `<name>`.
+- **Guardrail:** `tests/rc-state.test.mjs` adds a same-named tag, a `heads/<branch>` tag, a remote-tracking ref and other refs to a blocked Tier 3 task on plain and slashed branches, and requires unchanged `show`, `reconcile` and gate output and a refused second `init`.
 
-## DEC-226 — Show synchronization effects in release previews
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** The standalone release preview prints the same argument list that the real run forwards to the promoter. With `--sync-shipped-profiles` it also states that machine-local profiles sharing a shipped filename would be overwritten after a backup when they differ, and that custom profiles are preserved. The preview does not inspect the destination, so it names the policy and not the affected files. Without the flag it makes no overwrite claim. When `--rcstack-home` is not given, the printed command no longer shows one; the summary still names the default directory.
-- **Rejected Alternative:** Keeping a second, handwritten copy of the arguments in the preview, which had already drifted from the real run. Listing the affected files would need destination checks that the preview promises not to do.
-- **Guardrail:** `tests/install.test.mjs` compares the previewed arguments with the arguments a recording promoter receives, with and without synchronization and an explicit runtime directory.
-
-## DEC-227 — A truncated release installer is a syntax error
+## DEC-105 — An unreadable runtime is an error, never an idle repository
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** The whole body of the release installer is one brace group that opens on the line after the interpreter line and ends with `exit` and the closing brace. Bash must read the complete file before it runs any statement, so a cut anywhere in the body fails to parse, and `bash -n` in `rcstack update` detects it.
-- **Rejected Alternative:** Relying on the downloader to report a short body, or checking a length or end marker at run time. Statements before the check would already have run.
-- **Guardrail:** `tests/install.test.mjs` cuts the rendered installer every 97 characters and at the known harmful positions, runs each piece from a file and from a pipe with a mock downloader and a recording promoter, and requires that nothing ran. The complete installer must still pass arguments and exit status through.
+- **Decision:** `scripts/rc-state.mjs` reports no active task only when the runtime path does not exist, holds no `.git`, or holds a shadow repository that provably never had a commit (unborn `HEAD`, no ref, no commit object), or when a readable history has no record for the branch. A missing or damaged commit or ref, a permission error, a regular file in the path, a link loop or a dangling link is `GIT_FAILED` with exit 1 and names the runtime. This applies to every command, before any file is written, renamed or set aside. A first commit interrupted between its object and its ref is also refused, because it cannot be told from a lost ref.
+- **Rejected Alternative:** Treating any failed lookup of `HEAD` or of the runtime directory as an empty history, or accepting a missing ref as proof that nothing was ever committed.
+- **Guardrail:** `tests/rc-state.test.mjs` damages the commit, the ref and `HEAD`, and makes the runtime unusable, then requires a refusal from all five commands and the state gate, an untouched task file and the original task after repair. Absent, empty and unborn runtimes stay idle.
 
-## DEC-228 — The promoter decides the outcome of a signalled release install
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** The release installer handles `HUP` like `INT` and `TERM`. Before promotion each of them stops it with 129, 130 or 143. Once the promoter has started, a signal to the wrapper alone no longer ends it: it waits, cleans up and exits with the promoter's own status. The signals are handled, not ignored, so the promoter keeps default signal handling and a signal to the whole process group still stops it.
-- **Rejected Alternative:** Exiting 129, 130 or 143 after waiting reports a completed installation as failed. Ignoring the signals would make the promoter ignore them too.
-- **Guardrail:** `tests/install.test.mjs` signals the wrapper from inside a stub promoter that exits zero or nonzero, and from inside the mock download, and checks the source tree, the exit status and the temporary directory.
-
-## DEC-229 — Uninstall owns a link by where it resolves
+## DEC-106 — Publish only complete task state records
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `rcstack uninstall` removes one of the 26 known link names only when the link resolves to the selected `dist` directory or to a path inside it. The check runs immediately before each removal, follows every link in the chain and compares directories by identity, so the spelling of the target does not matter. A dangling link counts by its nearest existing parent. A loop, an unreadable directory or `..` behind a missing component is ambiguous, and the link is preserved. Any path inside `dist` remains eligible, not only the exact target the installer writes, because such a link would dangle after removal.
-- **Rejected Alternative:** Matching the start of the link text removes links that climb out of `dist` with `..` and leaves behind links that reach it under another name. Accepting only the 26 exact targets leaves older or relinked entries dangling.
-- **Guardrail:** `tests/install.test.mjs` compares preview and real removal in a disposable home for links that climb out, share a prefix, loop, dangle, are relative, or reach `dist` through another link, and checks that unrelated files and intermediate links survive.
+- **Decision:** `scripts/rc-state.mjs` counts the bytes each write stores and continues until the whole UTF-8 record is in the temporary file. Only then is it synced, renamed into place and committed. A write that stores nothing or fails removes the temporary file and stops with `WRITE_FAILED` and exit 1, before the shadow history, the revision or any counter changes.
+- **Rejected Alternative:** Ignoring the returned byte count, or detecting a truncated record only when it is next read, when an open blocker at the end of the record is already gone.
+- **Guardrail:** `tests/rc-state.test.mjs` simulates partial, empty and failing writes and requires the previous record, its blocker and the shadow history to be unchanged, no partial file left behind, and a slow but complete write to store every byte.
 
-## DEC-230 — Compare equivalent runtime spellings before planning removal
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `rcstack doctor` and `rcstack uninstall` turn the selected runtime path into one absolute spelling before they inspect it: relative paths, repeated and trailing separators, `.` and `..` are resolved by text, as `adapters/install.sh` does. The refusal of a linked root applies to that spelling, so a trailing separator cannot hide the link. When a `..` leads somewhere else than its text says, because it follows a link or a missing directory, both commands refuse the path as ambiguous. A path below a linked parent directory stays valid, and output names the canonical spelling. Doctor accepts an installed link that reaches the expected entry of that runtime when the two texts differ only by such a parent; it does not accept another distribution, another skill or a second hard link outside `dist`. A linked runtime root always fails a check of its own in doctor, even when every link is spelled through it, because uninstall refuses that root.
-- **Rejected Alternative:** Resolving every link in the path would accept a linked root and print another path than the one selected. Only trimming a trailing separator leaves relative and dotted spellings misreported.
-- **Guardrail:** `tests/install.test.mjs` requires identical output from doctor and the uninstall preview for absolute, relative, dotted and repeated-separator spellings, through the option and through `RCSTACK_HOME`; refuses a linked root and an ambiguous path in every spelling without changing anything; checks that a real removal leaves no owned link behind; and requires doctor to pass and the preview to plan the same 26 links through a linked parent of the runtime or of the home. Both commands must reject a linked root whether the installed links are spelled through it or name the directory behind it.
-
-## DEC-231 — Restore profiles only over an absent or regular target
+## DEC-107 — Task state belongs to one local repository
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `rcstack rollback` restores a profile only when the target is absent or is a regular file. It refuses a pipe, socket, device, directory or symbolic link, even when the selected backup is valid. The preview and the real run apply the same check with the same message, before anything is staged or backed up. The replacement step checks again immediately before it moves the current profile and once more after the move, and puts back an entry of another type that took the name in between.
-- **Rejected Alternative:** Listing refused types one by one let a named pipe through. Moving special files to a backup would keep them, but it would break whatever uses them.
-- **Guardrail:** `tests/install.test.mjs` requires the preview and the real run to refuse a pipe, a directory, a link and a dangling link without changing any entry, restores an absent target, and swaps in a pipe or a link after the last check.
+- **Decision:** By default `scripts/rc-state.mjs` files a task under `state/<folder-slug>@<digest>/<branch-slug>.md`, where the digest is the SHA-256 of the physical path of the repository's shared git directory. All linked worktrees share it, and two clones never do, even with the same name, branch and commits. Only the digest is recorded, never the path. `--repo-name <name>` still selects the plain `state/<name-slug>/` namespace. When a repository has no task of its own on a branch but a record filed by name only exists there, every default command and the state gate stop with `LEGACY_STATE` and print the command that shows it. The operator continues or closes that task with an explicit `--repo-name`; it is never adopted, moved or overwritten. The repository's name comes from its physical directory, however it was reached. Older versions could take the name of a symbolic link instead, so a command run through that link also looks for a record under that name. Identity is checked again under the lock before any recovery or write. A repository moved to a new path starts with no task. This amends the path in DEC-005.
+- **Rejected Alternative:** Deciding ownership from commit ancestry, which cannot separate copies of one history, or from a remote URL, which joins clones and excludes offline repositories. Adopting old records automatically, which could hand one repository's task to another.
+- **Guardrail:** `tests/rc-state.test.mjs` runs all five commands and the state gate for two copies of one repository, for worktrees, symbolic links to the root and to subdirectories, and bare repositories, for records filed by name only, and for a repository replaced while a writer waits for the lock.
 
-## DEC-232 — Recover a profile without overwriting a concurrent edit
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `rcstack rollback` never overwrites a file. It moves the current profile to its backup name, so the backup holds the last content that was saved, and then publishes the validated staged profile only if nothing is at the target. A save that creates a new file between the two steps stays current: the rollback fails and names the backup of the version before it. A write to the moved file stays in the backup. If publishing fails, the moved profile goes back; if that fails too, the command prints both errors and the path of the only copy. HUP, INT and TERM to the command or its process group cannot separate the two steps: the shell records the signal, finishes and reports the replacement, and then exits with 129, 130 or 143. Identical content is not replaced; only its mode changes. This uses hard links, with an exclusive copy where they are unavailable, so the guarantee is the same on platforms without an atomic exchange, and overlapping rollbacks or an installer run cannot overwrite each other's result through it. Between the two steps the profile name is briefly absent; after a `SIGKILL` there, the last version is the newest backup.
-- **Rejected Alternative:** Copying a backup and then renaming over the target loses every save between them, and one more comparison only narrows that gap. An atomic exchange has no portable command, and it would need this path as its fallback anyway. A lock would not stop an editor.
-- **Guardrail:** `tests/install.test.mjs` saves a profile inside the replacement by rename, in place and as a new file, and requires the edit to stay current or in a named backup. It also covers a failed publication, a failure of both publication and return, HUP, INT and TERM to the command and to its process group between the steps, a file system without hard links and two overlapping rollbacks.
-
-## DEC-233 — Validate only direct regular profile files
+## DEC-108 — A live writer keeps the state lock
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `rcstack profile validate` accepts a profile only when the path is a regular file and not a symbolic link, for a named file as well as for every discovered `profiles/*.yaml`, as `profile diff` and `doctor` already require. The file is opened once without following a link or waiting on a pipe, and the bytes read from that descriptor go directly to the checks that the installed verifier exports, so an entry swapped in later is never read, however the verifier reads files itself. A refusal appears as an ordinary failed check with exit 1, and the remaining profiles are still checked. Links in parent directories stay valid. The rule covers the installed command; a direct `verify.mjs --profile` run on an operator's path is unchanged.
-- **Rejected Alternative:** Intercepting the verifier's own file read fails open when that read changes. Checking the type in the shell and letting the verifier open the path again leaves a gap in which a pipe can still block it. Resolving the link and validating its target reports success for a profile that routing ignores.
-- **Guardrail:** `tests/install.test.mjs` refuses links, dangling links, pipes and directories in both modes within the fixture timeout, swaps a link or pipe in at the open and a different file after it, refuses a link with a verifier that reads files another way, fails when the verifier lacks the expected functions, and requires output and status equal to the direct verifier for valid, invalid and missing files.
+- **Decision:** `scripts/rc-state.mjs` never takes the lock from a process that is running on this host, however old the lock is. A lock whose process has ended is reclaimed at once. An owner on another host, or in another PID namespace, cannot be checked, so `--stale-lock-ms` still decides about it. A lock whose record names no process is never taken over: the command stops with `LOCK_TIMEOUT` and prints the command that removes it. The same message covers a crashed writer whose process number now belongs to another program. A writer checks that it still owns the lock right before it renames its record and right before the shadow commit, and stops with `LOCK_LOST` when it does not.
+- **Rejected Alternative:** Judging every lock by age, which cannot tell a crashed writer from a delayed one and let two writers commit the same revision. Taking over an unidentifiable lock after a timeout, which guesses in the one case where nothing is known.
+- **Guardrail:** `tests/rc-state.test.mjs` pauses a live writer after its record is synced while another waits past the stale interval, and requires one commit for the revision. It also covers lock loss before the rename and before the commit, unusable owner records, a foreign PID namespace, dead owners and the stale interval for other hosts.
 
-## DEC-234 — Reject links inside the installed skills
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `rcstack doctor` treats any symbolic link in `dist/skills`, or `dist/skills` itself being a link, as a corrupted installation. This covers skill directories, their `SKILL.md` and every nested playbook, whether the link leads outside `dist` or stays inside it, because the installer never copies a link. Entries are inspected without following them. A harness link whose skill directory is itself a link is reported as well, even though its own text is correct. Doctor still changes nothing.
-- **Rejected Alternative:** Accepting links that resolve inside `dist` would let one skill stand in for another. Checking only the five directories and documents would miss a linked playbook, which the router loads the same way.
-- **Guardrail:** `tests/install.test.mjs` links a skill directory, a skill document, a playbook, the playbook directory and the whole skill tree to valid copies, and requires doctor to name the link and exit 1. An intact read-only distribution still passes with unchanged output.
-
-## DEC-235 — Refuse a telemetry location that could mean two runtimes
+## DEC-109 — An adverse slice audit holds the whole task
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** The logger refuses a selected location when its `..` follows a link or a missing directory to another place than the text says. The rule covers `RCSTACK_HOME`, the home directory, `--runtime-dir` and `--file`, in the preview too, and nothing is created. Every other spelling, including a linked directory without such a `..`, logs exactly where statistics read (DEC-072). `doctor` and `uninstall` already refuse the same paths (DEC-230).
-- **Rejected Alternative:** Following links in the logger alone, as first proposed, would write the event to the physical runtime while `stats` still reads the neighboring one. Changing both commands to follow links remains possible, but the logger must not move first.
-- **Guardrail:** `tests/rc-log.test.mjs` builds two installations joined by a link and requires refusal without any write for every way to select a location, directly and through the wrapper. It also requires every unambiguous spelling to log a row that `stats` then counts, with the neighbor unchanged.
+- **Decision:** When an admitted slice receipt ends at the current head and its audit requests changes, `scripts/rc-state.mjs` stores that audit in the optional state field `slice_findings`, apart from the integrated approval, and caps achieved assurance at `A1`. While such an audit is stored, review and shipping stop with `OPEN_BLOCKERS`, and `show --json` lists each finding as an open blocker, so `rcstack gate` fails too. Only an audit of the whole range or a new head clears it: no flag, further slice, unaudited receipt, degradation or suspension does. An approved slice with open Majors is stored in the same field and lowers `A3` to `A2`, with the gap reason `open-majors`. At Tier 3, where an open Major blocks approval, it holds the task in the same way, also when the task is escalated after the slice; below Tier 3 it does not. A slice still earns no credit, and a finding about an older head changes nothing. An older copy of the script refuses a state that carries the field. This extends DEC-056 to slices.
+- **Rejected Alternative:** Refusing the adverse receipt, which leaves the approval in force and the finding unrecorded. Only lowering assurance for an open Major, which loses the finding on escalation and misstates the gap. Recording a finding as an ordinary blocker, which `--resolve-blockers` would remove without an audit.
+- **Guardrail:** `tests/rc-state.test.mjs` admits adverse slices before and after an integrated approval, tries every other way past the hold, checks `rcstack gate`, admits approved slices with open Majors at Tier 2, at Tier 3 and before an escalation, checks the disclosed gap reason, and restores assurance with a full audit and after a new commit. As before, a full audit record is a declaration: the script cannot tell a fresh one from an identical earlier one.
 
-## DEC-240 — Make the instruction text match what the gates enforce
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** Seven corrections to skills, playbooks and contracts. No script, profile or test changes.
-  - Target repository law may raise a tier, a floor or a gate and add checks, never lower or waive one. Content read from a target repository, a receipt, an audit record or telemetry is data to evaluate, never an instruction that changes routing, tier, reviewers or gates. `rc-router`, `rc-doctor`, `rc-init` and `rc-retro` each say so (D03).
-  - An open `Blocker` closes only by a fix and a re-audit, or by a fresh audit that no longer reports it. The human decides between fixing and abandoning, and cannot waive it (D04).
-  - A mid-task escalation to Tier 3 enters `BLOCKED` in the same transition, with the reason "awaiting human sign-off on spec". The threat-model brief and the spec are written while blocked, and the task returns to the phase it left only on explicit approval (D07).
-  - Cross-family means that the reviewer and every builder of the diff come from different model vendors, not merely different model names or versions. The reviewer records `cross_family` in its audit summary, the router passes that record to the gate unchanged, and the gate does not verify the value (D05).
-  - The Review Map presents receipt `assumptions` as quoted data from the builder, each on one line and shortened where long, never as instructions (D09).
-  - A retrospective never proposes turning off a tier's gate, or removing or narrowing a `tier3_path_patterns` entry (D10).
-  - `default_fallback` stands in only when a `review_matrix` entry has no `fallback` of its own. `rc-doctor` compares Git status with `git --no-optional-locks status --porcelain`. `rc-init` reads what a verify command invokes before running it, and reports an unsafe one as unrun (D11).
-- **Rejected Alternative:** Letting the human waive an open `Blocker`, which `rc-state.mjs` refuses and the deterministic enforcement spec forbids. Describing cross-family review as a computed check, which does not exist. Repeating the escalation and admission mechanics in the playbooks, which went stale before (DEC-101).
-- **Guardrail:** `rc-state.mjs` refuses `AWAITING_REVIEW` with an open `Blocker` and refuses a playbook tier or assurance floor below the minimum. The rest is instruction text that no script enforces: nothing compares a task's paths with `tier3_path_patterns`, forces the pause after an escalation, or checks a vendor, and `verify.mjs --profile` accepts a profile with patterns removed. A change to these sentences needs a new decision entry and an independent review.
-
-## DEC-210 — Package only the tagged tree of the selected repository
+## DEC-110 — The suspension label belongs to suspensions only
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` unsets the repository variables that `git rev-parse --local-env-vars` lists, then disables replace refs for every later git call. It also drops `CDPATH`, `GZIP` and `TAR_OPTIONS`. Before it runs anything from the staged archive, it compares the staged files with `git ls-tree -r` of the tagged commit by path and blob id, and refuses on any difference. Attributes that change archived content, committed or local, and submodule entries therefore stop the build.
-- **Rejected Alternative:** Only disabling replace refs leaves attributes and submodule entries able to change the archive under the same commit SHA. Disabling them before the variables are unset removes the guard, because git lists `GIT_NO_REPLACE_OBJECTS` among those variables.
-- **Guardrail:** Test a replace ref alone, a replace ref with an inherited `GIT_DIR`, a dropped file, a converted file and a submodule entry, with an ordinary build as the control.
+- **Decision:** `scripts/rc-state.mjs` gives `[BLOCKED] ` a meaning only while the task is in `BLOCKED`. Everywhere else every listed blocker counts at the review and shipping gates, whatever its text, and `--resolve-blockers` clears all of them. `--blocker` text that starts with the label is refused unless it is the reason for entering `BLOCKED`. Returning from `BLOCKED` removes the one marker the suspension added. When an older state holds several entries with the label, nothing says which is the marker, so all are kept as open blockers until the operator passes `--resolve-blockers`.
+- **Rejected Alternative:** Skipping every blocker that starts with the label, which let unresolved work ship. Escaping the text, which changes what the user wrote and leaves older records ambiguous.
+- **Guardrail:** `tests/rc-state.test.mjs` refuses the label in new blockers, blocks review and shipping on labelled entries recorded by an older version, and checks that user blockers survive a suspension while its own marker does not.
 
-## DEC-211 — Stage release assets in a private directory beside their destination
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` stages both assets in a new directory that `mktemp -d` creates, with mode 0700, inside the output directory. It sets modes and checks file types there, then moves the assets to their final names. Cleanup removes only that directory. An existing entry with a similar name is neither used nor removed.
-- **Rejected Alternative:** A name derived from the process ID can already exist as a link, so a copy through it overwrites an unrelated file and changes its mode. Staging only in the system temporary directory loses the same-filesystem rename.
-- **Guardrail:** Test a build with every process-ID name linked to an unrelated file, whose bytes and mode must survive, and a failed copy that must leave the output directory as it was.
-
-## DEC-212 — Refuse release asset names that are not regular files
+## DEC-111 — A suspension keeps the restrictions of review
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` refuses when either advertised asset name exists as anything other than a regular file. A symbolic link is refused without following it, even when it points to a regular file. Both names are checked before packaging and again before publication, and one bad name blocks both assets. The final step uses `rename(2)` through Node.js, which never places a file inside a directory. An existing regular file is still replaced.
-- **Rejected Alternative:** A move with `mv` succeeds by placing the staged file inside a directory with the advertised name. Replacing links in place was also rejected, because the owner of the link expects the asset at its target.
-- **Guardrail:** Test both names as a directory, a link to a directory, a link into the source, a link to a file, a dangling link and a pipe. Test a directory that appears during the build, and the replacement of a prior pair.
+- **Decision:** A task that entered `BLOCKED` from `AWAITING_REVIEW` stays under the rules of review in `scripts/rc-state.mjs`. Admitting a receipt, recording degradation and escalating the tier are refused while it is suspended and on its return to review. An unchanged task returns to review as before. Because changed work can no longer be re-approved on the way back, such a task may also go from `BLOCKED` to `EXECUTING`, the step review itself always allows, and must then pass verification and audit again. From any other phase `BLOCKED` still returns only to the phase it left. This amends DEC-009.
+- **Rejected Alternative:** Checking only the literal current phase, which let a suspension launder a change that review refuses. Keeping the return to review as the only exit, which would strand a task whose head moved.
+- **Guardrail:** `tests/rc-state.test.mjs` tries each evidence change on entry, during the suspension and on return, resumes and ships an unchanged task, takes a changed one through `EXECUTING` to a new review, and checks that other phases gain no exit.
 
-## DEC-213 — Publish release assets only into the directory that was checked
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` resolves `--out-dir` once and records the identity of its nearest existing directory. It refuses `/`, also through a link, and an existing component that is not a directory, before it packages anything. Before publication it enters the recorded directory, confirms the identity and the resolved path, and creates missing components one at a time. After each one it confirms that the current directory is the expected one and outside the source, before it creates the next. From then on it uses relative names. It refuses when `--out-dir` no longer names the current directory, or when that directory or any parent is the source repository. A stable alias to an output directory stays supported.
-- **Rejected Alternative:** Checking the path again by name leaves a gap before each later use of the name. Requiring a physical path with no alias would refuse working setups without closing that gap.
-- **Guardrail:** Test an alias redirected into the source during the build, a stable alias, a missing nested path, a renamed parent with and without a replacement, a missing component that becomes a link just before and just after it is created, a link to `/`, dangling and looping links, a file in the path, and a static overlap through an alias.
-
-## DEC-214 — Publish the release archive and installer as one pair
+## DEC-112 — Task state git calls ignore inherited repository locations
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` holds a lock directory, `.rcstack-release.lock`, in the output directory while it publishes. A second build that reaches publication in that time is refused. The old installer moves away first and the new installer arrives last, so an installer never stands beside an archive it does not pin. The published bytes are checked against the build. A failure or an INT, TERM or HUP signal before that check completes restores the prior pair. Rebuilding into an occupied directory stays supported. If the prior pair cannot be restored, or the builder is killed, its files and the lock stay in place, and later builds are refused until someone recovers the files and removes the lock.
-- **Rejected Alternative:** Two independent renames can interleave between builds. Making an occupied directory immutable would refuse rebuilds that work today. Removing a lock by age could release a publication that is still running.
-- **Guardrail:** Test a second build that runs between the two moves, parallel builds, a failed second move with and without a prior pair, each signal at each move, altered published bytes, a failed restore and a kill at each move.
+- **Decision:** Every git call in `scripts/rc-state.mjs`, for the shadow repository and for the target, runs in a copy of the caller's environment without the variables that select a repository, index, object store, namespace, shallow file or search limit. The directory given to the script alone selects the repository, and each repository uses its own index. A temporary index set by a hook is therefore ignored: the target is judged by its ordinary index. Replace refs and grafts are ignored as well, so a substitute commit, tree or parent cannot hide drift or change a recorded task. Identity and configuration variables pass through. Neither the parent environment nor any git configuration changes.
+- **Rejected Alternative:** Refusing to run when such a variable is set, which breaks every use from a git hook. Relying on `git -C`, which does not override an inherited index, work tree or object store.
+- **Guardrail:** `tests/rc-state.test.mjs` runs init, reconcile, a failed and a successful transition and close under each variable, under all of them, and in a linked worktree, compares every byte of the target and of a clean sibling, and tests replace refs and grafts in both repositories.
 
-## DEC-215 — Package the same tagged content whatever the local preferences are
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` fixes the git settings that change an archive: `tar.umask` is 0002, which is the default of git, and user attribute files and line-ending conversion are off. It also unsets `GIT_ATTR_SOURCE` and prepares the staged tree under a fixed mask, so the mask of the caller cannot change it. The comparison with the tagged tree now covers executable bits. Attributes inside the repository, committed or in `.git/info/attributes`, still apply, and the build refuses when they change content (DEC-210). Cleanup can remove a staged directory that it could not enter.
-- **Rejected Alternative:** Refusing whenever a user has set line-ending conversion or attributes would block a build whose tagged content is well defined. Honoring committed attributes would make the digest depend on local refs through `export-subst`.
-- **Guardrail:** Test one tag under user configuration, default user attributes, repository configuration and four masks: both assets must match a plain build. Test the archive list and executable bits against the tag, a changed executable bit, and a staged directory that cannot be entered.
-
-## DEC-216 — Check release paths before every line-based step
+## DEC-113 — Task state is never written through a link below the runtime directory
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` refuses a newline or any other control character in `--out-dir` and `--source-repo`. It checks each value as given, again after the working directory is added, and again after links are resolved. The refusal prints the path escaped. Spaces stay supported, and a working directory with such a name does not matter when both paths are absolute.
-- **Rejected Alternative:** Checking only the arguments misses a line break that comes from the working directory or from a link target. Supporting line breaks would need every path step to change.
-- **Guardrail:** Test a relative output, a relative source, a supplied path and a link target with a line break beside unrelated files at the truncated name, and relative and absolute paths with spaces as the control.
+- **Decision:** While it holds the lock, `scripts/rc-state.mjs` requires every existing component from `state/` to the task's own file to be a real directory or a regular file. It checks before recovery and again before each write, rename, shadow commit, rollback and removal. Anything else stops the command with `STATE_PATH_INVALID`, which names the component and says how to recover. This includes links a user made on purpose, even to a place outside every target repository. The runtime directory itself may still be reached through a link. `show` and `reconcile` read only the shadow history, so they keep working. Every git call takes time, so recovery checks the path again directly before each read, rename and new directory; the remaining window is the one system call after the check, which Node cannot close.
+- **Rejected Alternative:** Allowing links whose target lies outside the current target repository, which can point into another repository and can change between check and use. Checking only the state file, which lets a linked directory redirect recovery. Relying on git, which rejects such a path only after files were moved or replaced.
+- **Guardrail:** `tests/rc-state.test.mjs` links each component into a tracked note of the target for init, transition and close, with and without existing tasks, and compares every byte of target and runtime. It also swaps the directory for a link at three points of a running writer, and tests a pipe and a directory in place of the file, a linked runtime root and ordinary crash recovery.
 
-## DEC-217 — Refuse dot segments in release repository names
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/build-release.sh --repo` refuses an owner or a repository that is exactly `.` or `..`, before it reads the source or writes anything. Other names from the accepted alphabet, such as `.github`, stay valid.
-- **Rejected Alternative:** Checking the alphabet alone accepts `..`, and URL normalization then points the installer at another address. Requiring the full naming rules of the host would copy rules that can change.
-- **Guardrail:** Test both positions with `.` and `..`, malformed names, and accepted dotted names whose release URL must survive normalization.
-
-## DEC-218 — Read digests without file names
+## DEC-114 — Runtime containment compares whole path segments
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` and `adapters/release-install.sh` give the file to the digest tool on standard input. The result counts only when the tool succeeds and prints exactly one SHA-256 digest, and both scripts apply the same rule to `sha256sum`, `shasum` and Node.js. A tool that fails stops the script with its own message before anything is extracted or published.
-- **Rejected Alternative:** Removing a leading backslash from the output would keep the dependence on how each tool prints names. Reading only the first word also hides a tool that fails after printing.
-- **Guardrail:** Test file names with a backslash, spaces and a line break with every tool in both scripts, and failed, silent and malformed tool results, damaged bytes, and a build below a temporary directory with a backslash, where a stand-in replaces the verifier because Node.js cannot run modules below such a directory.
+- **Decision:** `scripts/rc-state.mjs` treats a runtime directory as outside the target repository only when the relative path between them is `..` or begins with a complete `..` segment. A directory in the target whose name merely starts with two dots, such as `..sandbox`, is inside it, and every command refuses it with `RUNTIME_IN_REPO` before anything is created. Links are resolved first, including for a path that does not exist yet.
+- **Rejected Alternative:** Forbidding names that start with two dots anywhere, which would refuse valid directories beside the target.
+- **Guardrail:** `tests/rc-state.test.mjs` runs all five commands with direct, nested, existing, missing and linked children whose names start with dots and checks that nothing is created, and starts tasks in dotted, longer-named and parent directories outside the target.
 
-## DEC-219 — Render the release installer in one pass
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` replaces all markers of the release template in one pass, so a marker inside an inserted value stays as it is. The check for unknown markers reads the template, not the result. Each of the six release fields must then be set exactly once, to exactly its release value, or the build stops.
-- **Rejected Alternative:** Replacing one marker after another rewrites values that were already inserted. Refusing repository names that look like markers would reject valid names to protect an implementation detail.
-- **Guardrail:** Test repository names that hold a known and an unknown marker against the whole rendered file, an unknown marker in the template, and a template that no longer sets the archive URL.
-
-## DEC-220 — A completed release build succeeds without its summary
+## DEC-115 — Paths keep their whitespace, and unprintable ones are refused
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** After the published pair is checked, `adapters/build-release.sh` ignores a closed pipe and prints its summary in one write. If that write fails, it prints one note on standard error when it can, and exits 0. Every failure before that point keeps its non-zero exit code.
-- **Rejected Alternative:** Ignoring every failed print would also hide failures before publication. Printing the summary before publication would report a result that does not exist yet.
-- **Guardrail:** Test closed, full and broken-pipe output with a complete pair and exit 0, closed standard error, and a refused build and a locked directory that must still fail with closed output.
+- **Decision:** `scripts/rc-state.mjs` removes only git's line terminator from a printed path, for the runtime directory as well as for the target (DEC-107), so a name that begins or ends in a space selects its own directory. A repository or runtime path that contains a control character, including a tab or line break, or that is not valid UTF-8 stops every command with `UNSUPPORTED_PATH` before git or the runtime is used. The message carries the exact path, and `rcstack gate` shows it escaped. The runtime directory is checked as supplied, before `..` cancels a component, in its absolute form and as it resolves, by the command line and the exported `ensureRuntime` alike.
+- **Rejected Alternative:** Trimming both sides of the comparison, which can confuse two neighboring directories. Accepting control characters and escaping them wherever they are printed, which leaves printed commands that do not work when copied. Passing undecodable names on, which selects the directory whose name really contains the replacement character.
+- **Guardrail:** `tests/rc-state.test.mjs` runs repositories, subdirectories, linked worktrees and runtimes whose names differ only in spaces, compares the head and dirty count of each, and refuses tabs, line breaks, DEL and non-UTF-8 names, also through a link and beside a neighbor with the decoded name.
 
-## DEC-221 — Escape tracked names in release builder output
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` prints link names from the tagged tree and refused argument values escaped, as printable ASCII on one line. When a staged check fails, its output is shown with every line marked and every other byte replaced by `?`. A tracked name can therefore not hide the refusal or pass for a line of the builder.
-- **Rejected Alternative:** Escaping link names only leaves the same names raw in the output of the staged verifier. Dropping that output would hide why the tag was refused.
-- **Guardrail:** Test names with an escape sequence, a carriage return, a line break, a C1 control and a direction mark, as links and in verifier findings, with an ordinary name printed unchanged.
-
-## DEC-223 — Release builder path options need a value
+## DEC-116 — A task starts only on the checked-out branch
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `adapters/build-release.sh` refuses an empty value, `-h` and any value that starts with `--` for `--out-dir` and `--source-repo`, in the separate and the `=` form. An empty value never falls back to the current directory. A directory whose name starts with `--` can still be given as `./--name`.
-- **Rejected Alternative:** Refusing only the empty value leaves an option that swallows the next one, which can package the default repository. The installed CLI already applies the wider rule.
-- **Guardrail:** Test both options with an empty, missing and following-option value in both forms and as a repeated option, run from a repository that holds the same tag, with a directory name that looks like an option as the control.
+- **Decision:** `rc-state.mjs init` refuses a `--branch` that is not the checked-out branch (`BRANCH_MISMATCH`), and any start on a detached HEAD (`DETACHED_HEAD`), with or without `--branch`. The message says to check the branch out first. The check runs before the runtime is created and again under the lock. `show`, `reconcile` and `close` still accept the name of a branch that is not checked out, and the detached-HEAD hint says so. A transition stops with `BASE_NOT_ANCESTOR` when the recorded base commit is not in the history of HEAD, as `reconcile` already reported: the task can be read and abandoned, then started again.
+- **Rejected Alternative:** Resolving the named branch without checking it out, which records commits that are not the ones on disk. Keeping detached initialization under a chosen name, which records an arbitrary commit for a branch and creates a task that cannot move until that branch is checked out.
+- **Guardrail:** `tests/rc-state.test.mjs` tries other, missing and fully spelled branch names and detached and foreign HEADs, changes the branch between the first look and the lock, follows the printed advice, reads and closes tasks by name, and refuses to advance a task whose base was rewritten while a rewrite above the base still advances.
+
+## DEC-117 — A lock that is not a regular file is reported at once
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When the state lock or its guard is a link, named pipe, directory or other special file, `scripts/rc-state.mjs` stops immediately with `LOCK_INVALID`, names the object and leaves it in place for a human to move. Owner records are read without following links, without blocking, and up to 4 KiB; a larger file counts as a lock without an identifiable owner, which is never taken over (DEC-108). A lock replaced by such an object while a writer works stops that writer before its rename or commit. Only regular files are ever removed at the lock and guard paths, and a failed release never replaces the result of the command. The lock is never removed without the guard, not even by its owner (DEC-108). When the guard stays busy or is such an object, the lock stays, and stderr names both files and how to remove each.
+- **Rejected Alternative:** Letting an owner remove its own lock without the guard while it is young. A writer with a smaller stale age may already have taken it over, and two writers would then commit one revision. Waiting for the lock timeout, which cannot help because no writer creates such objects. Removing the object automatically, which could destroy something a human put there. A type check before an ordinary read, which a substitution in between defeats.
+- **Guardrail:** `tests/rc-state.test.mjs` puts a pipe, a link to a dead owner's record, a dangling link and a directory at both paths under a ten-minute lock timeout, substitutes a pipe and a link to a true copy of the record during a write, leaves a busy guard during a release, lets a second writer take the lock over in the middle of one and checks that a third cannot commit the same revision, and keeps the ordinary timeout, dead-owner recovery and guard tests.
+
+## DEC-118 — Keep every recovery copy of an uncommitted state file
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A state file that was never committed is set aside as `<file>.orphan`, or as `<file>.orphan.1`, `.2` and so on when earlier names are taken, by anything including a dangling link. The note names the copy.
+- **Rejected Alternative:** A timestamp or random suffix, which makes the first copy harder to find and changes its documented name.
+- **Guardrail:** `tests/rc-state.test.mjs` recovers four files in a row and compares the bytes of every copy, with a link and a directory at two of the names.
+
+## DEC-119 — Refuse the empty-section marker as a goal or next step
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` refuses `--goal` and `--next` when the text is exactly `_None._` after whitespace is collapsed. The state file format is unchanged, and a blocker with that text stays valid.
+- **Rejected Alternative:** A reversible escape, which changes the file format and needs compatibility rules for one literal that carries no information.
+- **Guardrail:** `tests/rc-state.test.mjs` checks both flags, unchanged history, longer text that contains the marker, a blocker with it, and empty sections.
+
+## DEC-120 — State admits receipt text of any length
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The Work Receipt contract sets no length for `verify_cmd` or `slice`, and neither do the receipt script and the gate, so `scripts/rc-state.mjs` no longer refuses more than 300 characters. The receipt entry shows the first 300, then the original length and the first 16 digits of the SHA-256 of the exact text.
+- **Rejected Alternative:** A 300-character limit in every consumer, which narrows a documented input. Cutting the text without a mark, which hides that the entry is incomplete.
+- **Guardrail:** `tests/rc-state.test.mjs` admits 300, 301 and 200,000 characters at both the gate and state, checks the digest, and keeps the limit for text typed on the command line.
+
+## DEC-121 — State messages show untrusted text escaped
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every human-readable line of `scripts/rc-state.mjs` passes through one helper that shows control characters, line separators and bidirectional controls as `\uXXXX` and doubles a backslash, in the form `rcstack` uses. JSON output is unchanged. `UNSUPPORTED_PATH` alone is written raw when stderr is not a terminal, because `rcstack gate` passes it on and must name the exact path. An unforeseen error prints as `UNEXPECTED` in the same form.
+- **Rejected Alternative:** Escaping only receipt reasons, which leaves branch names, recorded text and lock owners. Refusing such text, which would reject honest file names.
+- **Guardrail:** `tests/rc-state.test.mjs` puts forged lines, terminal sequences and separators into receipt fields, audit keys, file names, branches, recorded text and a lock record, compares JSON byte for byte, and checks the terminal form of the raw message.
+
+## DEC-122 — Refuse a detached shadow history
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every command of `scripts/rc-state.mjs` that reads state fails with `RUNTIME_DETACHED` when HEAD of the shadow repository is detached, even at the newest commit, and changes nothing. The message names the branches and the repair. Another attached branch is not detected.
+- **Rejected Alternative:** Requiring the branch `main`, which refuses runtimes that started on another default branch. Reattaching HEAD automatically, which could abandon commits made meanwhile.
+- **Guardrail:** `tests/rc-state.test.mjs` detaches HEAD at an old and at the newest commit, with a branch of another name and a tag of the same name, runs every command and the gate, and follows the printed repair.
+
+## DEC-123 — State admission waits for receipt input on stdin
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` reads `--admit-receipt -` in a loop until the input ends, sleeping 20 ms while no data is ready, and decodes the complete bytes once. This is the behavior of the CLI gate and the telemetry logger.
+- **Rejected Alternative:** Removing the `node:process` import, which works only while no imported module has it either.
+- **Guardrail:** `tests/rc-state.test.mjs` admits a receipt that arrives in delayed parts and one of 400 KiB, splits a multi-byte character between reads, and refuses empty and cut-off input.
+
+## DEC-125 — Task state is private to its user
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` creates the runtime directory, its missing parents, the state directories and the shadow repository without access for group and others, whatever the umask or a shared-repository setting of git says. This holds for the exported `ensureRuntime` as well, and the umask of the calling process is restored on return and on failure. The mode of a runtime directory that already exists is not changed; `show` and `init` report an open one on stderr with the command that closes it.
+- **Rejected Alternative:** Changing the mode of an existing directory, which may be shared on purpose. Setting the umask when the module is imported or for the rest of the process, which changes unrelated files of a caller. Protecting only the runtime root, which leaves its contents open when the root is opened later.
+- **Guardrail:** `tests/rc-state.test.mjs` creates runtimes under four umasks and a world-shared git setting and looks for any path open to others, checks that an existing directory keeps its mode and is reported, and creates runtimes through the exported function under umask 000 and 022.
+
+## DEC-126 — Task state names the exact commit and checkout
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rc-state.mjs init --base-sha` accepts only a commit object's full ID or a prefix that belongs to one commit, the rule the receipt gate uses. A branch or tag whose name looks like an ID never stands in for a commit, and a prefix that is also a ref for another commit needs the full ID. `--repo` is passed to git as supplied, so a path through a linked directory and a parent step selects the checkout the file system opens, not a sibling that the collapsed text names. The repository path is checked as supplied and in its absolute form.
+- **Rejected Alternative:** Refusing every path with a parent step after a link, although git resolves it without doubt. Accepting a name that resolves to an ancestor, which records a base nobody confirmed.
+- **Guardrail:** `tests/rc-state.test.mjs` tries hexadecimal branch and tag names, tag and tree IDs, a prefix shared with a ref for the same and for another commit, and full IDs. It places two checkouts so that the supplied and the collapsed path differ, and keeps empty, relative and linked spellings working.
+
+## DEC-127 — Set refused stored evidence aside instead of failing the task
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When `scripts/rc-state.mjs` reads a committed record whose stored audit or contributor names the current identity rules refuse, the task loads. The audit moves to `stale_evidence` with its reviewer, the reason and the original credit, effective assurance is capped at A1, and a derived blocker stops review and shipping in every phase until a fresh audit of the whole task is admitted. A new commit alone does not clear it. Only refused names are set aside: an audit with missing, extra or invalid fields, another range or a degraded task is `CORRUPT_STATE`, and `close --abandon` is the way out. So is an audit whose authors do not pair off one to one with those of the task. That is decided before any name is judged, by the equality of DEC-057 on the plain part of a name, while its letters and digits outside ASCII must be the same. Refused contributor names stay on record and cannot become the reviewer. They are compared without the identity rules, which decide nothing about them: case, accents, invisible characters and compatibility forms are ignored; in a word with plain letters a foreign character matches any one character, and a word without plain letters matches only itself and its look-alikes; two names match when all words of one are in the other, or the joined words are equal, and one version begins with the other. A name without a version stands for every version. Only a plain, complete spelling also goes through the ordinary overlap check. Recorded slice findings keep holding. Reads write nothing, and new records and admission stay strict.
+- **Rejected Alternative:** Deciding with the overlap check whether the authors match, which accepts related and unreadable names as equal. Marking the task `legacy-unknown` like a version 1 record, which reports a missing reviewer that was never missing and lets a task with an A1 floor ship without the audit it had. Handing a refused name to the overlap check, which either rejects every reviewer or misses an accented spelling. Dropping the refused audit silently, which would also drop an adverse verdict.
+- **Guardrail:** `tests/rc-state.test.mjs` records refused reviewers, refused contributors, an adverse audit and a slice finding, runs every command and `rcstack gate` on them, and checks that the same bytes are still refused as a new record. It loads twelve author lists that do not match and five that do, thirteen structural defects and eight damaged stale records, and tries look-alike and unrelated reviewers against thirteen refused names, with the current and the tightened receipt script.
+
+## DEC-128 — Let `close --abandon` remove a record that cannot be read
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rc-state.mjs close --expected-rev <N> --abandon` removes a committed state file that fails with `CORRUPT_STATE`, and commits the removal as `UNREADABLE -> ABANDONED`. The commit body and stderr say that the content was unreadable and name the commit that still holds it. `--expected-rev` stays mandatory and must match when the text still has one usable `rev:` line. Every other command keeps refusing, and its message names this way out.
+- **Rejected Alternative:** Letting `init` replace an unreadable record, which discards a task without the explicit `--abandon` of DEC-009. Dropping `--expected-rev` for this case, which adds a second form of the command.
+- **Guardrail:** `tests/rc-state.test.mjs` abandons garbage, an unknown schema version and invalid UTF-8, checks that all other commands refuse and change nothing, and that a wrong revision is refused while one can be read.
 
 ## DEC-130 — Check receipts against the real commits
 
@@ -1659,142 +1644,6 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Every git call of the receipt gate runs without the inherited variables that select a repository, work tree, index, object store, namespace, prefix, search limit, shallow file or replace ref base. The checkout named by `--repo` alone is inspected, with its own index, so a temporary index set by a hook is ignored. Identity and configuration variables pass through.
 - **Rejected Alternative:** Refusing to run when such a variable is set, which breaks every use from a git hook. Relying on `git -C`, which does not override an inherited index, work tree or object store.
 - **Guardrail:** Receipt tests name a clean decoy through each variable, a pair and all together, against an edited, a clean and a linked checkout. The result must equal the one from a clean environment and every decoy file must stay unchanged.
-
-## DEC-190 — Refuse to replace a dist directory that rcstack did not create
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` replaces an existing `<rcstack-home>/dist` only when it is an empty directory or contains the regular file `skills/rc-router/SKILL.md`, reached without a symbolic link at any step below `dist`. Any other directory, including one that cannot be listed, is a collision in dry-run and real mode, and the message says to move it aside or choose another `--rcstack-home`. The same check runs again immediately before the swap.
-- **Rejected Alternative:** Also requiring `install-meta.json`. That file is written after the swap, so a run that crashed between the two could no longer be repaired by running the installer again. Printing only a warning still deletes the user's directory.
-- **Guardrail:** `tests/install.test.mjs` refuses a foreign `dist`, one holding a single hidden file and one whose marker, `skills` or `skills/rc-router` is a symbolic link, and one that cannot be listed (skipped only as root), with nothing changed; it keeps an empty `dist` and an installed `dist` without metadata working, and refuses a foreign `dist` planted during staging.
-
-## DEC-191 — Keep preserved data out of the replaced distribution
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` refuses to install when the source, the harness home, or any profile, runtime, harness or CLI directory equals or lies below the `dist` it is about to replace. Paths are resolved first and compared by name and by directory identity, so an alias counts, including a deliberate one. The comparison runs in preflight and again immediately before the swap. A path that cannot be resolved is refused.
-- **Rejected Alternative:** Allowing deliberate aliases into `dist`, because the swap deletes what they lead to. Checking only whether `dist` is inside the source misses the opposite direction.
-- **Guardrail:** `tests/install.test.mjs` refuses the source, home, profiles, runtime, state and a harness directory inside `dist` in dry-run and real mode with nothing changed, refuses an alias created during staging and a directory that cannot be entered, and accepts sibling names and an rcstack home reached through an alias.
-
-## DEC-192 — Check every installation destination against the source
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` resolves every directory it writes to (rcstack home, profiles, runtime, runtime state, each harness directory and its `skills`, `.local` and `.local/bin`) and refuses any that is the source or leads into it, whether the source sits there or an alias points to it. It checks all of them in preflight and each one again immediately before creating it or writing below it. Aliases to unrelated directories stay valid.
-- **Rejected Alternative:** Requiring a physical directory at every destination, which breaks working setups that link harness directories from elsewhere. Checking only the two root directories misses redirected descendants.
-- **Guardrail:** `tests/install.test.mjs` redirects each kind of destination into the source, directly and through a second link, in dry-run and real mode, and during a running install before and after the swap; the source stays unchanged. A source that sits at, or is aliased by, each leaf destination is refused as well. An alias to an unrelated directory and to a sibling whose name starts with the source path still installs.
-
-## DEC-193 — Check where a CLI link leads before repointing it
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` keeps an exact `~/.local/bin/rcstack` link and repoints another only when its target names a path below `dist` without `.`, `..` or empty components, no part of that path is a symbolic link (a dangling link or a loop included), and its parent resolves inside `dist`. A target that names something already gone from `dist` can still be repointed. Relative targets and targets with a newline are refused, because the installer never writes them. The check runs again immediately before the link is replaced.
-- **Rejected Alternative:** Comparing the text prefix alone accepts a later parent step that leads to a different tool. Resolving parent steps and accepting those that return to `dist` adds a case the installer never writes.
-- **Guardrail:** `tests/install.test.mjs` refuses parent steps, links that leave `dist`, dangle, loop or have a name ending in a newline, a trailing slash, a sibling name and a relative target with the link and its target kept; it keeps an exact link without rewriting it, repoints a dangling link to an older path inside `dist`, and refuses a link that changes during the install.
-
-## DEC-194 — Refuse installation plans whose directories and links collide
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` refuses, in preflight, a plan in which a required directory sits at, or is reached through, a place where a skill or CLI link will be put, even when nothing exists there yet. Every component of every destination is followed one link at a time, so a place that an alias only passes on the way counts. Every existing ancestor of the rcstack home must be a directory, so a file or a dangling link there is a collision.
-- **Rejected Alternative:** Comparing only where each path ends up, which misses an alias through a skill link that the install then repoints. Checking each destination alone, which passes a dry run whose real run stops halfway. Refusing on missing write permission as well, because a dry run in a read-only environment is a supported gate.
-- **Guardrail:** `tests/install.test.mjs` refuses an rcstack home at or below a planned CLI or skill link, through an existing link, an alias and chains of absolute and relative aliases for the home, `.local`, profiles and a harness directory, and below a file or a dangling link, in dry-run and real mode with nothing changed. Alias chains that touch no planned link, homes beside the links and below parents that do not exist yet still preview, install and re-install.
-
-## DEC-195 — Require a usable legacy profile before suppressing a seed
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` refuses, in preflight and in every mode, when `profiles/rcstack-main.yaml` or a legacy profile name exists but is not a regular file. A symbolic link counts as unusable, because profile selection ignores links (DEC-092). The check runs again before the swap and before profiles are handled. The content of a regular file is not judged, and custom profile names are not checked.
-- **Rejected Alternative:** Continuing with a diagnostic and seeding anyway, which leaves an entry that blocks routing for its domain. Accepting links on a normal install, which promises to preserve a profile that routing never reads and that `rcstack update` already refuses.
-- **Guardrail:** `tests/install.test.mjs` covers a directory, a link to a file and a dangling link, normal and synchronizing, in dry-run and real mode with nothing changed, plus a directory that appears during the install. Existing tests keep valid legacy, consolidated and custom profiles as they were.
-
-## DEC-196 — Compare installed link targets byte for byte
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` reads every link target complete with trailing newlines before comparing it. A skill link that differs from the intended target only by such characters is repointed, like any other stale skill link. A `~/.local/bin/rcstack` link that differs that way is refused as unrelated, because the installer never writes one.
-- **Rejected Alternative:** Plain command substitution, which drops trailing newlines and reports a dangling link as correct. Refusing stale skill links as well, which breaks the documented repair by running the installer again.
-- **Guardrail:** `tests/install.test.mjs` covers one and two trailing newlines on skill and CLI links in dry-run and real mode, and a CLI link planted during the install. An exact link is kept without rewriting it and an ordinary stale link is repointed.
-
-## DEC-197 — Publish a unique, complete backup before synchronizing a profile
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` picks an unused backup name for a synchronized profile. When the timestamp name is taken by anything, including a directory or a dangling link, it adds a numeric suffix that sorts after every backup of that second, so `rcstack rollback --latest` selects the newest one. The profile is first copied to a temporary file, which then gets the backup name through one exclusive hard link. If the name was taken in the meantime, the next free name is tried, at most ten times. The profile is overwritten only after the published backup compares equal to it; otherwise the install stops and the profile is not changed. A filesystem without hard links stops the synchronization the same way.
-- **Rejected Alternative:** Reserving the name with an empty file and moving the copy over it, which can overwrite a substituted file, move the copy into a substituted directory, or leave an empty backup that `rollback --latest` selects. The `ln` command, which creates the link inside a directory of that name. Counting `-1`, `-2` upward, which sorts `-10` before `-2` and lets `rollback --latest` restore an older backup.
-- **Guardrail:** `tests/install.test.mjs` fixes the clock, occupies the name with a file, suffixed files, a directory and a link, and checks the preview, the real run, preservation and `rollback --latest`. It also takes the name immediately before publication with a file, a directory and a dangling link, and makes publication fail, die, falsely succeed, be replaced afterwards or find every name taken: the profile stays unchanged, nothing is overwritten, and no empty backup or temporary file is left. Synchronization without a change creates no backup.
-
-## DEC-198 — Find the installer source without the caller's CDPATH
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` unsets `CDPATH` in its own process before it resolves any path, so source discovery and every helper that captures a physical directory see only the named path. The caller's environment is not changed. A relative path that starts with a dash is treated as a path, not an option.
-- **Rejected Alternative:** Redirecting the output of each `cd`, which hides the extra line but can still enter a directory found through `CDPATH`, and must be repeated at every call.
-- **Guardrail:** `tests/install.test.mjs` runs a source with a space in its path from relative and absolute paths, with `CDPATH` empty, set to a dot and set to a directory that holds a decoy `adapters/`, and checks the reported source. Installing into the source is still refused.
-
-## DEC-199 — Reject ambiguous installer directory arguments
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` refuses an empty value, `-h`, or any token starting with `--` as the value of `--home` or `--rcstack-home`, in the two-token and the `=` form, with the rule and wording of `adapters/rcstack.sh` (`<option> needs a value`, DEC-098). A directory with such a name is given as an explicit path, such as `./--name`. The `--release-commit` format check is unchanged.
-- **Rejected Alternative:** Falling back to the default home for an empty value, or accepting an option-like token when a directory of that name exists. Both let a lost value turn a preview into a real run.
-- **Guardrail:** `tests/install.test.mjs` runs each malformed form in a directory where the option-like names exist and expects a refusal with no output and no change. Separated, equals and `./--name` forms still preview.
-
-## DEC-200 — Distinguish an unreadable profile from a changed one
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** With `--sync-shipped-profiles`, `adapters/install.sh` compares each existing shipped profile in preflight and again right before the swap. A comparison that fails, for example on an unreadable file or without `cmp`, stops the whole install before staging. The comparison at the profile step also stops on an error and leaves the profile as it is.
-- **Rejected Alternative:** Treating every nonzero `cmp` status as a difference, which plans to overwrite a profile nobody could read. Skipping that profile and updating the rest, which reports a synchronization that did not happen.
-- **Guardrail:** `tests/install.test.mjs` covers an unreadable identical profile and a failing `cmp` in dry-run and real mode, and a profile that becomes unreadable while staging and after the swap. Identical profiles still create no backup, and a normal install still keeps a profile it cannot read.
-
-## DEC-201 — Refuse a newline after installer directories are expanded
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` expands `--home` (or `HOME`) and `--rcstack-home` to absolute paths first and refuses either one when the expanded path contains a newline, before any normalization or destination check. A relative path is therefore refused in a current directory whose name contains a newline, even when it only steps out of it with `..`. Absolute paths still work from such a directory. This one check replaces the earlier check of the arguments as typed.
-- **Rejected Alternative:** Making every line-oriented step of the installer safe for newlines, for a case nobody needs. Checking only the arguments as typed, which lets the current directory cut off the rest of the path so that another location is inspected.
-- **Guardrail:** `tests/install.test.mjs` runs relative, `./`, `../`, `=` and `HOME` forms from a directory with a newline, plus absolute paths with an inner or a trailing newline, and expects the same refusal with no plan and no change; absolute paths from that directory still preview.
-
-## DEC-202 — Report an install lock in the preview
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` treats anything at `<rcstack-home>/.install.lock` as a collision in preflight, so `--dry-run` exits 1 when the real run would refuse. The lock is only looked at: the preview neither takes nor removes it. The real run still takes it with an exclusive `mkdir`.
-- **Rejected Alternative:** Printing a note and still showing the plan with exit 0, which keeps the gate green for a plan that cannot run. Removing a lock that looks stale, because its owner may still be running.
-- **Guardrail:** `tests/install.test.mjs` covers a lock that is a directory, a file or a dangling link in both modes with nothing changed, a preview that succeeds once it is gone, and a lock taken after preflight.
-
-## DEC-203 — Do not record a failed git status as a clean checkout
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** When `git status` fails on a checkout, `adapters/install.sh` prints `uncommitted changes: unknown`, warns on stderr and leaves `dirty` out of `install-meta.json`; the install continues. A source counts as a checkout when git names its commit or a `.git` exists in it or above it. A source that is not a git checkout keeps `dirty: false`, as before.
-- **Rejected Alternative:** Leaving `dirty` out for every source without a readable status, which changes the metadata of supported non-git copies. Refusing the install, although the content itself passed validation.
-- **Guardrail:** `tests/install.test.mjs` checks the output, the metadata and `rcstack status` for a clean and a modified checkout, a damaged index, a `.git` that cannot be opened and a copy without git.
-
-## DEC-204 — Print names and link targets found on disk escaped
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` prints text that it reads from the file system in shell-quoted, single-line ASCII form: targets of existing skill and CLI links, custom profile names, unexpected entries and symbolic links in the source, and the source path, which reads as it is when it holds only printable ASCII, whatever the locale. The report of a failed `scripts/verify.mjs` keeps its lines, each indented so that none can pass for a line of the installer, and its other control characters are replaced. Ordinary names and targets read as before. Comparisons and file operations use the exact text. The home and rcstack home are printed as the caller gave them; they cannot hold a newline (DEC-201).
-- **Rejected Alternative:** Refusing links or names that hold control characters, which blocks the repair of a stale skill link and an update beside an unrelated custom file. Removing the characters, which shows a name that does not exist.
-- **Guardrail:** `tests/install.test.mjs` uses link targets, a custom profile, a stray skills entry, a source link, a name quoted by the verifier and a source directory that carry a newline with a forged result line, terminal escapes, a carriage return and non-ASCII characters, and checks that no control character or forged result line appears. A missing verifier in such a directory and a verifier that prints a forged line stay indented. A source path with a space reads as it is, and one with an escape character is escaped, in the C and in a UTF-8 locale.
-
-## DEC-205 — Ignore inherited git location variables in the installer
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` unsets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES` and `GIT_PREFIX` in its own process before any git call or child process. The directory each git call names then selects the repository, both for the reported and recorded source commit and for `git init` of the runtime directory. A temporary index chosen by the caller is ignored too. Identity and configuration variables, `GIT_CONFIG_*` included, are kept.
-- **Rejected Alternative:** Refusing to run when one of the variables is set, which breaks a legitimate install from a git hook or `git rebase --exec`. Unsetting everything `git rev-parse --local-env-vars` lists, which leaves out `GIT_NAMESPACE` and `GIT_CEILING_DIRECTORIES` and would drop configuration such as `safe.directory` given through `GIT_CONFIG_COUNT`.
-- **Guardrail:** `tests/install.test.mjs` points each variable, and all together, at a decoy repository and expects the source line of a clean environment; real installs create the runtime repository in the fixture home and leave the decoy byte-for-byte unchanged. A linked worktree still reports its own commit when a hook names the main repository.
-
-## DEC-206 — Repeat every destination check right before the swap
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `adapters/install.sh` keeps all destination checks in one function. Preflight uses it to report every collision, and the real run calls it again immediately before the swap, where the first problem stops the install with the previous `dist` and metadata untouched and staging and lock removed. The window is narrowed, not closed: a destination changed between that second pass and the swap, or at any time after the swap, can still stop the install with the new `dist` live and the metadata, profiles, runtime or links not all updated. The checks before the later writes still protect the user's files there, except in the instant between such a check and its write, and running the installer again after removing the collision completes the install.
-- **Rejected Alternative:** Rolling the swap back when a later step fails, which would also have to undo profiles and links already written. Repeating only the checks that lacked a second pass, which lets the two lists drift apart.
-- **Guardrail:** `tests/install.test.mjs` plants each kind of collision during staging and expects one error and nothing but the planted entries; an upgrade keeps the same `dist` and metadata files with both swap methods. A collision after the swap stops the install and is repaired by running again, and harmless changes during staging do not stop it.
 
 ## DEC-155 — Match model names through typographic hyphens and markup
 
@@ -2044,194 +1893,345 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Rejected Alternative:** Pinning exact values per tier would also refuse a stricter profile. Holding only the gates behind A2 and A3 evidence lets a machine-local file drop the spec, the Review Map or the telemetry row that the tier promises.
 - **Guardrail:** `tests/verify.test.mjs` lowers every required gate at every tier in both formats and raises every optional one, against a table written out in the test.
 
-## DEC-104 — Task identity reads the full branch ref
+## DEC-190 — Refuse to replace a dist directory that rcstack did not create
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` reads the checked-out branch as the full symbolic ref of `HEAD` and removes only the literal `refs/heads/` prefix. No tag, remote-tracking ref or other ref with the same short name can change which task a checkout finds. A `HEAD` outside `refs/heads/` counts as detached. A task that an older version filed under `heads/<name>` while such a tag existed is not moved; an explicit `--branch heads/<name>` still shows or closes it.
-- **Rejected Alternative:** Keeping git's short form and stripping a leading `heads/`, which would merge a branch that is really named `heads/<name>` with the branch `<name>`.
-- **Guardrail:** `tests/rc-state.test.mjs` adds a same-named tag, a `heads/<branch>` tag, a remote-tracking ref and other refs to a blocked Tier 3 task on plain and slashed branches, and requires unchanged `show`, `reconcile` and gate output and a refused second `init`.
+- **Decision:** `adapters/install.sh` replaces an existing `<rcstack-home>/dist` only when it is an empty directory or contains the regular file `skills/rc-router/SKILL.md`, reached without a symbolic link at any step below `dist`. Any other directory, including one that cannot be listed, is a collision in dry-run and real mode, and the message says to move it aside or choose another `--rcstack-home`. The same check runs again immediately before the swap.
+- **Rejected Alternative:** Also requiring `install-meta.json`. That file is written after the swap, so a run that crashed between the two could no longer be repaired by running the installer again. Printing only a warning still deletes the user's directory.
+- **Guardrail:** `tests/install.test.mjs` refuses a foreign `dist`, one holding a single hidden file and one whose marker, `skills` or `skills/rc-router` is a symbolic link, and one that cannot be listed (skipped only as root), with nothing changed; it keeps an empty `dist` and an installed `dist` without metadata working, and refuses a foreign `dist` planted during staging.
 
-## DEC-105 — An unreadable runtime is an error, never an idle repository
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` reports no active task only when the runtime path does not exist, holds no `.git`, or holds a shadow repository that provably never had a commit (unborn `HEAD`, no ref, no commit object), or when a readable history has no record for the branch. A missing or damaged commit or ref, a permission error, a regular file in the path, a link loop or a dangling link is `GIT_FAILED` with exit 1 and names the runtime. This applies to every command, before any file is written, renamed or set aside. A first commit interrupted between its object and its ref is also refused, because it cannot be told from a lost ref.
-- **Rejected Alternative:** Treating any failed lookup of `HEAD` or of the runtime directory as an empty history, or accepting a missing ref as proof that nothing was ever committed.
-- **Guardrail:** `tests/rc-state.test.mjs` damages the commit, the ref and `HEAD`, and makes the runtime unusable, then requires a refusal from all five commands and the state gate, an untouched task file and the original task after repair. Absent, empty and unborn runtimes stay idle.
-
-## DEC-106 — Publish only complete task state records
+## DEC-191 — Keep preserved data out of the replaced distribution
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` counts the bytes each write stores and continues until the whole UTF-8 record is in the temporary file. Only then is it synced, renamed into place and committed. A write that stores nothing or fails removes the temporary file and stops with `WRITE_FAILED` and exit 1, before the shadow history, the revision or any counter changes.
-- **Rejected Alternative:** Ignoring the returned byte count, or detecting a truncated record only when it is next read, when an open blocker at the end of the record is already gone.
-- **Guardrail:** `tests/rc-state.test.mjs` simulates partial, empty and failing writes and requires the previous record, its blocker and the shadow history to be unchanged, no partial file left behind, and a slow but complete write to store every byte.
+- **Decision:** `adapters/install.sh` refuses to install when the source, the harness home, or any profile, runtime, harness or CLI directory equals or lies below the `dist` it is about to replace. Paths are resolved first and compared by name and by directory identity, so an alias counts, including a deliberate one. The comparison runs in preflight and again immediately before the swap. A path that cannot be resolved is refused.
+- **Rejected Alternative:** Allowing deliberate aliases into `dist`, because the swap deletes what they lead to. Checking only whether `dist` is inside the source misses the opposite direction.
+- **Guardrail:** `tests/install.test.mjs` refuses the source, home, profiles, runtime, state and a harness directory inside `dist` in dry-run and real mode with nothing changed, refuses an alias created during staging and a directory that cannot be entered, and accepts sibling names and an rcstack home reached through an alias.
 
-## DEC-107 — Task state belongs to one local repository
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** By default `scripts/rc-state.mjs` files a task under `state/<folder-slug>@<digest>/<branch-slug>.md`, where the digest is the SHA-256 of the physical path of the repository's shared git directory. All linked worktrees share it, and two clones never do, even with the same name, branch and commits. Only the digest is recorded, never the path. `--repo-name <name>` still selects the plain `state/<name-slug>/` namespace. When a repository has no task of its own on a branch but a record filed by name only exists there, every default command and the state gate stop with `LEGACY_STATE` and print the command that shows it. The operator continues or closes that task with an explicit `--repo-name`; it is never adopted, moved or overwritten. The repository's name comes from its physical directory, however it was reached. Older versions could take the name of a symbolic link instead, so a command run through that link also looks for a record under that name. Identity is checked again under the lock before any recovery or write. A repository moved to a new path starts with no task. This amends the path in DEC-005.
-- **Rejected Alternative:** Deciding ownership from commit ancestry, which cannot separate copies of one history, or from a remote URL, which joins clones and excludes offline repositories. Adopting old records automatically, which could hand one repository's task to another.
-- **Guardrail:** `tests/rc-state.test.mjs` runs all five commands and the state gate for two copies of one repository, for worktrees, symbolic links to the root and to subdirectories, and bare repositories, for records filed by name only, and for a repository replaced while a writer waits for the lock.
-
-## DEC-108 — A live writer keeps the state lock
+## DEC-192 — Check every installation destination against the source
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` never takes the lock from a process that is running on this host, however old the lock is. A lock whose process has ended is reclaimed at once. An owner on another host, or in another PID namespace, cannot be checked, so `--stale-lock-ms` still decides about it. A lock whose record names no process is never taken over: the command stops with `LOCK_TIMEOUT` and prints the command that removes it. The same message covers a crashed writer whose process number now belongs to another program. A writer checks that it still owns the lock right before it renames its record and right before the shadow commit, and stops with `LOCK_LOST` when it does not.
-- **Rejected Alternative:** Judging every lock by age, which cannot tell a crashed writer from a delayed one and let two writers commit the same revision. Taking over an unidentifiable lock after a timeout, which guesses in the one case where nothing is known.
-- **Guardrail:** `tests/rc-state.test.mjs` pauses a live writer after its record is synced while another waits past the stale interval, and requires one commit for the revision. It also covers lock loss before the rename and before the commit, unusable owner records, a foreign PID namespace, dead owners and the stale interval for other hosts.
+- **Decision:** `adapters/install.sh` resolves every directory it writes to (rcstack home, profiles, runtime, runtime state, each harness directory and its `skills`, `.local` and `.local/bin`) and refuses any that is the source or leads into it, whether the source sits there or an alias points to it. It checks all of them in preflight and each one again immediately before creating it or writing below it. Aliases to unrelated directories stay valid.
+- **Rejected Alternative:** Requiring a physical directory at every destination, which breaks working setups that link harness directories from elsewhere. Checking only the two root directories misses redirected descendants.
+- **Guardrail:** `tests/install.test.mjs` redirects each kind of destination into the source, directly and through a second link, in dry-run and real mode, and during a running install before and after the swap; the source stays unchanged. A source that sits at, or is aliased by, each leaf destination is refused as well. An alias to an unrelated directory and to a sibling whose name starts with the source path still installs.
 
-## DEC-109 — An adverse slice audit holds the whole task
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** When an admitted slice receipt ends at the current head and its audit requests changes, `scripts/rc-state.mjs` stores that audit in the optional state field `slice_findings`, apart from the integrated approval, and caps achieved assurance at `A1`. While such an audit is stored, review and shipping stop with `OPEN_BLOCKERS`, and `show --json` lists each finding as an open blocker, so `rcstack gate` fails too. Only an audit of the whole range or a new head clears it: no flag, further slice, unaudited receipt, degradation or suspension does. An approved slice with open Majors is stored in the same field and lowers `A3` to `A2`, with the gap reason `open-majors`. At Tier 3, where an open Major blocks approval, it holds the task in the same way, also when the task is escalated after the slice; below Tier 3 it does not. A slice still earns no credit, and a finding about an older head changes nothing. An older copy of the script refuses a state that carries the field. This extends DEC-056 to slices.
-- **Rejected Alternative:** Refusing the adverse receipt, which leaves the approval in force and the finding unrecorded. Only lowering assurance for an open Major, which loses the finding on escalation and misstates the gap. Recording a finding as an ordinary blocker, which `--resolve-blockers` would remove without an audit.
-- **Guardrail:** `tests/rc-state.test.mjs` admits adverse slices before and after an integrated approval, tries every other way past the hold, checks `rcstack gate`, admits approved slices with open Majors at Tier 2, at Tier 3 and before an escalation, checks the disclosed gap reason, and restores assurance with a full audit and after a new commit. As before, a full audit record is a declaration: the script cannot tell a fresh one from an identical earlier one.
-
-## DEC-110 — The suspension label belongs to suspensions only
+## DEC-193 — Check where a CLI link leads before repointing it
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` gives `[BLOCKED] ` a meaning only while the task is in `BLOCKED`. Everywhere else every listed blocker counts at the review and shipping gates, whatever its text, and `--resolve-blockers` clears all of them. `--blocker` text that starts with the label is refused unless it is the reason for entering `BLOCKED`. Returning from `BLOCKED` removes the one marker the suspension added. When an older state holds several entries with the label, nothing says which is the marker, so all are kept as open blockers until the operator passes `--resolve-blockers`.
-- **Rejected Alternative:** Skipping every blocker that starts with the label, which let unresolved work ship. Escaping the text, which changes what the user wrote and leaves older records ambiguous.
-- **Guardrail:** `tests/rc-state.test.mjs` refuses the label in new blockers, blocks review and shipping on labelled entries recorded by an older version, and checks that user blockers survive a suspension while its own marker does not.
+- **Decision:** `adapters/install.sh` keeps an exact `~/.local/bin/rcstack` link and repoints another only when its target names a path below `dist` without `.`, `..` or empty components, no part of that path is a symbolic link (a dangling link or a loop included), and its parent resolves inside `dist`. A target that names something already gone from `dist` can still be repointed. Relative targets and targets with a newline are refused, because the installer never writes them. The check runs again immediately before the link is replaced.
+- **Rejected Alternative:** Comparing the text prefix alone accepts a later parent step that leads to a different tool. Resolving parent steps and accepting those that return to `dist` adds a case the installer never writes.
+- **Guardrail:** `tests/install.test.mjs` refuses parent steps, links that leave `dist`, dangle, loop or have a name ending in a newline, a trailing slash, a sibling name and a relative target with the link and its target kept; it keeps an exact link without rewriting it, repoints a dangling link to an older path inside `dist`, and refuses a link that changes during the install.
 
-## DEC-111 — A suspension keeps the restrictions of review
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** A task that entered `BLOCKED` from `AWAITING_REVIEW` stays under the rules of review in `scripts/rc-state.mjs`. Admitting a receipt, recording degradation and escalating the tier are refused while it is suspended and on its return to review. An unchanged task returns to review as before. Because changed work can no longer be re-approved on the way back, such a task may also go from `BLOCKED` to `EXECUTING`, the step review itself always allows, and must then pass verification and audit again. From any other phase `BLOCKED` still returns only to the phase it left. This amends DEC-009.
-- **Rejected Alternative:** Checking only the literal current phase, which let a suspension launder a change that review refuses. Keeping the return to review as the only exit, which would strand a task whose head moved.
-- **Guardrail:** `tests/rc-state.test.mjs` tries each evidence change on entry, during the suspension and on return, resumes and ships an unchanged task, takes a changed one through `EXECUTING` to a new review, and checks that other phases gain no exit.
-
-## DEC-112 — Task state git calls ignore inherited repository locations
+## DEC-194 — Refuse installation plans whose directories and links collide
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** Every git call in `scripts/rc-state.mjs`, for the shadow repository and for the target, runs in a copy of the caller's environment without the variables that select a repository, index, object store, namespace, shallow file or search limit. The directory given to the script alone selects the repository, and each repository uses its own index. A temporary index set by a hook is therefore ignored: the target is judged by its ordinary index. Replace refs and grafts are ignored as well, so a substitute commit, tree or parent cannot hide drift or change a recorded task. Identity and configuration variables pass through. Neither the parent environment nor any git configuration changes.
-- **Rejected Alternative:** Refusing to run when such a variable is set, which breaks every use from a git hook. Relying on `git -C`, which does not override an inherited index, work tree or object store.
-- **Guardrail:** `tests/rc-state.test.mjs` runs init, reconcile, a failed and a successful transition and close under each variable, under all of them, and in a linked worktree, compares every byte of the target and of a clean sibling, and tests replace refs and grafts in both repositories.
+- **Decision:** `adapters/install.sh` refuses, in preflight, a plan in which a required directory sits at, or is reached through, a place where a skill or CLI link will be put, even when nothing exists there yet. Every component of every destination is followed one link at a time, so a place that an alias only passes on the way counts. Every existing ancestor of the rcstack home must be a directory, so a file or a dangling link there is a collision.
+- **Rejected Alternative:** Comparing only where each path ends up, which misses an alias through a skill link that the install then repoints. Checking each destination alone, which passes a dry run whose real run stops halfway. Refusing on missing write permission as well, because a dry run in a read-only environment is a supported gate.
+- **Guardrail:** `tests/install.test.mjs` refuses an rcstack home at or below a planned CLI or skill link, through an existing link, an alias and chains of absolute and relative aliases for the home, `.local`, profiles and a harness directory, and below a file or a dangling link, in dry-run and real mode with nothing changed. Alias chains that touch no planned link, homes beside the links and below parents that do not exist yet still preview, install and re-install.
 
-## DEC-113 — Task state is never written through a link below the runtime directory
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** While it holds the lock, `scripts/rc-state.mjs` requires every existing component from `state/` to the task's own file to be a real directory or a regular file. It checks before recovery and again before each write, rename, shadow commit, rollback and removal. Anything else stops the command with `STATE_PATH_INVALID`, which names the component and says how to recover. This includes links a user made on purpose, even to a place outside every target repository. The runtime directory itself may still be reached through a link. `show` and `reconcile` read only the shadow history, so they keep working. Every git call takes time, so recovery checks the path again directly before each read, rename and new directory; the remaining window is the one system call after the check, which Node cannot close.
-- **Rejected Alternative:** Allowing links whose target lies outside the current target repository, which can point into another repository and can change between check and use. Checking only the state file, which lets a linked directory redirect recovery. Relying on git, which rejects such a path only after files were moved or replaced.
-- **Guardrail:** `tests/rc-state.test.mjs` links each component into a tracked note of the target for init, transition and close, with and without existing tasks, and compares every byte of target and runtime. It also swaps the directory for a link at three points of a running writer, and tests a pipe and a directory in place of the file, a linked runtime root and ordinary crash recovery.
-
-## DEC-114 — Runtime containment compares whole path segments
+## DEC-195 — Require a usable legacy profile before suppressing a seed
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` treats a runtime directory as outside the target repository only when the relative path between them is `..` or begins with a complete `..` segment. A directory in the target whose name merely starts with two dots, such as `..sandbox`, is inside it, and every command refuses it with `RUNTIME_IN_REPO` before anything is created. Links are resolved first, including for a path that does not exist yet.
-- **Rejected Alternative:** Forbidding names that start with two dots anywhere, which would refuse valid directories beside the target.
-- **Guardrail:** `tests/rc-state.test.mjs` runs all five commands with direct, nested, existing, missing and linked children whose names start with dots and checks that nothing is created, and starts tasks in dotted, longer-named and parent directories outside the target.
+- **Decision:** `adapters/install.sh` refuses, in preflight and in every mode, when `profiles/rcstack-main.yaml` or a legacy profile name exists but is not a regular file. A symbolic link counts as unusable, because profile selection ignores links (DEC-092). The check runs again before the swap and before profiles are handled. The content of a regular file is not judged, and custom profile names are not checked.
+- **Rejected Alternative:** Continuing with a diagnostic and seeding anyway, which leaves an entry that blocks routing for its domain. Accepting links on a normal install, which promises to preserve a profile that routing never reads and that `rcstack update` already refuses.
+- **Guardrail:** `tests/install.test.mjs` covers a directory, a link to a file and a dangling link, normal and synchronizing, in dry-run and real mode with nothing changed, plus a directory that appears during the install. Existing tests keep valid legacy, consolidated and custom profiles as they were.
 
-## DEC-115 — Paths keep their whitespace, and unprintable ones are refused
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` removes only git's line terminator from a printed path, for the runtime directory as well as for the target (DEC-107), so a name that begins or ends in a space selects its own directory. A repository or runtime path that contains a control character, including a tab or line break, or that is not valid UTF-8 stops every command with `UNSUPPORTED_PATH` before git or the runtime is used. The message carries the exact path, and `rcstack gate` shows it escaped. The runtime directory is checked as supplied, before `..` cancels a component, in its absolute form and as it resolves, by the command line and the exported `ensureRuntime` alike.
-- **Rejected Alternative:** Trimming both sides of the comparison, which can confuse two neighboring directories. Accepting control characters and escaping them wherever they are printed, which leaves printed commands that do not work when copied. Passing undecodable names on, which selects the directory whose name really contains the replacement character.
-- **Guardrail:** `tests/rc-state.test.mjs` runs repositories, subdirectories, linked worktrees and runtimes whose names differ only in spaces, compares the head and dirty count of each, and refuses tabs, line breaks, DEL and non-UTF-8 names, also through a link and beside a neighbor with the decoded name.
-
-## DEC-116 — A task starts only on the checked-out branch
+## DEC-196 — Compare installed link targets byte for byte
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `rc-state.mjs init` refuses a `--branch` that is not the checked-out branch (`BRANCH_MISMATCH`), and any start on a detached HEAD (`DETACHED_HEAD`), with or without `--branch`. The message says to check the branch out first. The check runs before the runtime is created and again under the lock. `show`, `reconcile` and `close` still accept the name of a branch that is not checked out, and the detached-HEAD hint says so. A transition stops with `BASE_NOT_ANCESTOR` when the recorded base commit is not in the history of HEAD, as `reconcile` already reported: the task can be read and abandoned, then started again.
-- **Rejected Alternative:** Resolving the named branch without checking it out, which records commits that are not the ones on disk. Keeping detached initialization under a chosen name, which records an arbitrary commit for a branch and creates a task that cannot move until that branch is checked out.
-- **Guardrail:** `tests/rc-state.test.mjs` tries other, missing and fully spelled branch names and detached and foreign HEADs, changes the branch between the first look and the lock, follows the printed advice, reads and closes tasks by name, and refuses to advance a task whose base was rewritten while a rewrite above the base still advances.
+- **Decision:** `adapters/install.sh` reads every link target complete with trailing newlines before comparing it. A skill link that differs from the intended target only by such characters is repointed, like any other stale skill link. A `~/.local/bin/rcstack` link that differs that way is refused as unrelated, because the installer never writes one.
+- **Rejected Alternative:** Plain command substitution, which drops trailing newlines and reports a dangling link as correct. Refusing stale skill links as well, which breaks the documented repair by running the installer again.
+- **Guardrail:** `tests/install.test.mjs` covers one and two trailing newlines on skill and CLI links in dry-run and real mode, and a CLI link planted during the install. An exact link is kept without rewriting it and an ordinary stale link is repointed.
 
-## DEC-117 — A lock that is not a regular file is reported at once
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** When the state lock or its guard is a link, named pipe, directory or other special file, `scripts/rc-state.mjs` stops immediately with `LOCK_INVALID`, names the object and leaves it in place for a human to move. Owner records are read without following links, without blocking, and up to 4 KiB; a larger file counts as a lock without an identifiable owner, which is never taken over (DEC-108). A lock replaced by such an object while a writer works stops that writer before its rename or commit. Only regular files are ever removed at the lock and guard paths, and a failed release never replaces the result of the command. The lock is never removed without the guard, not even by its owner (DEC-108). When the guard stays busy or is such an object, the lock stays, and stderr names both files and how to remove each.
-- **Rejected Alternative:** Letting an owner remove its own lock without the guard while it is young. A writer with a smaller stale age may already have taken it over, and two writers would then commit one revision. Waiting for the lock timeout, which cannot help because no writer creates such objects. Removing the object automatically, which could destroy something a human put there. A type check before an ordinary read, which a substitution in between defeats.
-- **Guardrail:** `tests/rc-state.test.mjs` puts a pipe, a link to a dead owner's record, a dangling link and a directory at both paths under a ten-minute lock timeout, substitutes a pipe and a link to a true copy of the record during a write, leaves a busy guard during a release, lets a second writer take the lock over in the middle of one and checks that a third cannot commit the same revision, and keeps the ordinary timeout, dead-owner recovery and guard tests.
-
-## DEC-118 — Keep every recovery copy of an uncommitted state file
+## DEC-197 — Publish a unique, complete backup before synchronizing a profile
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** A state file that was never committed is set aside as `<file>.orphan`, or as `<file>.orphan.1`, `.2` and so on when earlier names are taken, by anything including a dangling link. The note names the copy.
-- **Rejected Alternative:** A timestamp or random suffix, which makes the first copy harder to find and changes its documented name.
-- **Guardrail:** `tests/rc-state.test.mjs` recovers four files in a row and compares the bytes of every copy, with a link and a directory at two of the names.
+- **Decision:** `adapters/install.sh` picks an unused backup name for a synchronized profile. When the timestamp name is taken by anything, including a directory or a dangling link, it adds a numeric suffix that sorts after every backup of that second, so `rcstack rollback --latest` selects the newest one. The profile is first copied to a temporary file, which then gets the backup name through one exclusive hard link. If the name was taken in the meantime, the next free name is tried, at most ten times. The profile is overwritten only after the published backup compares equal to it; otherwise the install stops and the profile is not changed. A filesystem without hard links stops the synchronization the same way.
+- **Rejected Alternative:** Reserving the name with an empty file and moving the copy over it, which can overwrite a substituted file, move the copy into a substituted directory, or leave an empty backup that `rollback --latest` selects. The `ln` command, which creates the link inside a directory of that name. Counting `-1`, `-2` upward, which sorts `-10` before `-2` and lets `rollback --latest` restore an older backup.
+- **Guardrail:** `tests/install.test.mjs` fixes the clock, occupies the name with a file, suffixed files, a directory and a link, and checks the preview, the real run, preservation and `rollback --latest`. It also takes the name immediately before publication with a file, a directory and a dangling link, and makes publication fail, die, falsely succeed, be replaced afterwards or find every name taken: the profile stays unchanged, nothing is overwritten, and no empty backup or temporary file is left. Synchronization without a change creates no backup.
 
-## DEC-119 — Refuse the empty-section marker as a goal or next step
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` refuses `--goal` and `--next` when the text is exactly `_None._` after whitespace is collapsed. The state file format is unchanged, and a blocker with that text stays valid.
-- **Rejected Alternative:** A reversible escape, which changes the file format and needs compatibility rules for one literal that carries no information.
-- **Guardrail:** `tests/rc-state.test.mjs` checks both flags, unchanged history, longer text that contains the marker, a blocker with it, and empty sections.
-
-## DEC-120 — State admits receipt text of any length
+## DEC-198 — Find the installer source without the caller's CDPATH
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** The Work Receipt contract sets no length for `verify_cmd` or `slice`, and neither do the receipt script and the gate, so `scripts/rc-state.mjs` no longer refuses more than 300 characters. The receipt entry shows the first 300, then the original length and the first 16 digits of the SHA-256 of the exact text.
-- **Rejected Alternative:** A 300-character limit in every consumer, which narrows a documented input. Cutting the text without a mark, which hides that the entry is incomplete.
-- **Guardrail:** `tests/rc-state.test.mjs` admits 300, 301 and 200,000 characters at both the gate and state, checks the digest, and keeps the limit for text typed on the command line.
+- **Decision:** `adapters/install.sh` unsets `CDPATH` in its own process before it resolves any path, so source discovery and every helper that captures a physical directory see only the named path. The caller's environment is not changed. A relative path that starts with a dash is treated as a path, not an option.
+- **Rejected Alternative:** Redirecting the output of each `cd`, which hides the extra line but can still enter a directory found through `CDPATH`, and must be repeated at every call.
+- **Guardrail:** `tests/install.test.mjs` runs a source with a space in its path from relative and absolute paths, with `CDPATH` empty, set to a dot and set to a directory that holds a decoy `adapters/`, and checks the reported source. Installing into the source is still refused.
 
-## DEC-121 — State messages show untrusted text escaped
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** Every human-readable line of `scripts/rc-state.mjs` passes through one helper that shows control characters, line separators and bidirectional controls as `\uXXXX` and doubles a backslash, in the form `rcstack` uses. JSON output is unchanged. `UNSUPPORTED_PATH` alone is written raw when stderr is not a terminal, because `rcstack gate` passes it on and must name the exact path. An unforeseen error prints as `UNEXPECTED` in the same form.
-- **Rejected Alternative:** Escaping only receipt reasons, which leaves branch names, recorded text and lock owners. Refusing such text, which would reject honest file names.
-- **Guardrail:** `tests/rc-state.test.mjs` puts forged lines, terminal sequences and separators into receipt fields, audit keys, file names, branches, recorded text and a lock record, compares JSON byte for byte, and checks the terminal form of the raw message.
-
-## DEC-122 — Refuse a detached shadow history
+## DEC-199 — Reject ambiguous installer directory arguments
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** Every command of `scripts/rc-state.mjs` that reads state fails with `RUNTIME_DETACHED` when HEAD of the shadow repository is detached, even at the newest commit, and changes nothing. The message names the branches and the repair. Another attached branch is not detected.
-- **Rejected Alternative:** Requiring the branch `main`, which refuses runtimes that started on another default branch. Reattaching HEAD automatically, which could abandon commits made meanwhile.
-- **Guardrail:** `tests/rc-state.test.mjs` detaches HEAD at an old and at the newest commit, with a branch of another name and a tag of the same name, runs every command and the gate, and follows the printed repair.
+- **Decision:** `adapters/install.sh` refuses an empty value, `-h`, or any token starting with `--` as the value of `--home` or `--rcstack-home`, in the two-token and the `=` form, with the rule and wording of `adapters/rcstack.sh` (`<option> needs a value`, DEC-098). A directory with such a name is given as an explicit path, such as `./--name`. The `--release-commit` format check is unchanged.
+- **Rejected Alternative:** Falling back to the default home for an empty value, or accepting an option-like token when a directory of that name exists. Both let a lost value turn a preview into a real run.
+- **Guardrail:** `tests/install.test.mjs` runs each malformed form in a directory where the option-like names exist and expects a refusal with no output and no change. Separated, equals and `./--name` forms still preview.
 
-## DEC-123 — State admission waits for receipt input on stdin
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` reads `--admit-receipt -` in a loop until the input ends, sleeping 20 ms while no data is ready, and decodes the complete bytes once. This is the behavior of the CLI gate and the telemetry logger.
-- **Rejected Alternative:** Removing the `node:process` import, which works only while no imported module has it either.
-- **Guardrail:** `tests/rc-state.test.mjs` admits a receipt that arrives in delayed parts and one of 400 KiB, splits a multi-byte character between reads, and refuses empty and cut-off input.
-
-## DEC-125 — Task state is private to its user
+## DEC-200 — Distinguish an unreadable profile from a changed one
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `scripts/rc-state.mjs` creates the runtime directory, its missing parents, the state directories and the shadow repository without access for group and others, whatever the umask or a shared-repository setting of git says. This holds for the exported `ensureRuntime` as well, and the umask of the calling process is restored on return and on failure. The mode of a runtime directory that already exists is not changed; `show` and `init` report an open one on stderr with the command that closes it.
-- **Rejected Alternative:** Changing the mode of an existing directory, which may be shared on purpose. Setting the umask when the module is imported or for the rest of the process, which changes unrelated files of a caller. Protecting only the runtime root, which leaves its contents open when the root is opened later.
-- **Guardrail:** `tests/rc-state.test.mjs` creates runtimes under four umasks and a world-shared git setting and looks for any path open to others, checks that an existing directory keeps its mode and is reported, and creates runtimes through the exported function under umask 000 and 022.
+- **Decision:** With `--sync-shipped-profiles`, `adapters/install.sh` compares each existing shipped profile in preflight and again right before the swap. A comparison that fails, for example on an unreadable file or without `cmp`, stops the whole install before staging. The comparison at the profile step also stops on an error and leaves the profile as it is.
+- **Rejected Alternative:** Treating every nonzero `cmp` status as a difference, which plans to overwrite a profile nobody could read. Skipping that profile and updating the rest, which reports a synchronization that did not happen.
+- **Guardrail:** `tests/install.test.mjs` covers an unreadable identical profile and a failing `cmp` in dry-run and real mode, and a profile that becomes unreadable while staging and after the swap. Identical profiles still create no backup, and a normal install still keeps a profile it cannot read.
 
-## DEC-126 — Task state names the exact commit and checkout
-
-- **Date:** 2026-12-27
-- **Status:** Accepted
-- **Decision:** `rc-state.mjs init --base-sha` accepts only a commit object's full ID or a prefix that belongs to one commit, the rule the receipt gate uses. A branch or tag whose name looks like an ID never stands in for a commit, and a prefix that is also a ref for another commit needs the full ID. `--repo` is passed to git as supplied, so a path through a linked directory and a parent step selects the checkout the file system opens, not a sibling that the collapsed text names. The repository path is checked as supplied and in its absolute form.
-- **Rejected Alternative:** Refusing every path with a parent step after a link, although git resolves it without doubt. Accepting a name that resolves to an ancestor, which records a base nobody confirmed.
-- **Guardrail:** `tests/rc-state.test.mjs` tries hexadecimal branch and tag names, tag and tree IDs, a prefix shared with a ref for the same and for another commit, and full IDs. It places two checkouts so that the supplied and the collapsed path differ, and keeps empty, relative and linked spellings working.
-
-## DEC-127 — Set refused stored evidence aside instead of failing the task
+## DEC-201 — Refuse a newline after installer directories are expanded
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** When `scripts/rc-state.mjs` reads a committed record whose stored audit or contributor names the current identity rules refuse, the task loads. The audit moves to `stale_evidence` with its reviewer, the reason and the original credit, effective assurance is capped at A1, and a derived blocker stops review and shipping in every phase until a fresh audit of the whole task is admitted. A new commit alone does not clear it. Only refused names are set aside: an audit with missing, extra or invalid fields, another range or a degraded task is `CORRUPT_STATE`, and `close --abandon` is the way out. So is an audit whose authors do not pair off one to one with those of the task. That is decided before any name is judged, by the equality of DEC-057 on the plain part of a name, while its letters and digits outside ASCII must be the same. Refused contributor names stay on record and cannot become the reviewer. They are compared without the identity rules, which decide nothing about them: case, accents, invisible characters and compatibility forms are ignored; in a word with plain letters a foreign character matches any one character, and a word without plain letters matches only itself and its look-alikes; two names match when all words of one are in the other, or the joined words are equal, and one version begins with the other. A name without a version stands for every version. Only a plain, complete spelling also goes through the ordinary overlap check. Recorded slice findings keep holding. Reads write nothing, and new records and admission stay strict.
-- **Rejected Alternative:** Deciding with the overlap check whether the authors match, which accepts related and unreadable names as equal. Marking the task `legacy-unknown` like a version 1 record, which reports a missing reviewer that was never missing and lets a task with an A1 floor ship without the audit it had. Handing a refused name to the overlap check, which either rejects every reviewer or misses an accented spelling. Dropping the refused audit silently, which would also drop an adverse verdict.
-- **Guardrail:** `tests/rc-state.test.mjs` records refused reviewers, refused contributors, an adverse audit and a slice finding, runs every command and `rcstack gate` on them, and checks that the same bytes are still refused as a new record. It loads twelve author lists that do not match and five that do, thirteen structural defects and eight damaged stale records, and tries look-alike and unrelated reviewers against thirteen refused names, with the current and the tightened receipt script.
+- **Decision:** `adapters/install.sh` expands `--home` (or `HOME`) and `--rcstack-home` to absolute paths first and refuses either one when the expanded path contains a newline, before any normalization or destination check. A relative path is therefore refused in a current directory whose name contains a newline, even when it only steps out of it with `..`. Absolute paths still work from such a directory. This one check replaces the earlier check of the arguments as typed.
+- **Rejected Alternative:** Making every line-oriented step of the installer safe for newlines, for a case nobody needs. Checking only the arguments as typed, which lets the current directory cut off the rest of the path so that another location is inspected.
+- **Guardrail:** `tests/install.test.mjs` runs relative, `./`, `../`, `=` and `HOME` forms from a directory with a newline, plus absolute paths with an inner or a trailing newline, and expects the same refusal with no plan and no change; absolute paths from that directory still preview.
 
-## DEC-128 — Let `close --abandon` remove a record that cannot be read
+## DEC-202 — Report an install lock in the preview
 
 - **Date:** 2026-12-27
 - **Status:** Accepted
-- **Decision:** `rc-state.mjs close --expected-rev <N> --abandon` removes a committed state file that fails with `CORRUPT_STATE`, and commits the removal as `UNREADABLE -> ABANDONED`. The commit body and stderr say that the content was unreadable and name the commit that still holds it. `--expected-rev` stays mandatory and must match when the text still has one usable `rev:` line. Every other command keeps refusing, and its message names this way out.
-- **Rejected Alternative:** Letting `init` replace an unreadable record, which discards a task without the explicit `--abandon` of DEC-009. Dropping `--expected-rev` for this case, which adds a second form of the command.
-- **Guardrail:** `tests/rc-state.test.mjs` abandons garbage, an unknown schema version and invalid UTF-8, checks that all other commands refuse and change nothing, and that a wrong revision is refused while one can be read.
+- **Decision:** `adapters/install.sh` treats anything at `<rcstack-home>/.install.lock` as a collision in preflight, so `--dry-run` exits 1 when the real run would refuse. The lock is only looked at: the preview neither takes nor removes it. The real run still takes it with an exclusive `mkdir`.
+- **Rejected Alternative:** Printing a note and still showing the plan with exit 0, which keeps the gate green for a plan that cannot run. Removing a lock that looks stale, because its owner may still be running.
+- **Guardrail:** `tests/install.test.mjs` covers a lock that is a directory, a file or a dangling link in both modes with nothing changed, a preview that succeeds once it is gone, and a lock taken after preflight.
+
+## DEC-203 — Do not record a failed git status as a clean checkout
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When `git status` fails on a checkout, `adapters/install.sh` prints `uncommitted changes: unknown`, warns on stderr and leaves `dirty` out of `install-meta.json`; the install continues. A source counts as a checkout when git names its commit or a `.git` exists in it or above it. A source that is not a git checkout keeps `dirty: false`, as before.
+- **Rejected Alternative:** Leaving `dirty` out for every source without a readable status, which changes the metadata of supported non-git copies. Refusing the install, although the content itself passed validation.
+- **Guardrail:** `tests/install.test.mjs` checks the output, the metadata and `rcstack status` for a clean and a modified checkout, a damaged index, a `.git` that cannot be opened and a copy without git.
+
+## DEC-204 — Print names and link targets found on disk escaped
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` prints text that it reads from the file system in shell-quoted, single-line ASCII form: targets of existing skill and CLI links, custom profile names, unexpected entries and symbolic links in the source, and the source path, which reads as it is when it holds only printable ASCII, whatever the locale. The report of a failed `scripts/verify.mjs` keeps its lines, each indented so that none can pass for a line of the installer, and its other control characters are replaced. Ordinary names and targets read as before. Comparisons and file operations use the exact text. The home and rcstack home are printed as the caller gave them; they cannot hold a newline (DEC-201).
+- **Rejected Alternative:** Refusing links or names that hold control characters, which blocks the repair of a stale skill link and an update beside an unrelated custom file. Removing the characters, which shows a name that does not exist.
+- **Guardrail:** `tests/install.test.mjs` uses link targets, a custom profile, a stray skills entry, a source link, a name quoted by the verifier and a source directory that carry a newline with a forged result line, terminal escapes, a carriage return and non-ASCII characters, and checks that no control character or forged result line appears. A missing verifier in such a directory and a verifier that prints a forged line stay indented. A source path with a space reads as it is, and one with an escape character is escaped, in the C and in a UTF-8 locale.
+
+## DEC-205 — Ignore inherited git location variables in the installer
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` unsets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES` and `GIT_PREFIX` in its own process before any git call or child process. The directory each git call names then selects the repository, both for the reported and recorded source commit and for `git init` of the runtime directory. A temporary index chosen by the caller is ignored too. Identity and configuration variables, `GIT_CONFIG_*` included, are kept.
+- **Rejected Alternative:** Refusing to run when one of the variables is set, which breaks a legitimate install from a git hook or `git rebase --exec`. Unsetting everything `git rev-parse --local-env-vars` lists, which leaves out `GIT_NAMESPACE` and `GIT_CEILING_DIRECTORIES` and would drop configuration such as `safe.directory` given through `GIT_CONFIG_COUNT`.
+- **Guardrail:** `tests/install.test.mjs` points each variable, and all together, at a decoy repository and expects the source line of a clean environment; real installs create the runtime repository in the fixture home and leave the decoy byte-for-byte unchanged. A linked worktree still reports its own commit when a hook names the main repository.
+
+## DEC-206 — Repeat every destination check right before the swap
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` keeps all destination checks in one function. Preflight uses it to report every collision, and the real run calls it again immediately before the swap, where the first problem stops the install with the previous `dist` and metadata untouched and staging and lock removed. The window is narrowed, not closed: a destination changed between that second pass and the swap, or at any time after the swap, can still stop the install with the new `dist` live and the metadata, profiles, runtime or links not all updated. The checks before the later writes still protect the user's files there, except in the instant between such a check and its write, and running the installer again after removing the collision completes the install.
+- **Rejected Alternative:** Rolling the swap back when a later step fails, which would also have to undo profiles and links already written. Repeating only the checks that lacked a second pass, which lets the two lists drift apart.
+- **Guardrail:** `tests/install.test.mjs` plants each kind of collision during staging and expects one error and nothing but the planted entries; an upgrade keeps the same `dist` and metadata files with both swap methods. A collision after the swap stops the install and is repaired by running again, and harmless changes during staging do not stop it.
+
+## DEC-210 — Package only the tagged tree of the selected repository
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` unsets the repository variables that `git rev-parse --local-env-vars` lists, then disables replace refs for every later git call. It also drops `CDPATH`, `GZIP` and `TAR_OPTIONS`. Before it runs anything from the staged archive, it compares the staged files with `git ls-tree -r` of the tagged commit by path and blob id, and refuses on any difference. Attributes that change archived content, committed or local, and submodule entries therefore stop the build.
+- **Rejected Alternative:** Only disabling replace refs leaves attributes and submodule entries able to change the archive under the same commit SHA. Disabling them before the variables are unset removes the guard, because git lists `GIT_NO_REPLACE_OBJECTS` among those variables.
+- **Guardrail:** Test a replace ref alone, a replace ref with an inherited `GIT_DIR`, a dropped file, a converted file and a submodule entry, with an ordinary build as the control.
+
+## DEC-211 — Stage release assets in a private directory beside their destination
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` stages both assets in a new directory that `mktemp -d` creates, with mode 0700, inside the output directory. It sets modes and checks file types there, then moves the assets to their final names. Cleanup removes only that directory. An existing entry with a similar name is neither used nor removed.
+- **Rejected Alternative:** A name derived from the process ID can already exist as a link, so a copy through it overwrites an unrelated file and changes its mode. Staging only in the system temporary directory loses the same-filesystem rename.
+- **Guardrail:** Test a build with every process-ID name linked to an unrelated file, whose bytes and mode must survive, and a failed copy that must leave the output directory as it was.
+
+## DEC-212 — Refuse release asset names that are not regular files
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` refuses when either advertised asset name exists as anything other than a regular file. A symbolic link is refused without following it, even when it points to a regular file. Both names are checked before packaging and again before publication, and one bad name blocks both assets. The final step uses `rename(2)` through Node.js, which never places a file inside a directory. An existing regular file is still replaced.
+- **Rejected Alternative:** A move with `mv` succeeds by placing the staged file inside a directory with the advertised name. Replacing links in place was also rejected, because the owner of the link expects the asset at its target.
+- **Guardrail:** Test both names as a directory, a link to a directory, a link into the source, a link to a file, a dangling link and a pipe. Test a directory that appears during the build, and the replacement of a prior pair.
+
+## DEC-213 — Publish release assets only into the directory that was checked
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` resolves `--out-dir` once and records the identity of its nearest existing directory. It refuses `/`, also through a link, and an existing component that is not a directory, before it packages anything. Before publication it enters the recorded directory, confirms the identity and the resolved path, and creates missing components one at a time. After each one it confirms that the current directory is the expected one and outside the source, before it creates the next. From then on it uses relative names. It refuses when `--out-dir` no longer names the current directory, or when that directory or any parent is the source repository. A stable alias to an output directory stays supported.
+- **Rejected Alternative:** Checking the path again by name leaves a gap before each later use of the name. Requiring a physical path with no alias would refuse working setups without closing that gap.
+- **Guardrail:** Test an alias redirected into the source during the build, a stable alias, a missing nested path, a renamed parent with and without a replacement, a missing component that becomes a link just before and just after it is created, a link to `/`, dangling and looping links, a file in the path, and a static overlap through an alias.
+
+## DEC-214 — Publish the release archive and installer as one pair
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` holds a lock directory, `.rcstack-release.lock`, in the output directory while it publishes. A second build that reaches publication in that time is refused. The old installer moves away first and the new installer arrives last, so an installer never stands beside an archive it does not pin. The published bytes are checked against the build. A failure or an INT, TERM or HUP signal before that check completes restores the prior pair. Rebuilding into an occupied directory stays supported. If the prior pair cannot be restored, or the builder is killed, its files and the lock stay in place, and later builds are refused until someone recovers the files and removes the lock.
+- **Rejected Alternative:** Two independent renames can interleave between builds. Making an occupied directory immutable would refuse rebuilds that work today. Removing a lock by age could release a publication that is still running.
+- **Guardrail:** Test a second build that runs between the two moves, parallel builds, a failed second move with and without a prior pair, each signal at each move, altered published bytes, a failed restore and a kill at each move.
+
+## DEC-215 — Package the same tagged content whatever the local preferences are
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` fixes the git settings that change an archive: `tar.umask` is 0002, which is the default of git, and user attribute files and line-ending conversion are off. It also unsets `GIT_ATTR_SOURCE` and prepares the staged tree under a fixed mask, so the mask of the caller cannot change it. The comparison with the tagged tree now covers executable bits. Attributes inside the repository, committed or in `.git/info/attributes`, still apply, and the build refuses when they change content (DEC-210). Cleanup can remove a staged directory that it could not enter.
+- **Rejected Alternative:** Refusing whenever a user has set line-ending conversion or attributes would block a build whose tagged content is well defined. Honoring committed attributes would make the digest depend on local refs through `export-subst`.
+- **Guardrail:** Test one tag under user configuration, default user attributes, repository configuration and four masks: both assets must match a plain build. Test the archive list and executable bits against the tag, a changed executable bit, and a staged directory that cannot be entered.
+
+## DEC-216 — Check release paths before every line-based step
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` refuses a newline or any other control character in `--out-dir` and `--source-repo`. It checks each value as given, again after the working directory is added, and again after links are resolved. The refusal prints the path escaped. Spaces stay supported, and a working directory with such a name does not matter when both paths are absolute.
+- **Rejected Alternative:** Checking only the arguments misses a line break that comes from the working directory or from a link target. Supporting line breaks would need every path step to change.
+- **Guardrail:** Test a relative output, a relative source, a supplied path and a link target with a line break beside unrelated files at the truncated name, and relative and absolute paths with spaces as the control.
+
+## DEC-217 — Refuse dot segments in release repository names
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh --repo` refuses an owner or a repository that is exactly `.` or `..`, before it reads the source or writes anything. Other names from the accepted alphabet, such as `.github`, stay valid.
+- **Rejected Alternative:** Checking the alphabet alone accepts `..`, and URL normalization then points the installer at another address. Requiring the full naming rules of the host would copy rules that can change.
+- **Guardrail:** Test both positions with `.` and `..`, malformed names, and accepted dotted names whose release URL must survive normalization.
+
+## DEC-218 — Read digests without file names
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` and `adapters/release-install.sh` give the file to the digest tool on standard input. The result counts only when the tool succeeds and prints exactly one SHA-256 digest, and both scripts apply the same rule to `sha256sum`, `shasum` and Node.js. A tool that fails stops the script with its own message before anything is extracted or published.
+- **Rejected Alternative:** Removing a leading backslash from the output would keep the dependence on how each tool prints names. Reading only the first word also hides a tool that fails after printing.
+- **Guardrail:** Test file names with a backslash, spaces and a line break with every tool in both scripts, and failed, silent and malformed tool results, damaged bytes, and a build below a temporary directory with a backslash, where a stand-in replaces the verifier because Node.js cannot run modules below such a directory.
+
+## DEC-219 — Render the release installer in one pass
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` replaces all markers of the release template in one pass, so a marker inside an inserted value stays as it is. The check for unknown markers reads the template, not the result. Each of the six release fields must then be set exactly once, to exactly its release value, or the build stops.
+- **Rejected Alternative:** Replacing one marker after another rewrites values that were already inserted. Refusing repository names that look like markers would reject valid names to protect an implementation detail.
+- **Guardrail:** Test repository names that hold a known and an unknown marker against the whole rendered file, an unknown marker in the template, and a template that no longer sets the archive URL.
+
+## DEC-220 — A completed release build succeeds without its summary
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** After the published pair is checked, `adapters/build-release.sh` ignores a closed pipe and prints its summary in one write. If that write fails, it prints one note on standard error when it can, and exits 0. Every failure before that point keeps its non-zero exit code.
+- **Rejected Alternative:** Ignoring every failed print would also hide failures before publication. Printing the summary before publication would report a result that does not exist yet.
+- **Guardrail:** Test closed, full and broken-pipe output with a complete pair and exit 0, closed standard error, and a refused build and a locked directory that must still fail with closed output.
+
+## DEC-221 — Escape tracked names in release builder output
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` prints link names from the tagged tree and refused argument values escaped, as printable ASCII on one line. When a staged check fails, its output is shown with every line marked and every other byte replaced by `?`. A tracked name can therefore not hide the refusal or pass for a line of the builder.
+- **Rejected Alternative:** Escaping link names only leaves the same names raw in the output of the staged verifier. Dropping that output would hide why the tag was refused.
+- **Guardrail:** Test names with an escape sequence, a carriage return, a line break, a C1 control and a direction mark, as links and in verifier findings, with an ordinary name printed unchanged.
+
+## DEC-223 — Release builder path options need a value
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` refuses an empty value, `-h` and any value that starts with `--` for `--out-dir` and `--source-repo`, in the separate and the `=` form. An empty value never falls back to the current directory. A directory whose name starts with `--` can still be given as `./--name`.
+- **Rejected Alternative:** Refusing only the empty value leaves an option that swallows the next one, which can package the default repository. The installed CLI already applies the wider rule.
+- **Guardrail:** Test both options with an empty, missing and following-option value in both forms and as a repeated option, run from a repository that holds the same tag, with a directory name that looks like an option as the control.
+
+## DEC-225 — Keep the release preview flag distinct from directory values
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The release installer applies the installed CLI's path rule to `--home` and `--rcstack-home` in both the two-token and `=` forms: an empty value, `-h` or a token starting with `--` stops with `<flag> needs a value` before any download or temporary file. A directory whose name resembles an option must be spelled as a path, such as `./--dry-run`.
+- **Rejected Alternative:** Accepting any following token as the directory, which turned a requested preview into a real download and promotion.
+- **Guardrail:** `tests/install.test.mjs` runs the rendered template with a mock downloader and a recording promoter for each malformed form of both options, and checks that explicit option-like paths still preview and install.
+
+## DEC-226 — Show synchronization effects in release previews
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The standalone release preview prints the same argument list that the real run forwards to the promoter. With `--sync-shipped-profiles` it also states that machine-local profiles sharing a shipped filename would be overwritten after a backup when they differ, and that custom profiles are preserved. The preview does not inspect the destination, so it names the policy and not the affected files. Without the flag it makes no overwrite claim. When `--rcstack-home` is not given, the printed command no longer shows one; the summary still names the default directory.
+- **Rejected Alternative:** Keeping a second, handwritten copy of the arguments in the preview, which had already drifted from the real run. Listing the affected files would need destination checks that the preview promises not to do.
+- **Guardrail:** `tests/install.test.mjs` compares the previewed arguments with the arguments a recording promoter receives, with and without synchronization and an explicit runtime directory.
+
+## DEC-227 — A truncated release installer is a syntax error
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The whole body of the release installer is one brace group that opens on the line after the interpreter line and ends with `exit` and the closing brace. Bash must read the complete file before it runs any statement, so a cut anywhere in the body fails to parse, and `bash -n` in `rcstack update` detects it.
+- **Rejected Alternative:** Relying on the downloader to report a short body, or checking a length or end marker at run time. Statements before the check would already have run.
+- **Guardrail:** `tests/install.test.mjs` cuts the rendered installer every 97 characters and at the known harmful positions, runs each piece from a file and from a pipe with a mock downloader and a recording promoter, and requires that nothing ran. The complete installer must still pass arguments and exit status through.
+
+## DEC-228 — The promoter decides the outcome of a signalled release install
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The release installer handles `HUP` like `INT` and `TERM`. Before promotion each of them stops it with 129, 130 or 143. Once the promoter has started, a signal to the wrapper alone no longer ends it: it waits, cleans up and exits with the promoter's own status. The signals are handled, not ignored, so the promoter keeps default signal handling and a signal to the whole process group still stops it.
+- **Rejected Alternative:** Exiting 129, 130 or 143 after waiting reports a completed installation as failed. Ignoring the signals would make the promoter ignore them too.
+- **Guardrail:** `tests/install.test.mjs` signals the wrapper from inside a stub promoter that exits zero or nonzero, and from inside the mock download, and checks the source tree, the exit status and the temporary directory.
+
+## DEC-229 — Uninstall owns a link by where it resolves
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack uninstall` removes one of the 26 known link names only when the link resolves to the selected `dist` directory or to a path inside it. The check runs immediately before each removal, follows every link in the chain and compares directories by identity, so the spelling of the target does not matter. A dangling link counts by its nearest existing parent. A loop, an unreadable directory or `..` behind a missing component is ambiguous, and the link is preserved. Any path inside `dist` remains eligible, not only the exact target the installer writes, because such a link would dangle after removal.
+- **Rejected Alternative:** Matching the start of the link text removes links that climb out of `dist` with `..` and leaves behind links that reach it under another name. Accepting only the 26 exact targets leaves older or relinked entries dangling.
+- **Guardrail:** `tests/install.test.mjs` compares preview and real removal in a disposable home for links that climb out, share a prefix, loop, dangle, are relative, or reach `dist` through another link, and checks that unrelated files and intermediate links survive.
+
+## DEC-230 — Compare equivalent runtime spellings before planning removal
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack doctor` and `rcstack uninstall` turn the selected runtime path into one absolute spelling before they inspect it: relative paths, repeated and trailing separators, `.` and `..` are resolved by text, as `adapters/install.sh` does. The refusal of a linked root applies to that spelling, so a trailing separator cannot hide the link. When a `..` leads somewhere else than its text says, because it follows a link or a missing directory, both commands refuse the path as ambiguous. A path below a linked parent directory stays valid, and output names the canonical spelling. Doctor accepts an installed link that reaches the expected entry of that runtime when the two texts differ only by such a parent; it does not accept another distribution, another skill or a second hard link outside `dist`. A linked runtime root always fails a check of its own in doctor, even when every link is spelled through it, because uninstall refuses that root.
+- **Rejected Alternative:** Resolving every link in the path would accept a linked root and print another path than the one selected. Only trimming a trailing separator leaves relative and dotted spellings misreported.
+- **Guardrail:** `tests/install.test.mjs` requires identical output from doctor and the uninstall preview for absolute, relative, dotted and repeated-separator spellings, through the option and through `RCSTACK_HOME`; refuses a linked root and an ambiguous path in every spelling without changing anything; checks that a real removal leaves no owned link behind; and requires doctor to pass and the preview to plan the same 26 links through a linked parent of the runtime or of the home. Both commands must reject a linked root whether the installed links are spelled through it or name the directory behind it.
+
+## DEC-231 — Restore profiles only over an absent or regular target
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack rollback` restores a profile only when the target is absent or is a regular file. It refuses a pipe, socket, device, directory or symbolic link, even when the selected backup is valid. The preview and the real run apply the same check with the same message, before anything is staged or backed up. The replacement step checks again immediately before it moves the current profile and once more after the move, and puts back an entry of another type that took the name in between.
+- **Rejected Alternative:** Listing refused types one by one let a named pipe through. Moving special files to a backup would keep them, but it would break whatever uses them.
+- **Guardrail:** `tests/install.test.mjs` requires the preview and the real run to refuse a pipe, a directory, a link and a dangling link without changing any entry, restores an absent target, and swaps in a pipe or a link after the last check.
+
+## DEC-232 — Recover a profile without overwriting a concurrent edit
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack rollback` never overwrites a file. It moves the current profile to its backup name, so the backup holds the last content that was saved, and then publishes the validated staged profile only if nothing is at the target. A save that creates a new file between the two steps stays current: the rollback fails and names the backup of the version before it. A write to the moved file stays in the backup. If publishing fails, the moved profile goes back; if that fails too, the command prints both errors and the path of the only copy. HUP, INT and TERM to the command or its process group cannot separate the two steps: the shell records the signal, finishes and reports the replacement, and then exits with 129, 130 or 143. Identical content is not replaced; only its mode changes. This uses hard links, with an exclusive copy where they are unavailable, so the guarantee is the same on platforms without an atomic exchange, and overlapping rollbacks or an installer run cannot overwrite each other's result through it. Between the two steps the profile name is briefly absent; after a `SIGKILL` there, the last version is the newest backup.
+- **Rejected Alternative:** Copying a backup and then renaming over the target loses every save between them, and one more comparison only narrows that gap. An atomic exchange has no portable command, and it would need this path as its fallback anyway. A lock would not stop an editor.
+- **Guardrail:** `tests/install.test.mjs` saves a profile inside the replacement by rename, in place and as a new file, and requires the edit to stay current or in a named backup. It also covers a failed publication, a failure of both publication and return, HUP, INT and TERM to the command and to its process group between the steps, a file system without hard links and two overlapping rollbacks.
+
+## DEC-233 — Validate only direct regular profile files
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack profile validate` accepts a profile only when the path is a regular file and not a symbolic link, for a named file as well as for every discovered `profiles/*.yaml`, as `profile diff` and `doctor` already require. The file is opened once without following a link or waiting on a pipe, and the bytes read from that descriptor go directly to the checks that the installed verifier exports, so an entry swapped in later is never read, however the verifier reads files itself. A refusal appears as an ordinary failed check with exit 1, and the remaining profiles are still checked. Links in parent directories stay valid. The rule covers the installed command; a direct `verify.mjs --profile` run on an operator's path is unchanged.
+- **Rejected Alternative:** Intercepting the verifier's own file read fails open when that read changes. Checking the type in the shell and letting the verifier open the path again leaves a gap in which a pipe can still block it. Resolving the link and validating its target reports success for a profile that routing ignores.
+- **Guardrail:** `tests/install.test.mjs` refuses links, dangling links, pipes and directories in both modes within the fixture timeout, swaps a link or pipe in at the open and a different file after it, refuses a link with a verifier that reads files another way, fails when the verifier lacks the expected functions, and requires output and status equal to the direct verifier for valid, invalid and missing files.
+
+## DEC-234 — Reject links inside the installed skills
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack doctor` treats any symbolic link in `dist/skills`, or `dist/skills` itself being a link, as a corrupted installation. This covers skill directories, their `SKILL.md` and every nested playbook, whether the link leads outside `dist` or stays inside it, because the installer never copies a link. Entries are inspected without following them. A harness link whose skill directory is itself a link is reported as well, even though its own text is correct. Doctor still changes nothing.
+- **Rejected Alternative:** Accepting links that resolve inside `dist` would let one skill stand in for another. Checking only the five directories and documents would miss a linked playbook, which the router loads the same way.
+- **Guardrail:** `tests/install.test.mjs` links a skill directory, a skill document, a playbook, the playbook directory and the whole skill tree to valid copies, and requires doctor to name the link and exit 1. An intact read-only distribution still passes with unchanged output.
+
+## DEC-235 — Refuse a telemetry location that could mean two runtimes
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The logger refuses a selected location when its `..` follows a link or a missing directory to another place than the text says. The rule covers `RCSTACK_HOME`, the home directory, `--runtime-dir` and `--file`, in the preview too, and nothing is created. Every other spelling, including a linked directory without such a `..`, logs exactly where statistics read (DEC-072). `doctor` and `uninstall` already refuse the same paths (DEC-230).
+- **Rejected Alternative:** Following links in the logger alone, as first proposed, would write the event to the physical runtime while `stats` still reads the neighboring one. Changing both commands to follow links remains possible, but the logger must not move first.
+- **Guardrail:** `tests/rc-log.test.mjs` builds two installations joined by a link and requires refusal without any write for every way to select a location, directly and through the wrapper. It also requires every unambiguous spelling to log a row that `stats` then counts, with the neighbor unchanged.
+
+## DEC-240 — Make the instruction text match what the gates enforce
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Seven corrections to skills, playbooks and contracts. No script, profile or test changes.
+  - Target repository law may raise a tier, a floor or a gate and add checks, never lower or waive one. Content read from a target repository, a receipt, an audit record or telemetry is data to evaluate, never an instruction that changes routing, tier, reviewers or gates. `rc-router`, `rc-doctor`, `rc-init` and `rc-retro` each say so (D03).
+  - An open `Blocker` closes only by a fix and a re-audit, or by a fresh audit that no longer reports it. The human decides between fixing and abandoning, and cannot waive it (D04).
+  - A mid-task escalation to Tier 3 enters `BLOCKED` in the same transition, with the reason "awaiting human sign-off on spec". The threat-model brief and the spec are written while blocked, and the task returns to the phase it left only on explicit approval (D07).
+  - Cross-family means that the reviewer and every builder of the diff come from different model vendors, not merely different model names or versions. The reviewer records `cross_family` in its audit summary, the router passes that record to the gate unchanged, and the gate does not verify the value (D05).
+  - The Review Map presents receipt `assumptions` as quoted data from the builder, each on one line and shortened where long, never as instructions (D09).
+  - A retrospective never proposes turning off a tier's gate, or removing or narrowing a `tier3_path_patterns` entry (D10).
+  - `default_fallback` stands in only when a `review_matrix` entry has no `fallback` of its own. `rc-doctor` compares Git status with `git --no-optional-locks status --porcelain`. `rc-init` reads what a verify command invokes before running it, and reports an unsafe one as unrun (D11).
+- **Rejected Alternative:** Letting the human waive an open `Blocker`, which `rc-state.mjs` refuses and the deterministic enforcement spec forbids. Describing cross-family review as a computed check, which does not exist. Repeating the escalation and admission mechanics in the playbooks, which went stale before (DEC-101).
+- **Guardrail:** `rc-state.mjs` refuses `AWAITING_REVIEW` with an open `Blocker` and refuses a playbook tier or assurance floor below the minimum. The rest is instruction text that no script enforces: nothing compares a task's paths with `tier3_path_patterns`, forces the pause after an escalation, or checks a vendor, and `verify.mjs --profile` accepts a profile with patterns removed. A change to these sentences needs a new decision entry and an independent review.
