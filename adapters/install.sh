@@ -47,6 +47,10 @@ die() {
   exit 1
 }
 
+# Print a name or link target found on disk on one line of plain ASCII: whoever made it chose its text, and a
+# newline or a terminal escape in it could pass for a line of this installer. Ordinary ones print unchanged.
+escaped() { LC_ALL=C printf '%q' "$1"; }
+
 # An empty value or a following option is never a path (the rule of rcstack.sh, DEC-098).
 need_value() {
   case "$2" in
@@ -177,11 +181,14 @@ RC_HOME="$(normalize "$RC_HOME")"
 
 SRC="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 DIST="$RC_HOME/dist"
+# The source path as printed. One of printable ASCII, spaces included, reads as it is.
+SRC_SHOWN="$SRC"
+if [[ "$SRC" == *[![:ascii:]]* || "$SRC" == *[[:cntrl:]]* ]]; then SRC_SHOWN="$(escaped "$SRC")"; fi
 
 # The source checkout stays clean: nothing is ever installed inside it.
 for target in "$RC_HOME" "$HOME_DIR"; do
   real="$(physical "$target")" || die "cannot resolve $target: a directory on the way cannot be entered"
-  if within "$real" "$SRC"; then die "$target is inside the source checkout ($SRC); choose a location outside it"; fi
+  if within "$real" "$SRC"; then die "$target is inside the source checkout ($SRC_SHOWN); choose a location outside it"; fi
 done
 
 # Every directory the install creates or writes links and files into, parents before children.
@@ -208,18 +215,25 @@ done
 for entry in "$SRC"/skills/*; do
   case " $SKILLS " in
     *" $(basename "$entry") "*) ;;
-    *) die "unexpected entry in skills/: $(basename "$entry") (exactly 5 skills are installed)" ;;
+    *) die "unexpected entry in skills/: $(escaped "${entry##*/}") (exactly 5 skills are installed)" ;;
   esac
 done
 
 # A symlink in the source could smuggle files from outside the checkout into dist.
 # shellcheck disable=SC2086
-links="$(cd "$SRC" && find $STAGED_DIRS -type l -print)"
-[ -z "$links" ] || die "source contains symbolic links, refusing to stage them: $(printf '%s' "$links" | tr '\n' ' ')"
+links="$(cd "$SRC" && find $STAGED_DIRS -type l -print 2>/dev/null)" ||
+  die "cannot list every directory of the source checkout; make it readable"
+if [ -n "$links" ]; then
+  shown=""
+  while IFS= read -r entry; do shown="$shown $(escaped "$entry")"; done <<<"$links"
+  die "source contains symbolic links, refusing to stage them:$shown"
+fi
 
 # Only a checkout that passes its own validator is promoted.
 if ! verify_out="$(node "$SRC/scripts/verify.mjs" --root "$SRC" --include-ignored --quiet 2>&1)"; then
-  printf '%s\n' "$verify_out" >&2
+  # The report can quote names from the source. It keeps its lines, but no other control character.
+  printf '%s\n' "$verify_out" |
+    node -e 'process.stderr.write(require("node:fs").readFileSync(0, "utf8").replace(/[^\n\P{C}]/gu, "?"))' || true
   die "the source checkout does not pass scripts/verify.mjs; nothing was changed"
 fi
 
@@ -262,7 +276,7 @@ check_dirs() {
     return 0
   }
   if within "$SRC" "$dist"; then
-    "$report" "$SRC is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
+    "$report" "$SRC_SHOWN is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
   fi
   for dir in "$@"; do
     case "$dir" in "$reported"/*) continue ;; esac
@@ -271,7 +285,7 @@ check_dirs() {
     elif within "$real" "$dist"; then
       "$report" "$dir is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
     elif within "$real" "$SRC"; then
-      "$report" "$dir leads into the source checkout ($SRC); point it at a directory outside the source"
+      "$report" "$dir leads into the source checkout ($SRC_SHOWN); point it at a directory outside the source"
     else
       continue
     fi
@@ -292,9 +306,6 @@ link_target() {
   LINK_TARGET="$(readlink "$1" && printf x)" || return 1
   LINK_TARGET="${LINK_TARGET%$'\n'x}"
 }
-# Print a link target on one line of plain ASCII: whoever made the link chose its text, and a newline or a
-# terminal escape in it could pass for a line of this installer. Ordinary targets print unchanged.
-escaped() { LC_ALL=C printf '%q' "$1"; }
 # True when following the absolute path $1 passes through one of the places in the newline-separated list
 # $2. Links are followed one hop at a time, so a place reached and left again on the way counts too. A
 # link loop ends the walk: the directory checks report it, because nothing usable is there.
@@ -443,7 +454,7 @@ else
     if [ -n "$changes" ]; then dirty="true"; fi
   elif [ "$commit_sha" != "unknown" ] || below_git "$SRC"; then
     dirty="unknown" # git failed on a checkout: never record that as clean
-    printf 'install: warning: git status failed in %s; whether it has uncommitted changes is unknown\n' "$SRC" >&2
+    printf 'install: warning: git status failed in %s; whether it has uncommitted changes is unknown\n' "$SRC_SHOWN" >&2
   fi
 fi
 
@@ -458,9 +469,9 @@ fi
 
 say "rcstack-beta $RCSTACK_VERSION installer"
 if [ "$meta_source" = "release" ]; then
-  say "  source:        release ($SRC, commit $commit_sha)"
+  say "  source:        release ($SRC_SHOWN, commit $commit_sha)"
 else
-  say "  source:        $SRC (commit $commit_sha, uncommitted changes: $dirty)"
+  say "  source:        $SRC_SHOWN (commit $commit_sha, uncommitted changes: $dirty)"
 fi
 say "  rcstack home:  $RC_HOME"
 say "  harness home:  $HOME_DIR"
@@ -652,9 +663,9 @@ if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
   if [ -d "$RC_HOME/profiles" ]; then
     for existing in "$RC_HOME/profiles"/*; do
       [ -e "$existing" ] || [ -L "$existing" ] || continue
-      existing_name="$(basename "$existing")"
+      existing_name="${existing##*/}"
       if [ ! -f "$shipped_src_dir/$existing_name" ]; then
-        say "$DO keep $existing (custom profile preserved)"
+        say "$DO keep $RC_HOME/profiles/$(escaped "$existing_name") (custom profile preserved)"
       fi
     done
   fi

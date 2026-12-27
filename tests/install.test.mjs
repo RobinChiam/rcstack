@@ -2344,6 +2344,66 @@ describe('refusals', () => {
     assert.equal(fs.readlinkSync(at), '/late\ninstall: OK: forged\u001b[2K');
   });
 
+  test('prints names from the source and the profiles directory escaped, so they cannot forge an output line', () => {
+    const forged = 'x\ninstall: OK: forged\n\u001b[2K\rinstall: dry run complete: forged \u009b31m\u202e';
+    const clean = (res, label) => {
+      assert.doesNotMatch(res.out, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/u, `${label}: no control character\n${res.out}`);
+      assert.doesNotMatch(res.out, /^install: (OK|dry run complete): forged/m, label);
+      assert.ok(res.out.includes('forged'), `${label}: the name is shown`);
+    };
+
+    const home = freshHome();
+    const profiles = path.join(home, '.rcstack/profiles');
+    fs.mkdirSync(profiles, { recursive: true });
+    fs.writeFileSync(path.join(profiles, forged), 'custom\n');
+    fs.writeFileSync(path.join(profiles, 'ordinary.yaml'), 'custom\n');
+    for (const args of [['--dry-run'], []]) {
+      const res = install(home, ['--sync-shipped-profiles', ...args]);
+      assert.equal(res.status, 0, res.out);
+      clean(res, 'custom profile');
+      assert.equal(res.stdout.match(/^install: (OK|dry run complete)/gm).length, 1);
+      assert.ok(res.stdout.includes(` keep ${profiles}/ordinary.yaml (custom profile preserved)\n`), 'an ordinary name reads as before');
+      assert.ok(res.stdout.includes(` keep ${profiles}/$'x\\ninstall`), 'the escaped name stays on its own line');
+    }
+    assert.equal(fs.readFileSync(path.join(profiles, forged), 'utf8'), 'custom\n');
+
+    for (const [label, pattern, plant] of [
+      ['stray skills entry', /unexpected entry in skills\/: \$'x\\ninstall/, (source) => fs.mkdirSync(path.join(source, 'skills', forged))],
+      ['source symlink', /refusing to stage them: /, (source) => fs.symlinkSync('x', path.join(source, 'rules', forged))],
+      ['a name in the verifier output', /does not pass scripts\/verify\.mjs/, (source) => fs.writeFileSync(path.join(source, 'contracts', forged), 'x\n')],
+    ]) {
+      const source = copySource();
+      plant(source);
+      const empty = freshHome();
+      const res = install(empty, ['--dry-run'], { script: path.join(source, 'adapters/install.sh') });
+      assert.equal(res.status, 1, `${label}\n${res.out}`);
+      assert.match(res.stderr, pattern, label);
+      clean(res, label);
+      assert.deepEqual(snapshot(empty), []);
+    }
+
+    const plain = copySource();
+    for (const name of ['one', 'two']) fs.symlinkSync('x', path.join(plain, 'rules', name));
+    assert.match(install(freshHome(), ['--dry-run'], { script: path.join(plain, 'adapters/install.sh') }).stderr,
+      /refusing to stage them: rules\/(one rules\/two|two rules\/one)\s*$/, 'ordinary names read as before');
+
+    // The source directory itself, in the plan, in the git warning and in a refusal.
+    const odd = path.join(freshDir('odd'), forged);
+    fs.renameSync(copySource(), odd);
+    fs.writeFileSync(path.join(odd, '.git'), 'gitdir: /missing/worktree\n');
+    const script = path.join(odd, 'adapters/install.sh');
+    const planned = install(freshHome(), ['--dry-run'], { script });
+    assert.equal(planned.status, 0, planned.out);
+    assert.match(planned.stderr, /^install: warning: git status failed in \$'/);
+    clean(planned, 'source directory');
+    const inside = freshHome();
+    fs.symlinkSync(path.join(odd, 'docs'), path.join(inside, '.claude'));
+    const refused = install(inside, ['--dry-run'], { script });
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.stderr, /leads into the source checkout/);
+    clean(refused, 'source directory in a refusal');
+  });
+
   test('refuses to repoint a CLI link that changed during the install', () => {
     const home = freshHome();
     const cliLink = path.join(home, '.local/bin/rcstack');
