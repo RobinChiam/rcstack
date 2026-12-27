@@ -67,12 +67,37 @@ function fail(message, asJson = false) {
   return 1;
 }
 
+// Node resolves ".." by text and the file system by following links, so a ".." behind a link or a
+// missing directory can name another installation. The logger, doctor and uninstall refuse such a
+// location (DEC-230, DEC-235); reading it here by its text alone would pick the neighbor.
+function assertUnambiguous(given, label) {
+  const raw = path.isAbsolute(given) ? given : `${process.cwd()}/${given}`;
+  const segments = raw.split('/');
+  const last = segments.lastIndexOf('..');
+  if (last === -1) return;
+  const prefix = segments.slice(0, last + 1).join('/');
+  try {
+    const physical = fs.statSync(prefix, { bigint: true });
+    const text = fs.statSync(path.resolve(prefix), { bigint: true });
+    if (physical.dev === text.dev && physical.ino === text.ino) return;
+  } catch {
+    // A component that cannot be inspected confirms nothing.
+  }
+  throw new Error(`${label} is ambiguous: ${given} does not reliably resolve to ${path.resolve(raw)}; pass its direct path`);
+}
+
 function resolvePaths(opts) {
   const homeDir = opts.home ?? process.env.HOME ?? os.homedir();
   const rcHome = opts.rcstackHome ?? (process.env.RCSTACK_HOME || path.join(homeDir, '.rcstack'));
   if (`${homeDir}${rcHome}`.includes('\n')) throw new Error('paths must not contain a newline');
+  // Only the location that is used is judged.
+  if (opts.runtimeDir !== undefined) assertUnambiguous(opts.runtimeDir, '--runtime-dir');
+  else if (opts.rcstackHome !== undefined) assertUnambiguous(rcHome, '--rcstack-home');
+  else if (process.env.RCSTACK_HOME) assertUnambiguous(rcHome, 'RCSTACK_HOME');
+  else assertUnambiguous(homeDir, 'the home directory');
   const distDir = path.join(rcHome, 'dist');
-  const runtimeDir = opts.runtimeDir ?? path.join(rcHome, 'runtime');
+  // Not collapsed: rc-state judges a runtime path as it was supplied (DEC-115).
+  const runtimeDir = opts.runtimeDir ?? `${rcHome}/runtime`;
   return { homeDir, rcHome, distDir, runtimeDir };
 }
 
@@ -756,7 +781,8 @@ function cmdGate(argv) {
 
   try {
     const { runtimeDir } = resolvePaths(opts);
-    const repoDir = path.resolve(opts.repo ?? process.cwd());
+    // As supplied: collapsing "link/.." here could select another checkout than git opens (DEC-126, DEC-137).
+    const repoDir = opts.repo ?? process.cwd();
     if (opts.minAssurance && !Object.hasOwn(ASSURANCE_RANK, opts.minAssurance)) {
       return fail(`invalid --min-assurance "${opts.minAssurance}" (expected A0..A3)`, opts.json);
     }

@@ -1736,6 +1736,102 @@ test('gate reports a runtime directory it cannot inspect as an error, never as a
   assert.deepEqual(at(runtime), failing);
 });
 
+test('gate judges the checkout git opens for --repo, not the sibling its collapsed path names', () => {
+  const f = gateFixture();
+  const { base, receipt, proof } = gateEvidence(f);
+  const near = freshDir('linked-repo');
+  // near/link/../target: the file system opens near/far/target, the collapsed text names near/target.
+  fs.mkdirSync(path.join(near, 'far/deep'), { recursive: true });
+  fs.symlinkSync(path.join(near, 'far/deep'), path.join(near, 'link'));
+  const opened = path.join(near, 'far/target');
+  const sibling = path.join(near, 'target');
+  for (const dir of [opened, sibling]) {
+    f.git('clone', '-q', '--no-hardlinks', f.repo, dir);
+    fs.mkdirSync(path.join(dir, 'sub'));
+  }
+  const cli = (...args) => {
+    const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', ...args, '--json'],
+      { encoding: 'utf8', cwd: near, env: { ...gitEnv(), HOME: f.home } });
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  const task = (repo, ...args) => {
+    const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-state.mjs'), ...args, '--repo', repo, '--runtime-dir', f.runtime],
+      { encoding: 'utf8', cwd: near, env: { ...gitEnv(), HOME: f.home } });
+    assert.equal(res.status, 0, res.stderr);
+  };
+  task(opened, 'init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--base-sha', base, '--goal', 'g');
+  task(opened, 'transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof);
+  const state = ['--runtime-dir', f.runtime];
+  const spellings = [`${near}/link/../target`, 'link/../target', `${near}/link/../target/sub/..`, './link/.././target/', opened];
+  const modes = [[...state, '--require-state'], state, ['--receipt', receipt, ...proof, '--min-assurance', 'A2']];
+  const each = (check) => { for (const repo of spellings) for (const mode of modes) check(cli('--repo', repo, ...mode), `${repo} ${mode[0]}`); };
+  fs.writeFileSync(path.join(sibling, 'scratch'), 'uncommitted');
+  each((res, label) => assert.equal(res.exit, 0, `${label}: ${JSON.stringify(res.data)}`));
+  fs.rmSync(path.join(sibling, 'scratch'));
+  fs.writeFileSync(path.join(opened, 'scratch'), 'uncommitted');
+  each((res, label) => {
+    assert.equal(res.exit, 1, `${label}: ${JSON.stringify(res.data)}`);
+    assert.match(res.data.reasons.join(' '), /DIRTY_TREE|not clean/, label);
+  });
+  // The sibling is still the one its own name selects, and has no task.
+  assert.equal(cli('--repo', sibling, ...modes[2]).exit, 0);
+  assert.match(cli('--repo', 'target', ...modes[0]).data.reasons[0], /no active rcstack task state/);
+  // A component that rc-state refuses is no longer cancelled before rc-state sees it.
+  fs.symlinkSync(path.join(near, 'far/deep'), path.join(near, 'bad\tlink'));
+  for (const mode of modes.slice(0, 2)) assert.match(cli('--repo', `${near}/bad\tlink/../target`, ...mode).data.error, /UNSUPPORTED_PATH/);
+  fs.mkdirSync(path.join(near, 'bad\tdir'));
+  assert.match(cli('--repo', sibling, '--rcstack-home', `${near}/bad\tdir/../rc`).data.error, /UNSUPPORTED_PATH/);
+});
+
+test('structured commands refuse a runtime location that could mean two installations', () => {
+  const root = freshDir('two-installations');
+  const [good, bad] = ['good', 'bad'].map((side) => path.join(root, side));
+  const { event } = statsFixture();
+  for (const [side, rows] of [[good, 1], [bad, 2]]) {
+    fs.mkdirSync(path.join(side, 'inner/deep'), { recursive: true });
+    for (const rc of ['rc', '.rcstack']) {
+      fs.mkdirSync(path.join(side, rc, 'runtime'), { recursive: true });
+      fs.writeFileSync(path.join(side, rc, 'runtime/telemetry.jsonl'), `${JSON.stringify(event())}\n`.repeat(rows));
+    }
+  }
+  fs.symlinkSync(path.join(bad, 'inner'), path.join(good, 'alias'));
+  fs.symlinkSync(path.join(good, 'inner'), path.join(good, 'same'));
+  const repo = gateFixture().repo;
+  const run = (args, env = {}) => {
+    const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'), ...args, '--json'],
+      { encoding: 'utf8', cwd: good, env: { ...gitEnv(), HOME: freshDir('unused-home'), ...env } });
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  const runtimeCommands = [['stats'], ['gate', '--repo', repo]];
+  const allCommands = [...runtimeCommands, ['route', 'feature-build'], ['who-reviews', 'Writer 1']];
+  const refused = (res, label, given) => {
+    assert.equal(res.exit, 1, `${given}: ${JSON.stringify(res.data)}`);
+    assert.equal(res.data.status, 'ERROR');
+    assert.ok(res.data.error.startsWith(`${label} is ambiguous: ${given} does not`), res.data.error);
+  };
+  for (const prefix of [`${good}/alias/..`, 'alias/..', `${good}/missing/..`, `${good}/alias/deep/../..`]) {
+    const rc = `${prefix}/rc`;
+    for (const command of runtimeCommands) refused(run([...command, '--runtime-dir', `${rc}/runtime`]), '--runtime-dir', `${rc}/runtime`);
+    for (const command of allCommands) {
+      refused(run([...command, '--rcstack-home', rc]), '--rcstack-home', rc);
+      refused(run(command, { RCSTACK_HOME: rc }), 'RCSTACK_HOME', rc);
+      refused(run([...command, '--home', prefix]), 'the home directory', prefix);
+      refused(run(command, { HOME: prefix }), 'the home directory', prefix);
+    }
+  }
+  // Every other spelling reads the same runtime as before, and a location that is not used is not judged.
+  for (const rc of [`${good}/rc`, `${good}/rc/`, 'rc', './rc', `${good}/inner/../rc`, `${good}/same/../rc`, `${good}/alias/../../good/rc`]) {
+    for (const res of [run(['stats', '--runtime-dir', `${rc}/runtime`], { RCSTACK_HOME: 'alias/../rc' }), run(['stats', '--rcstack-home', rc], { HOME: 'alias/..' })]) {
+      assert.equal(res.exit, 0, `${rc}: ${JSON.stringify(res.data)}`);
+      assert.equal(res.data.total_runs, 1, rc);
+    }
+    assert.equal(run(['gate', '--repo', repo, '--rcstack-home', rc]).exit, 0, rc);
+  }
+  assert.equal(run(['stats', '--runtime-dir', 'alias/../../good/absent']).data.total_runs, 0, 'a missing runtime is empty');
+  fs.symlinkSync(path.join(bad, 'rc'), path.join(good, 'direct'));
+  assert.equal(run(['stats', '--rcstack-home', 'direct']).data.total_runs, 2, 'a link used directly is an ordinary name');
+});
+
 // These fixtures schedule a real Git change after a child takes a snapshot. They
 // leave the child's result untouched and check that the scheduling point ran.
 function gateAfterChange(f, script, change, args = []) {
