@@ -190,7 +190,7 @@ providing a zero-token deterministic control plane over `~/.rcstack/`:
 | `rcstack doctor` | Read-only machine health check: `install-meta.json`, read-only `dist/`, all 25 harness links + CLI link, profiles, and `runtime/` shadow git |
 | `rcstack profile list\|diff\|validate [file]` | List local profiles and `.bak-*` backups, diff against shipped defaults, or validate profiles |
 | `rcstack route <playbook> [--tier <0-3>] [--json]` | Dry-run static capability chains, tier gates, and reviewer matrix for a playbook |
-| `rcstack who-reviews <builder> [--tier <0-3>]` | Resolve `primary`, `tier1_primary`, and effective `fallback` reviewer; needs the full model name, such as `"Claude Opus 5.5"`, not a profile alias |
+| `rcstack who-reviews <builder> [--tier <0-3>]` | Resolve `primary`, `tier1_primary`, and effective `fallback` reviewer; pass the full model name, such as `"Claude Opus 5.5"`, not a profile alias |
 | `rcstack stats [--since <Nd\|Nh\|YYYY-MM-DD>]` | Summarize `telemetry.jsonl` (tiers, assurance gaps, model counts; excludes degraded runs per `DEC-017`) |
 | `rcstack gate [--repo <dir>] [--receipt <file\|->]` | Non-interactive assurance gate for `pre-push` hooks or CI (checks shadow-git sync/floor or receipt) |
 | `rcstack rollback --list\|--latest\|--profile <bak>` | Validate and restore a `.bak-*` profile backup created during sync, never overwriting a concurrent save |
