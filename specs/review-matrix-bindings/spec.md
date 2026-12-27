@@ -1,6 +1,6 @@
 # Check each reviewer against the bound builder
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-156.
 
 ## Problem Statement
 

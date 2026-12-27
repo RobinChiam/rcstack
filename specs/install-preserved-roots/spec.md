@@ -1,6 +1,6 @@
 # Keep preserved data out of the replacement distribution
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-191.
 
 ## Problem Statement
 

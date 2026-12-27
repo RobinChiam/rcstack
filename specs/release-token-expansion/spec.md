@@ -1,6 +1,6 @@
 # Preserve literal repository names in the release URL
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-219.
 
 ## Problem Statement
 

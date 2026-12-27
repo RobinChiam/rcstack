@@ -1,6 +1,6 @@
 # Refuse directory destinations for release assets
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-212.
 
 ## Problem Statement
 

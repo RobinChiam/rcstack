@@ -1,6 +1,6 @@
 # Distinguish an unreadable file from a changed profile during synchronization
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-200.
 
 ## Problem Statement
 

@@ -1,6 +1,6 @@
 # Validate expanded release paths before normalization
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-216.
 
 ## Problem Statement
 

@@ -1,6 +1,6 @@
 # Package the same tagged content independently of local preferences
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-215.
 
 ## Problem Statement
 

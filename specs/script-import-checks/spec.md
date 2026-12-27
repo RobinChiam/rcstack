@@ -1,6 +1,6 @@
 # Validate imports with Unicode bindings and the actual built-in set
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-163.
 
 ## Problem Statement
 

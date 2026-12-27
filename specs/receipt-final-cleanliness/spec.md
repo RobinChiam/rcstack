@@ -1,6 +1,6 @@
 # Bind direct receipt admission to a coherent Git view
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-141.
 
 ## Problem Statement
 

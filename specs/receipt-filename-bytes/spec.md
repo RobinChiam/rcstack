@@ -1,6 +1,6 @@
 # Require exact path identity for the complete receipt diff
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-138.
 
 ## Problem Statement
 
