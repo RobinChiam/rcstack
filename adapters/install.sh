@@ -242,7 +242,8 @@ check_dist() {
 
 # The source stays clean and the swap deletes everything below the previous dist, so no directory the
 # install writes to may lead into either one, not even through an alias. $1 reports a problem, as in
-# check_dist; the rest are directories. Below a directory already reported, children are not reported again.
+# check_dist; the rest are destination directories, never the source: that is always checked against dist.
+# Below a directory already reported, children are not reported again.
 check_dirs() {
   local report="$1" dir real dist reported="none"
   shift
@@ -250,13 +251,16 @@ check_dirs() {
     "$report" "cannot resolve $DIST: a directory on the way cannot be entered"
     return 0
   }
+  if within "$SRC" "$dist"; then
+    "$report" "$SRC is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
+  fi
   for dir in "$@"; do
     case "$dir" in "$reported"/*) continue ;; esac
     if ! real="$(physical "$dir")"; then
       "$report" "cannot resolve $dir: a directory on the way cannot be entered"
     elif within "$real" "$dist"; then
       "$report" "$dir is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
-    elif [ "$dir" != "$SRC" ] && within "$real" "$SRC"; then
+    elif within "$real" "$SRC"; then
       "$report" "$dir leads into the source checkout ($SRC); point it at a directory outside the source"
     else
       continue
@@ -270,7 +274,7 @@ make_dir() {
   mkdir -p "$1"
 }
 check_dist collide
-check_dirs collide "$SRC" "${DEST_DIRS[@]}"
+check_dirs collide "${DEST_DIRS[@]}"
 for dir in "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do
   if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory"; fi
 done
@@ -463,7 +467,7 @@ fi
 say "$DO atomically swap staging into $DIST"
 if [ "$DRY_RUN" -eq 0 ]; then
   check_dist die
-  check_dirs die "$SRC" "${DEST_DIRS[@]}"
+  check_dirs die "${DEST_DIRS[@]}"
   check_profiles die
   if [ ! -e "$DIST" ]; then
     mv "$STAGE" "$DIST"

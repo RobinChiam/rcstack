@@ -2147,6 +2147,39 @@ describe('refusals', () => {
     }
   });
 
+  test('refuses a destination leaf that is the source itself, by place or by alias, in dry-run and for real', () => {
+    for (const rel of ['.rcstack/profiles', '.rcstack/runtime/state', '.claude/skills', '.local/bin']) {
+      for (const kind of ['place', 'alias']) {
+        const home = freshHome();
+        const leaf = path.join(home, rel);
+        fs.mkdirSync(path.dirname(leaf), { recursive: true });
+        const source = kind === 'place' ? leaf : copySource();
+        if (kind === 'place') copyTree(ROOT, source);
+        else fs.symlinkSync(source, leaf);
+        const before = [snapshot(home), snapshot(source)];
+        for (const args of [['--dry-run'], []]) {
+          const label = `${rel} by ${kind} ${args.join(' ')}`;
+          const res = install(home, args, { script: path.join(source, 'adapters/install.sh') });
+          assert.equal(res.status, 1, `${label}\n${res.out}`);
+          assert.ok(res.stderr.includes(`COLLISION: ${leaf} leads into the source checkout`), `${label}\n${res.stderr}`);
+          assert.match(res.stderr, /refusing to overwrite 1 conflicting destination/, label);
+          assert.deepEqual([snapshot(home), snapshot(source)], before, `${label}: nothing changed`);
+        }
+      }
+    }
+  });
+
+  test('installs from a source that sits beside the destinations inside the home', () => {
+    const home = freshHome();
+    const source = path.join(home, '.rcstack', 'profiles-source');
+    copyTree(ROOT, source);
+    const before = snapshot(source);
+    const res = install(home, [], { script: path.join(source, 'adapters/install.sh') });
+    assert.equal(res.status, 0, res.out);
+    assertLinks(home);
+    assert.deepEqual(snapshot(source), before);
+  });
+
   test('keeps working with aliases to directories outside the source and dist', () => {
     const source = copySource();
     const home = freshHome();
