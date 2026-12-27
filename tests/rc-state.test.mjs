@@ -3363,7 +3363,7 @@ test('slice findings count only for the current head and survive degradation, su
   update('--to', 'AUDITING');
   assert.match(refused('--ack-assurance-gap'), /OPEN_BLOCKERS: .*slice/);
   const stored = parseState(fs.readFileSync(stateFile(f), 'utf8'));
-  assert.equal(stored.meta.slice_findings.length, 1);
+  assert.deepEqual(stored.meta.slice_findings.map((a) => [a.verdict, a.audit_majors]), [['APPROVE', 1], ['CHANGES_REQUESTED', 2]]);
   assert.throws(() => parseState(fs.readFileSync(stateFile(f), 'utf8').replace(/^slice_findings: .*$/m, 'slice_findings: "[]"')), /invalid slice findings/);
   const restored = update('--restore-review', ...auditArgs(whole));
   assert.deepEqual([restored.achieved_assurance, restored.slice_findings], ['A3', undefined]);
@@ -3377,6 +3377,92 @@ test('slice findings count only for the current head and survive degradation, su
   update(...auditArgs(writeReceipt(f, first, fixed, ['b'], { audit_blockers: 1, audit_majors: 0 })));
   assert.match(refused(), /OPEN_BLOCKERS: .*slice/);
   assert.equal(update('--to', 'AWAITING_REVIEW', ...auditArgs(writeReceipt(f, f.base, fixed, ['a', 'b'], CLEAN_AUDIT))).achieved_assurance, 'A2');
+});
+
+/** A task in AUDITING with an integrated approval, and a step that also admits an approved slice with open Majors. */
+function auditedTask(options, approval = {}) {
+  const f = fixture();
+  let rev = ok(f, 'init', '--profile', 'rcstack-engineering', '--goal', 'g', ...options).rev;
+  const update = (...args) => {
+    const out = ok(f, 'transition', '--expected-rev', String(rev), ...args);
+    rev = out.rev;
+    return out;
+  };
+  for (const phase of ['RESEARCHING', 'PLANNING', 'EXECUTING']) update('--to', phase);
+  const first = commitFile(f.repo, 'a', 'one', 'first');
+  const head = commitFile(f.repo, 'b', 'two', 'second');
+  const hardened = { checks_passed: ['mechanical', 'behavioral', 'hardened'] };
+  const whole = () => auditArgs(writeReceipt(f, f.base, head, ['a', 'b'], { ...hardened, ...CLEAN_AUDIT }), ['builder 1'], approval);
+  const slice = (majors) => auditArgs(writeReceipt(f, first, head, ['b'], { ...hardened, audit_blockers: 0, audit_majors: majors }));
+  update('--to', 'VERIFYING', ...whole());
+  update('--to', 'AUDITING');
+  const refused = (...args) => {
+    const res = run(f, 'transition', '--expected-rev', String(rev), ...args);
+    assert.equal(res.status, 1, res.stdout);
+    return res.stderr;
+  };
+  return { f, head, update, refused, whole, slice };
+}
+const HELD_BY_MAJOR = /OPEN_BLOCKERS: audit of slice .* left Majors open \(0 Blocker\(s\), 1 Major\(s\)\)/;
+
+test('an approved slice with an open Major holds a Tier 3 task like any other open Major', () => {
+  // With and without the A3 that the finding lowers: at A2 it must not disappear.
+  for (const approval of [{}, { cross_family: false }]) {
+    const { f, update, refused, whole, slice } = auditedTask(['--playbook', 'security-critical', '--tier', '3'], approval);
+    assert.equal(stateGate(f).json.reasons?.some((r) => /open blocker/.test(r)) ?? false, false);
+    assert.equal(update(...slice(1)).achieved_assurance, 'A2');
+    // Nothing but a full audit or a new head clears it.
+    update(...slice(0));
+    update('--resolve-blockers');
+    for (const extra of [[], ['--ack-assurance-gap'], ['--resolve-blockers', '--ack-assurance-gap']]) {
+      assert.match(refused('--to', 'AWAITING_REVIEW', ...extra), HELD_BY_MAJOR);
+    }
+    const shown = ok(f, 'show', '--json');
+    assert.deepEqual(shown.slice_findings.map((a) => [a.verdict, a.audit_majors]), [['APPROVE', 1]]);
+    assert.equal(shown.blockers.length, 1);
+    assert.match(shown.blockers[0], /^audit of slice .* left Majors open/);
+    assert.match(stateGate(f).json.reasons.join('\n'), /open blocker\(s\): audit of slice .* left Majors open/);
+    const cleared = update('--to', 'AWAITING_REVIEW', ...whole(), ...(approval.cross_family === false ? ['--ack-assurance-gap'] : []));
+    assert.deepEqual([cleared.phase, cleared.slice_findings], ['AWAITING_REVIEW', undefined]);
+  }
+});
+
+test('an approved slice with an open Major passes at Tier 2 and holds the task once it is escalated to Tier 3', () => {
+  const { f, update, refused, slice } = auditedTask(['--playbook', 'feature-build', '--tier', '2'], { cross_family: false });
+  assert.equal(update(...slice(1)).achieved_assurance, 'A2');
+  assert.deepEqual(ok(f, 'show', '--json').blockers, []);
+  assert.equal(stateGate(f).status, 0);
+  assert.equal(update('--to', 'AWAITING_REVIEW').achieved_assurance, 'A2', 'Tier 2 allows open Majors');
+  update('--to', 'EXECUTING', '--escalate-tier', '3');
+  update('--to', 'VERIFYING');
+  update('--to', 'AUDITING');
+  assert.match(refused('--to', 'AWAITING_REVIEW', '--ack-assurance-gap'), HELD_BY_MAJOR);
+  assert.equal(ok(f, 'show', '--json').blockers.length, 1);
+  assert.equal(stateGate(f).status, 1);
+
+  // Escalating in the same step as the review is no way around it, and a new head ends the finding.
+  const other = auditedTask(['--playbook', 'feature-build', '--tier', '2']);
+  other.update(...other.slice(1));
+  assert.match(other.refused('--to', 'AWAITING_REVIEW', '--escalate-tier', '3', '--ack-assurance-gap'), HELD_BY_MAJOR);
+  commitFile(other.f.repo, 'b', 'fixed', 'fix');
+  assert.equal(other.update('--next', 'audit again').slice_findings, undefined);
+});
+
+test('the gap left by an open Major in a slice is disclosed and accepted under that reason', () => {
+  const { f, head, update, refused, slice } = auditedTask(['--playbook', 'feature-build', '--tier', '2', '--required-assurance', 'A3']);
+  assert.equal(update(...slice(1)).achieved_assurance, 'A2');
+  assert.match(refused('--to', 'AWAITING_REVIEW'), /ASSURANCE_GAP/);
+  assert.equal(update('--to', 'AWAITING_REVIEW', '--ack-assurance-gap').gap.reason, 'open-majors');
+  assert.match(refused('--to', 'SHIPPED', '--accept-gap-for', head, '--gap-reason', 'missing-hardened'), /STALE_GAP/);
+  const bytes = fs.readFileSync(stateFile(f), 'utf8');
+  const forged = (from, to) => {
+    assert.ok(bytes.includes(from), from);
+    return () => parseState(bytes.replace(from, to));
+  };
+  assert.throws(forged('achieved_assurance: "A2"', 'achieved_assurance: "A3"'), /invalid slice findings/);
+  const line = /^slice_findings: .*$/m.exec(bytes)[0];
+  assert.throws(forged(line, line.replace('\\"audit_majors\\":1', '\\"audit_majors\\":0')), /invalid slice findings/);
+  assert.equal(update('--to', 'SHIPPED', '--accept-gap-for', head, '--gap-reason', 'open-majors').phase, 'SHIPPED');
 });
 
 test('related versioned authors survive two slices and integrated review', () => {

@@ -14,11 +14,13 @@ No machine activation, changes to target repositories, new dependencies or chang
 
 Record the need for re-audit separately from the prior integrated approval when adverse same-head slice evidence is admitted. Clear the hold only on a fresh full audit or changed head. Keep diagnostics actionable and preserve the existing interfaces except where this proposal explicitly narrows accepted input.
 
-The hold is the optional state field `slice_findings`: a JSON list of the admitted slice audits with
-verdict `CHANGES_REQUESTED` whose head is the recorded head. It is absent when there is none, so other
-records keep their bytes. While present, achieved assurance is at most `A1`, `AWAITING_REVIEW` and
-`SHIPPED` stop with `OPEN_BLOCKERS`, and `show --json` adds one entry per audit to `blockers`, which
-also fails `rcstack gate`. An approved slice with open Majors lowers `A3` to `A2`.
+The optional state field `slice_findings` is a JSON list of the admitted slice audits whose head is the
+recorded head and which request changes or leave Majors open. It is absent when there is none, so other
+records keep their bytes. An audit that requests changes caps achieved assurance at `A1` and holds the
+task: `AWAITING_REVIEW` and `SHIPPED` stop with `OPEN_BLOCKERS`, and `show --json` adds one entry per
+audit to `blockers`, which also fails `rcstack gate`. An approved slice with open Majors lowers `A3` to
+`A2` with the gap reason `open-majors`. It holds the task in the same way at Tier 3, also when the task
+is escalated later, and does not hold it below Tier 3.
 
 ## Non-Overlapping File Slices
 
@@ -31,6 +33,7 @@ also fails `rcstack gate`. An approved slice with open Majors lowers `A3` to `A2
 ## Failure Modes
 
 - A later current-head slice with an open audit blocker was admitted but the original A2 approval still allowed shipping.
+- Lowering assurance without recording the open Major loses it on escalation and misstates the gap.
 - Treating slices as irrelevant to negative evidence preserves stale approval after a new blocker.
 
 ## Acceptance Criteria

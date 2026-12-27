@@ -91,7 +91,7 @@ const META_FIELDS = Object.freeze([
 ]);
 /**
  * Present only while they carry information: where BLOCKED returns to, the pre-escalation tier, and
- * the slice audits that requested changes at the recorded head.
+ * the slice audits that requested changes or left Majors open at the recorded head.
  */
 const OPTIONAL_META = Object.freeze(['blocked_from', 'escalated_from_tier', 'slice_findings']);
 const BODY_HEADINGS = Object.freeze(['## Active Goal', '## Admitted Receipts', '## Next Step', '## Open Blockers']);
@@ -377,9 +377,10 @@ function evidenceSummary(meta) {
   return out;
 }
 
-/** Adverse slice audits as open blockers. They are derived, so no flag can resolve them. */
+/** Slice audits that hold the task, as open blockers; Tier 3 allows no open Major. They are derived, so no flag can resolve them. */
 function sliceBlockers(meta) {
-  return (meta.slice_findings ?? []).map((a) => `audit of slice ${a.base_sha.slice(0, 12)}..${a.head_sha.slice(0, 12)} by ${a.reviewer} requested changes ` +
+  const holding = (meta.slice_findings ?? []).filter((a) => a.verdict === 'CHANGES_REQUESTED' || meta.risk_tier === 3);
+  return holding.map((a) => `audit of slice ${a.base_sha.slice(0, 12)}..${a.head_sha.slice(0, 12)} by ${a.reviewer} ${a.verdict === 'CHANGES_REQUESTED' ? 'requested changes' : 'left Majors open'} ` +
     `(${a.audit_blockers} Blocker(s), ${a.audit_majors} Major(s)); only a fresh audit of the whole task or a new commit clears it`);
 }
 
@@ -415,8 +416,9 @@ function validateEvidence(m, bad) {
         m.contributors.some(c => contributorConflict(c, a.reviewer))) bad('invalid stored audit');
   }
   const findings = m.slice_findings;
-  if (findings !== undefined && (!Array.isArray(findings) || findings.length === 0 || rank(m.achieved_assurance) >= 2 ||
-      findings.some(x => validateAuditObject(x).errors.length || x.verdict !== 'CHANGES_REQUESTED' || x.head_sha !== m.head_sha))) bad('invalid slice findings');
+  if (findings !== undefined && (!Array.isArray(findings) || findings.length === 0 || m.achieved_assurance === 'A3' ||
+      findings.some(x => validateAuditObject(x).errors.length || x.head_sha !== m.head_sha ||
+        (x.verdict === 'CHANGES_REQUESTED' ? rank(m.achieved_assurance) >= 2 : !x.audit_majors)))) bad('invalid slice findings');
   if (rank(m.achieved_assurance) >= 2 && (!a || a.verdict !== 'APPROVE' || a.audit_blockers !== 0)) bad('missing independent approval');
   if (m.achieved_assurance === 'A3' && (a.cross_family !== true || a.audit_majors !== 0)) bad('missing hardened approval');
   if (m.gap && rank(m.achieved_assurance) >= rank(m.required_assurance)) bad('gap must be below floor');
@@ -474,10 +476,10 @@ function updateEvidence(m, admission, integrated, head, flags) {
     if (admission.audit) delete m.slice_findings;
   } else if (admission.audit && admission.head_sha === head) {
     // A slice earns no credit, but what it found at this head is part of the whole task.
-    if (admission.audit.verdict === 'CHANGES_REQUESTED') {
-      m.slice_findings = [...(m.slice_findings ?? []), admission.audit];
-      m.achieved_assurance = capped(m.achieved_assurance);
-    } else if (admission.audit.audit_majors && m.achieved_assurance === 'A3') m.achieved_assurance = 'A2';
+    const adverse = admission.audit.verdict === 'CHANGES_REQUESTED';
+    if (adverse || admission.audit.audit_majors) m.slice_findings = [...(m.slice_findings ?? []), admission.audit];
+    if (adverse) m.achieved_assurance = capped(m.achieved_assurance);
+    else if (admission.audit.audit_majors && m.achieved_assurance === 'A3') m.achieved_assurance = 'A2';
   }
 }
 
@@ -485,7 +487,7 @@ function gapFields(m) {
   const level = m.achieved_assurance;
   const reason = m.degraded_reason ?? (!m.audit ? 'missing-review' :
     level === 'A2' && !m.audit.cross_family ? 'missing-cross-family' :
-    level === 'A2' && m.audit.audit_majors ? 'open-majors' :
+    level === 'A2' && (m.audit.audit_majors || m.slice_findings) ? 'open-majors' :
     level === 'A0' ? 'missing-mechanical' : level === 'A1' ? 'missing-behavioral' : 'missing-hardened');
   return { base_sha: m.base_sha, head_sha: m.head_sha, required: m.required_assurance, achieved: level, reason };
 }
@@ -508,7 +510,8 @@ function reviewGate(m, state, id, flags) {
   if (to !== 'AWAITING_REVIEW' && to !== 'SHIPPED') return '';
   if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
   if (state.blockers.length) fail('OPEN_BLOCKERS', state.blockers.length + ' open blocker(s) remain');
-  if (m.slice_findings) fail('OPEN_BLOCKERS', sliceBlockers(m).join('; '));
+  const held = sliceBlockers(m);
+  if (held.length) fail('OPEN_BLOCKERS', held.join('; '));
   if (m.audit && (m.audit.audit_blockers || m.audit.verdict !== 'APPROVE' ||
       (m.risk_tier === 3 && m.audit.audit_majors))) fail('OPEN_BLOCKERS', 'ASSURANCE_GAP: audit findings prevent approval');
   if (rank(m.achieved_assurance) >= rank(m.required_assurance)) {
