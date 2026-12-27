@@ -416,9 +416,28 @@ function firstFence(text) {
   if (!close) return null;
   return {
     label: open[1],
+    before: text.slice(0, open.index),
     body: text.slice(open.index + open[0].length, close.index),
     rest: `${text.slice(0, open.index)}\n${text.slice(closer.lastIndex)}`,
   };
+}
+
+/**
+ * Whether text that begins with a brace, but is not JSON, is prose around the fence. Any receipt field before
+ * the fence or evidence after it may come from a broken raw JSON receipt, so then it is not (DEC-146).
+ */
+function followsProse(fence) {
+  return namedFields(fence.body, RECEIPT_FIELDS).length > 0 &&
+    namedFields(fence.before, RECEIPT_FIELDS).length === 0 && namedFields(fence.rest, EVIDENCE_FIELDS).length === 0;
+}
+
+function isJson(source) {
+  try {
+    JSON.parse(source);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The YAML parser rescans a long bare number from every digit; no valid field starts with one. */
@@ -449,17 +468,15 @@ export function parseReceipt(input) {
   if (typeof text !== 'string' || text.trim() === '') throw new Error('receipt is empty');
   let source = text.trim();
   let asJson = source.startsWith('{');
-  if (!asJson) {
-    const fence = firstFence(text);
-    if (fence) {
-      source = fence.body;
-      if (namedFields(source, RECEIPT_FIELDS).length > 0 && holdsReceipt(fence.rest)) {
-        throw new Error('the document contains more than one receipt; return exactly one fenced receipt');
-      }
-      asJson = fence.label === 'json' || source.trim().startsWith('{');
-    } else {
-      source = text;
+  const fence = asJson && isJson(source) ? null : firstFence(text);
+  if (fence && (!asJson || followsProse(fence))) {
+    source = fence.body;
+    if (namedFields(source, RECEIPT_FIELDS).length > 0 && holdsReceipt(fence.rest)) {
+      throw new Error('the document contains more than one receipt; return exactly one fenced receipt');
     }
+    asJson = fence.label === 'json' || source.trim().startsWith('{');
+  } else if (!asJson) {
+    source = text;
   }
   let receipt;
   try {

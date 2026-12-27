@@ -937,6 +937,50 @@ describe('receipt formats and CLI', () => {
     }
   });
 
+  test('prose that begins with a brace does not hide the one fenced receipt after it', () => {
+    const f = makeRepo();
+    const data = receipt(f.base, f.head);
+    const fences = [`\`\`\`yaml\n${toYaml(data)}\`\`\`\n`, `~~~json\n${JSON.stringify(data, null, 2)}\n~~~\n`];
+    const file = path.join(SANDBOX, 'receipt-prose.md');
+    for (const prose of ['', 'Done.\n\n', '{Done} The slice is finished.\n\n', '{\n', '{"status": "ok"}\n\n', '  {note: see below}\n', '{ "unfinished": \n\n']) {
+      for (const fenced of fences) {
+        for (const doc of [`${prose}${fenced}`, `${prose}${fenced}\nThanks. {bye}\n`]) {
+          assert.deepEqual(parseReceipt(doc), data, doc);
+        }
+      }
+      fs.writeFileSync(file, `${prose}${fences[0]}`);
+      const fromFile = cli(['--receipt', file, '--repo', f.repo]);
+      assert.equal(fromFile.status, 0, fromFile.stdout);
+      assert.equal(cli(['--receipt', '-', '--repo', f.repo], `${prose}${fences[0]}`).stdout, fromFile.stdout);
+    }
+  });
+
+  test('a broken raw JSON receipt is never replaced by a fence near or inside it', () => {
+    const data = receipt('a'.repeat(40), 'b'.repeat(40));
+    const failing = JSON.stringify({ ...data, verify_exit_code: 1 });
+    const fence = `\`\`\`yaml\n${toYaml(data)}\`\`\`\n`;
+    for (const doc of [
+      `${failing.slice(0, -1)},}\n\n${fence}`, // a trailing comma
+      `${failing.slice(0, 200)}\n\n${fence}`, // cut off
+      `{"verify_exit_code": 1\n${fence}`,
+      `{"slice": "S1",\n${fence}`,
+      `{"verify\\u005fexit_code": 1\n${fence}`,
+      `{"note": "\n${fence}", "verify_exit_code": 1}`, // the fence sits in a broken string
+      `{"slice": "x"}\n{"verify_exit_code": 1}\n${fence}`,
+      '{"status": \n```\n# pass 41\n```\n', // no receipt in the fence
+    ]) {
+      assert.throws(() => parseReceipt(doc), /receipt is not valid JSON/, doc);
+    }
+    // A complete receipt outside the fence, or a second fence, stays a second receipt.
+    assert.throws(() => parseReceipt(`${failing}\n\n${fence}`), /not valid JSON/);
+    for (const second of [fence, `\`\`\`json\n${failing}\n\`\`\`\n`]) {
+      assert.throws(() => parseReceipt(`{Done}\n${fence}\n${second}`), Error);
+    }
+    // A valid raw JSON receipt is still read whole, whatever its strings hold.
+    const quoting = { ...data, assumptions: [`{see}\n${fence}`] };
+    assert.deepEqual(parseReceipt(JSON.stringify(quoting)), quoting);
+  });
+
   test('a JSON receipt that repeats a field is rejected in either order, from a file and from stdin', () => {
     const f = makeRepo();
     const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
