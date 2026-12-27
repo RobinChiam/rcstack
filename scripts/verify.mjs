@@ -339,7 +339,8 @@ function nameMatchers(name) {
   const bounded = (body) => new RegExp(`(?<![a-z0-9])${body}(?![a-z0-9])`, 'i');
   const matchers = [bounded(tokens.join(sep))];
   const words = tokens.filter((t) => /[a-z]/.test(t));
-  if (words.length >= 2 && words.join('').length >= 6) matchers.push(bounded(words.join(`(?:${sep}\\d+)*${sep}`)));
+  // The gap is one character class: a repeated group of digits would backtrack exponentially.
+  if (words.length >= 2 && words.join('').length >= 6) matchers.push(bounded(words.join('[\\s_.\\d-]*')));
   return matchers;
 }
 

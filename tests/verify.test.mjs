@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   parseYaml,
   YamlError,
@@ -345,6 +345,45 @@ describe('model-name detection', () => {
   test('does not flag ordinary words that merely contain a family name', () => {
     assert.deepEqual(findModelNames('~/.gemini/profile, gemini-profile, a prosol solution, opus magnum, fable, haiku, the o2 sensor'), []);
     assert.deepEqual(findModelNames('Help the learner grok the architecture; they grokked it.'), []);
+  });
+  test('a long run of digits after a family word cannot stall the scan', () => {
+    // In a child, so that a stalled scan is killed and reported instead of hanging the suite. The
+    // limit is far above the few milliseconds the scan needs, to hold on a busy machine.
+    const child = `
+      import { findModelNames, checkProfileDocument, profileModelNames } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts/verify.mjs')).href)};
+      import fs from 'node:fs';
+      const load = (rel) => fs.readFileSync(${JSON.stringify(ROOT)} + '/profiles/' + rel, 'utf8');
+      const { profiles } = checkProfileDocument(load('rcstack-main.yaml'), JSON.parse(load('schema.json')));
+      const names = [...new Set(Object.values(profiles).flatMap(profileModelNames))];
+      if (names.length < 5) throw new Error('no bound names');
+      const runs = ['1'.repeat(44), '1'.repeat(100000), '1 '.repeat(50000), '- _.'.repeat(25000), '1-_'.repeat(30000),
+        '2026-12-21 2026-12-22 2026-12-23 2026-12-24 2026-12-25', '10.20.30.40 10.20.30.41 10.20.30.42 10.20.30.43', '18446744073709551615-202612262359'];
+      for (const word of ['claude', 'gpt', 'gemini', '**claude**', 'nova']) {
+        for (const run of runs) findModelNames(word + '-' + run + ' ended', [...names, 'Nova Prime Nine 3.1']);
+      }
+      console.log('done');`;
+    const res = spawnChild(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(res.signal, null, 'the scan was still running after 60 seconds');
+    assert.equal(res.stdout, 'done\n', res.stderr);
+  });
+  test('the gap between the words of a bound name accepts exactly the separators and versions it always did', () => {
+    // The earlier pattern, exponential on long input and safe on these short gaps, is the reference.
+    const reference = /(?<![a-z0-9])nova(?:[\s_.-]*\d+)*[\s_.-]*prime(?![a-z0-9])/i;
+    let gaps = [''];
+    let matched = 0;
+    let total = 0;
+    for (let length = 0; length <= 4; length += 1) {
+      for (const gap of gaps) {
+        const text = `use nova${gap}prime here`;
+        const expected = reference.test(text);
+        assert.equal(findModelNames(text, ['Nova Prime 3.1']).length > 0, expected, JSON.stringify(text));
+        matched += expected ? 1 : 0;
+        total += 1;
+      }
+      gaps = gaps.flatMap((gap) => [' ', '-', '_', '.', '1', ',', 'x'].map((c) => gap + c));
+    }
+    assert.deepEqual([matched, total], [781, 2801]);
+    for (const text of ['supernova 3 prime', 'nova 3 primed', 'nova 3', 'nova and prime']) assert.deepEqual(findModelNames(text, ['Nova Prime 3.1']), [], text);
   });
   test('sameModel compares model identity, not spelling', () => {
     assert.equal(normalizeModelName('Gemini 4 Neon'), 'gemini4neon');
