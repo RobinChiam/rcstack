@@ -537,6 +537,62 @@ describe('independence from the machine git configuration', () => {
     assert.match(JSON.parse(bounded.stdout).reasons.join('\n'), /outside --allowed-paths: auth\.js/);
   });
 
+  /** `link/../work`: git opens far/work, while collapsing the name first selects the sibling work. */
+  function twoCheckouts() {
+    const f = makeRepo();
+    const dir = `${f.repo}-linked-parent`;
+    fs.mkdirSync(path.join(dir, 'far/deep'), { recursive: true });
+    fs.symlinkSync(path.join(dir, 'far/deep'), path.join(dir, 'link'));
+    const [named, sibling] = [path.join(dir, 'far/work'), path.join(dir, 'work')];
+    for (const copy of [named, sibling]) git(dir, 'clone', '-q', '--no-hardlinks', f.repo, copy);
+    return { repo: f.repo, first: f.base, head: f.head, dir, named, sibling, supplied: `${dir}/link/../work` };
+  }
+
+  test('--repo selects the checkout git opens, not a clean sibling with a similar path', () => {
+    const f = twoCheckouts();
+    const text = JSON.stringify(receipt(f.first, f.head));
+    write(f.named, 'scratch.txt', 'uncommitted\n');
+    assert.ok(fs.existsSync(`${f.supplied}/scratch.txt`), 'the supplied name opens the dirty checkout');
+    const relative = `${path.relative(process.cwd(), f.dir)}/link/../work`;
+    for (const repo of [f.supplied, relative, `${f.supplied}/src`]) {
+      const res = cli(['--receipt', '-', '--repo', repo], text);
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(JSON.parse(res.stdout).reasons.join('\n'), /working tree is not clean/);
+      assert.match(evaluateReceipt({ receiptText: text, repo }).reasons.join('\n'), /working tree is not clean/);
+    }
+    // The opposite: only the sibling is dirty, or there is no sibling at all.
+    fs.rmSync(path.join(f.named, 'scratch.txt'));
+    write(f.sibling, 'scratch.txt', 'uncommitted\n');
+    assert.equal(cli(['--receipt', '-', '--repo', f.supplied], text).status, 0);
+    fs.rmSync(f.sibling, { recursive: true });
+    assert.equal(cli(['--receipt', '-', '--repo', f.supplied], text).status, 0);
+  });
+
+  test('ordinary --repo spellings still work, and audit containment follows the checkout they open', () => {
+    const f = twoCheckouts();
+    const claim = JSON.stringify(receipt(f.first, f.head, { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 }));
+    const record = auditRecord(f.first, f.head);
+    const run = (repo, audit) => {
+      const res = cli(['--receipt', '-', '--repo', repo, '--audit', audit, '--contributor', 'Claude Opus 5.5'], claim);
+      return { exit: res.status, ...JSON.parse(res.stdout) };
+    };
+    const outside = writeAudit(record);
+    const linkedTree = `${f.repo}-tree`;
+    git(f.repo, 'worktree', 'add', '-q', '--detach', linkedTree, f.head);
+    const alias = `${f.repo}-alias`;
+    fs.symlinkSync(f.repo, alias);
+    for (const repo of [`${f.repo}/src`, linkedTree, `${f.repo}/src/..`, `${f.repo}/src/../tests`, alias, `${alias}/src/`, path.relative(process.cwd(), f.repo), f.supplied]) {
+      const result = run(repo, outside);
+      assert.equal(result.assurance, 'A3', `${repo}: ${result.reasons.join('\n')}`);
+    }
+    write(f.named, '.git/info/exclude', 'audit-*.json\n');
+    const inside = writeAudit(record, f.named);
+    const refused = run(f.supplied, inside);
+    assert.equal(refused.exit, 1, `admitted at ${refused.assurance}`);
+    assert.match(refused.reasons.join('\n'), /audit file must live outside the target repository/);
+    assert.match(run(`${f.dir}/missing/../work`, outside).reasons.join('\n'), /is not a git work tree/);
+  });
+
   /** Admits only what the commit objects say: `honest` lists the real diff, `claimed` hides auth.js. */
   function auditedPair(f) {
     const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };

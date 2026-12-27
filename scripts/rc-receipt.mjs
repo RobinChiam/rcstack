@@ -1111,7 +1111,8 @@ export function main(argv) {
   }
   const result = evaluateReceipt({
     receiptText,
-    repo: path.resolve(opts.repo ?? process.cwd()),
+    // As supplied: collapsing "link/.." here could select another checkout than git opens (DEC-137).
+    repo: opts.repo ?? process.cwd(),
     allowedPaths: opts.allowed,
     auditPath: opts.audit,
     contributors: opts.contributors,
