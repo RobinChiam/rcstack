@@ -299,6 +299,12 @@ make_dir() {
   check_dirs die "$1"
   mkdir -p "$1"
 }
+# The same for a directory of the runtime, which holds task state and telemetry: a new one is closed to group
+# and others whatever the umask or a default ACL says, and one that is already there keeps its mode (DEC-253).
+make_private_dir() {
+  check_dirs die "$1"
+  [ -d "$1" ] || (umask 077 && mkdir -p -m 700 "$1")
+}
 # The real run takes the lock with an exclusive mkdir; the preview must report one that would stop it.
 if present "$RC_HOME/.install.lock"; then
   collide "$RC_HOME/.install.lock exists: another install is running, or one crashed; remove it if none is in progress"
@@ -689,13 +695,15 @@ fi
 if [ -e "$RC_HOME/runtime/.git" ]; then
   say "$DO keep $RC_HOME/runtime (shadow git repository already initialized)"
 else
-  say "$DO initialize the local-only shadow git repository in $RC_HOME/runtime"
+  runtime_mode="new directory, mode 700: closed to group and others"
+  if [ -d "$RC_HOME/runtime" ]; then runtime_mode="existing directory: its mode is kept"; fi
+  say "$DO initialize the local-only shadow git repository in $RC_HOME/runtime ($runtime_mode)"
   if [ "$DRY_RUN" -eq 0 ]; then
-    make_dir "$RC_HOME/runtime"
-    git -c init.defaultBranch=main init -q "$RC_HOME/runtime"
+    make_private_dir "$RC_HOME/runtime"
+    (umask 077 && git -c init.defaultBranch=main -c core.sharedRepository=umask init -q "$RC_HOME/runtime")
   fi
 fi
-if [ "$DRY_RUN" -eq 0 ]; then make_dir "$RC_HOME/runtime/state"; fi
+if [ "$DRY_RUN" -eq 0 ]; then make_private_dir "$RC_HOME/runtime/state"; fi
 
 # ---------------------------------------------------------------------------- 6. harness links
 linked=0

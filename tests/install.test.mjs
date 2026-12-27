@@ -367,6 +367,75 @@ describe('--from-local promote', () => {
     assert.deepEqual(fs.readdirSync(rc).filter((n) => n.startsWith('.')), [], 'no staging directory or lock is left behind');
   });
 
+  /** Run `fn` with this umask; children inherit it. */
+  const withUmask = (mask, fn) => {
+    const before = process.umask(mask);
+    try {
+      return fn();
+    } finally {
+      process.umask(before);
+    }
+  };
+  const modeOf = (file) => (fs.statSync(file).mode & 0o777).toString(8);
+  /** Everything below and including `dir` that group or others can use in any way. */
+  const openPaths = (dir) => [dir, ...fs.readdirSync(dir, { recursive: true }).map((name) => path.join(dir, name))]
+    .filter((file) => (fs.lstatSync(file).mode & 0o077) !== 0);
+  // A machine-wide setting that asks git to share its repositories.
+  const SHARED_GIT = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.sharedRepository', GIT_CONFIG_VALUE_0: 'world' };
+
+  test('a new runtime and its shadow repository are closed to group and others whatever the umask is', () => {
+    for (const [mask, env] of [[0o022, {}], [0o000, {}], [0o000, SHARED_GIT]]) {
+      const home = freshHome();
+      const rc = path.join(home, '.rcstack');
+      const runtime = path.join(rc, 'runtime');
+      const label = `umask ${mask.toString(8)} ${Object.keys(env).length ? 'with a shared git setting' : ''}`;
+      const plan = withUmask(mask, () => install(home, ['--dry-run'], { env }));
+      assert.equal(plan.status, 0, plan.out);
+      assert.match(plan.stdout, /\[dry-run\] would initialize the local-only shadow git repository in .*\/runtime \(new directory, mode 700: closed to group and others\)/);
+      assert.deepEqual(snapshot(home), [], 'the preview creates nothing');
+
+      const res = withUmask(mask, () => install(home, [], { env }));
+      assert.equal(res.status, 0, res.out);
+      assert.deepEqual(['', '.git', '.git/objects', 'state'].map((name) => modeOf(path.join(runtime, name))), Array(4).fill('700'), label);
+      assert.deepEqual(openPaths(runtime), [], label);
+      // The rest of the installation still follows the umask of the caller.
+      assert.equal(modeOf(path.join(rc, 'profiles')), (0o777 & ~mask).toString(8), label);
+
+      const again = withUmask(mask, () => install(home, [], { env }));
+      assert.equal(again.status, 0, again.out);
+      assert.deepEqual(openPaths(runtime), [], `${label}, installed again`);
+    }
+  });
+
+  test('a runtime that already exists keeps its mode, and only what the install adds to it is closed', () => {
+    for (const [mask, modes] of [[0o022, [0o755, 0o700]], [0o000, [0o777, 0o750]]]) {
+      for (const mode of modes) {
+        const home = freshHome();
+        const runtime = path.join(home, '.rcstack', 'runtime');
+        const log = path.join(runtime, 'telemetry.jsonl');
+        fs.mkdirSync(runtime, { recursive: true });
+        fs.writeFileSync(log, '');
+        fs.chmodSync(log, 0o644);
+        fs.chmodSync(runtime, mode);
+        const label = `umask ${mask.toString(8)}, runtime ${mode.toString(8)}`;
+        const plan = withUmask(mask, () => install(home, ['--dry-run']));
+        assert.match(plan.stdout, /would initialize the local-only shadow git repository in .*\/runtime \(existing directory: its mode is kept\)/, label);
+        assert.equal(modeOf(runtime), mode.toString(8), `${label}, after the preview`);
+        const res = withUmask(mask, () => install(home));
+        assert.equal(res.status, 0, res.out);
+        assert.equal(modeOf(runtime), mode.toString(8), label);
+        assert.deepEqual(openPaths(runtime).filter((file) => file !== runtime), [log], label);
+
+        // With its repository in place, an open runtime is left as it is, whatever is in it.
+        fs.chmodSync(path.join(runtime, '.git'), 0o755);
+        fs.chmodSync(path.join(runtime, 'state'), 0o755);
+        const again = withUmask(mask, () => install(home));
+        assert.equal(again.status, 0, again.out);
+        assert.deepEqual(['', '.git', 'state'].map((name) => modeOf(path.join(runtime, name))), [mode.toString(8), '755', '755'], label);
+      }
+    }
+  });
+
   test('records unknown instead of clean when git cannot read the checkout', () => {
     const { repo } = createTaggedRepo(null);
     const script = path.join(repo, 'adapters/install.sh');
