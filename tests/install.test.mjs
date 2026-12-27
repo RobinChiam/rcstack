@@ -2285,7 +2285,7 @@ describe('refusals', () => {
     const home = freshHome();
     const cliLink = path.join(home, '.local/bin/rcstack');
     const target = `${path.join(home, '.rcstack/dist/bin/rcstack')}\n`;
-    const res = install(home, [], { env: shimDuringStaging(`mkdir -p '${path.dirname(cliLink)}'; ln -s '${target}' '${cliLink}'`) });
+    const res = install(home, [], { env: shimDuringStaging(`mkdir -p '${path.dirname(cliLink)}'; ln -s '${target}' '${cliLink}'`, 'date') });
     assert.equal(res.status, 1, res.out);
     assert.match(res.stderr, /error: refusing to repoint/);
     assert.equal(fs.readlinkSync(cliLink), target);
@@ -2337,7 +2337,7 @@ describe('refusals', () => {
 
     const changed = freshHome();
     const at = path.join(changed, cli);
-    const late = install(changed, [], { env: shimDuringStaging(`mkdir -p '${path.dirname(at)}'; ln -s $'/late\\ninstall: OK: forged\\033[2K' '${at}'`) });
+    const late = install(changed, [], { env: shimDuringStaging(`mkdir -p '${path.dirname(at)}'; ln -s $'/late\\ninstall: OK: forged\\033[2K' '${at}'`, 'date') });
     assert.equal(late.status, 1, late.out);
     assert.match(late.stderr, /error: refusing to repoint/);
     clean(late, 'CLI link planted during the install');
@@ -2347,11 +2347,77 @@ describe('refusals', () => {
   test('refuses to repoint a CLI link that changed during the install', () => {
     const home = freshHome();
     const cliLink = path.join(home, '.local/bin/rcstack');
-    const env = shimDuringStaging(`mkdir -p '${path.dirname(cliLink)}'; ln -s /unrelated/tool '${cliLink}'`);
+    const env = shimDuringStaging(`mkdir -p '${path.dirname(cliLink)}'; ln -s /unrelated/tool '${cliLink}'`, 'date');
     const res = install(home, [], { env });
     assert.equal(res.status, 1, res.out);
     assert.match(res.stderr, /error: refusing to repoint .*\.local\/bin\/rcstack -> \/unrelated\/tool/);
     assert.equal(fs.readlinkSync(cliLink), '/unrelated/tool');
+  });
+
+  test('repeats every destination check before the swap, so a late collision replaces nothing', () => {
+    for (const [label, plant, pattern, left] of [
+      ['a file where a harness directory belongs', 'echo x >.codex', /\.codex exists and is not a directory/, ['.codex [2]']],
+      ['a directory where a skill link belongs', 'mkdir -p .cursor/skills/rc-retro', /rc-retro exists and is not a symbolic link/,
+        ['.cursor/', '.cursor/skills/', '.cursor/skills/rc-retro/']],
+      ['a file where the CLI directory belongs', 'mkdir .local; echo x >.local/bin', /\.local\/bin exists and is not a directory/, ['.local/', '.local/bin [2]']],
+      ['a file where the CLI link belongs', 'mkdir -p .local/bin; echo x >.local/bin/rcstack', /bin\/rcstack exists and is not a symbolic link/,
+        ['.local/', '.local/bin/', '.local/bin/rcstack [2]']],
+      ['a foreign CLI link', 'mkdir -p .local/bin; ln -s /unrelated/tool .local/bin/rcstack', /bin\/rcstack is a symbolic link to an unrelated target \(\/unrelated\/tool\)/,
+        ['.local/', '.local/bin/', '.local/bin/rcstack -> /unrelated/tool']],
+      ['a directory reached through a planned link', 'mkdir -p old .claude/skills; ln -s ../../old .claude/skills/rc-init; ln -s .claude/skills/rc-init .local',
+        /\.local must be a directory, but the install also places a link there/,
+        ['.claude/', '.claude/skills/', '.claude/skills/rc-init -> ../../old', '.local -> .claude/skills/rc-init', 'old/']],
+      ['a directory where the metadata belongs', 'mkdir .rcstack/install-meta.json', /install-meta\.json exists and is not a regular file/, ['.rcstack/install-meta.json/']],
+      ['a file where the runtime state belongs', 'mkdir .rcstack/runtime; echo x >.rcstack/runtime/state', /runtime\/state exists and is not a directory/,
+        ['.rcstack/runtime/', '.rcstack/runtime/state [2]']],
+      ['a link where the runtime repository belongs', 'mkdir .rcstack/runtime; ln -s /missing .rcstack/runtime/.git', /runtime\/\.git exists and is not a directory/,
+        ['.rcstack/runtime/', '.rcstack/runtime/.git -> /missing']],
+    ]) {
+      const home = freshHome();
+      const res = install(home, [], { env: shimDuringStaging(`(cd '${home}'; ${plant})`) });
+      assert.equal(res.status, 1, `${label}\n${res.out}`);
+      assert.match(res.stderr, /^install: error: [^\n]*\n$/, label);
+      assert.match(res.stderr, pattern, label);
+      assert.deepEqual(snapshot(home).sort(), ['.rcstack/', ...left].sort(), `${label}: only the planted entries are left`);
+    }
+  });
+
+  test('a late collision keeps the installed dist, and one after the swap is repaired by running again', () => {
+    const home = freshHome();
+    const rc = path.join(home, '.rcstack');
+    const leaf = path.join(home, '.gemini/skills/rc-doctor');
+    const plant = `rm '${leaf}'; mkdir '${leaf}'`;
+    const installed = () => [fs.statSync(path.join(rc, 'dist')).ino, fs.readFileSync(path.join(rc, 'install-meta.json'), 'utf8')];
+    assert.equal(install(home).status, 0);
+    const before = installed();
+    for (const env of [{}, { RCSTACK_INSTALL_NO_EXCHANGE: '1' }]) {
+      const res = install(home, [], { env: { ...env, ...shimDuringStaging(plant) } });
+      assert.equal(res.status, 1, res.out);
+      assert.deepEqual(installed(), before, 'the installed dist and its metadata are the same files');
+      assert.match(res.stderr, /error: .*rc-doctor exists and is not a symbolic link/);
+      assert.deepEqual(fs.readdirSync(rc).sort(), ['dist', 'install-meta.json', 'profiles', 'runtime'], 'no staging directory or lock is left');
+      fs.rmdirSync(leaf);
+      fs.symlinkSync(path.join(rc, 'dist/skills/rc-doctor'), leaf);
+    }
+    // What remains: a change after the swap stops the install with the new dist in place.
+    const late = install(home, [], { env: shimDuringStaging(plant, 'date') });
+    assert.equal(late.status, 1, late.out);
+    assert.match(late.stderr, /refusing to overwrite non-symlink .*rc-doctor \(it appeared during the install\)/);
+    assert.notEqual(installed()[0], before[0]);
+    fs.rmdirSync(leaf);
+    assert.equal(install(home).status, 0);
+    assertLinks(home);
+  });
+
+  test('installs when what changes during staging does not conflict', () => {
+    const home = freshHome();
+    const res = install(home, [], { env: shimDuringStaging(`(cd '${home}'; mkdir -p .claude/skills/mine .local/bin .rcstack/profiles;`
+      + ` ln -s /old/rc-init .claude/skills/rc-init; ln -s '${home}/.rcstack/dist/old/rcstack' .local/bin/rcstack)`) });
+    assert.equal(res.status, 0, res.out);
+    assert.ok(fs.existsSync(path.join(home, '.claude/skills/mine')));
+    fs.rmdirSync(path.join(home, '.claude/skills/mine'));
+    assertLinks(home);
+    assert.equal(fs.readlinkSync(path.join(home, '.local/bin/rcstack')), path.join(home, '.rcstack/dist/bin/rcstack'));
   });
 
   test('refuses an install-meta.json that is not a regular file', () => {

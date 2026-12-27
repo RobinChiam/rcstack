@@ -287,25 +287,6 @@ make_dir() {
 if present "$RC_HOME/.install.lock"; then
   collide "$RC_HOME/.install.lock exists: another install is running, or one crashed; remove it if none is in progress"
 fi
-check_dist collide
-check_dirs collide "${DEST_DIRS[@]}"
-for dir in "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do
-  if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory"; fi
-done
-meta="$RC_HOME/install-meta.json"
-if present "$meta" && { [ -L "$meta" ] || [ ! -f "$meta" ]; }; then collide "$meta exists and is not a regular file"; fi
-# `git init` follows a symbolic link, so the shadow repository's .git must be a real directory.
-shadow_git="$RC_HOME/runtime/.git"
-if present "$shadow_git" && { [ -L "$shadow_git" ] || [ ! -d "$shadow_git" ]; }; then collide "$shadow_git exists and is not a directory"; fi
-for harness in $HARNESSES; do
-  for parent in "$HOME_DIR/$harness" "$HOME_DIR/$harness/skills"; do
-    if present "$parent" && [ ! -d "$parent" ]; then collide "$parent exists and is not a directory"; fi
-  done
-  for skill in $SKILLS; do
-    dest="$HOME_DIR/$harness/skills/$skill"
-    if [ -e "$dest" ] && [ ! -L "$dest" ]; then collide "$dest exists and is not a symbolic link"; fi
-  done
-done
 # Set LINK_TARGET to the exact target of symbolic link $1. $(readlink) alone would drop trailing newlines.
 link_target() {
   LINK_TARGET="$(readlink "$1" && printf x)" || return 1
@@ -340,6 +321,7 @@ passes_through() {
 }
 # The plan must fit together: no directory the install needs may sit at, or be reached through, a place
 # where a planned link goes, and every ancestor of the rcstack home that exists must be a directory.
+# $1 reports a problem, as in check_dist.
 check_graph() {
   local harness skill parent dir reported="none" links=$'\n'
   for harness in $HARNESSES; do
@@ -349,21 +331,17 @@ check_graph() {
   if parent="$(physical "$HOME_DIR/.local/bin")"; then links="$links$parent/rcstack"$'\n'; fi
   dir="$(dirname "$RC_HOME")"
   while [ "$dir" != "/" ]; do
-    if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory, so $RC_HOME cannot be created"; fi
+    if present "$dir" && [ ! -d "$dir" ]; then "$1" "$dir exists and is not a directory, so $RC_HOME cannot be created"; fi
     dir="$(dirname "$dir")"
   done
   for dir in "${DEST_DIRS[@]}"; do
     case "$dir" in "$reported"/*) continue ;; esac
     if passes_through "$dir" "$links"; then
-      collide "$dir must be a directory, but the install also places a link there or on the way to it; move it or choose another --rcstack-home"
+      "$1" "$dir must be a directory, but the install also places a link there or on the way to it; move it or choose another --rcstack-home"
       reported="$dir"
     fi
   done
 }
-check_graph
-for parent in "$HOME_DIR/.local" "$HOME_DIR/.local/bin"; do
-  if present "$parent" && [ ! -d "$parent" ]; then collide "$parent exists and is not a directory"; fi
-done
 # True when a CLI link target belongs to the installed dist, so the link may be repointed. The text must
 # name a path below dist without ".", ".." or empty components. No part of it may be a link, not even one
 # that leads nowhere, because this installer never puts a link in dist. It may name something that is gone.
@@ -384,14 +362,6 @@ owned_cli_target() {
   dist="$(physical "$DIST")" || return 1
   within "$parent" "$dist"
 }
-cli_dest="$HOME_DIR/.local/bin/rcstack"
-if [ -L "$cli_dest" ]; then
-  link_target "$cli_dest" || die "cannot read the link $cli_dest"
-  owned_cli_target "$LINK_TARGET" ||
-    collide "$cli_dest is a symbolic link to an unrelated target ($(escaped "$LINK_TARGET")); refusing to repoint it"
-elif [ -e "$cli_dest" ]; then
-  collide "$cli_dest exists and is not a symbolic link"
-fi
 # A shipped or legacy profile name must hold a regular file. Routing ignores links and cannot read a
 # directory, so neither may be promised as preserved or keep the consolidated profile from being seeded.
 # A profile about to be synchronized must also be comparable: an error is not a difference.
@@ -409,7 +379,45 @@ check_profiles() {
     fi
   done
 }
-check_profiles collide
+cli_dest="$HOME_DIR/.local/bin/rcstack"
+meta="$RC_HOME/install-meta.json"
+shadow_git="$RC_HOME/runtime/.git"
+# Every check of a destination, in one place: preflight reports all problems, and the same checks run again
+# right before the swap, where the first problem stops the install while nothing has been replaced.
+# $1 reports a problem, as in check_dist.
+check_destinations() {
+  local dir harness parent skill dest
+  check_dist "$1"
+  check_dirs "$1" "${DEST_DIRS[@]}"
+  for dir in "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do
+    if present "$dir" && [ ! -d "$dir" ]; then "$1" "$dir exists and is not a directory"; fi
+  done
+  if present "$meta" && { [ -L "$meta" ] || [ ! -f "$meta" ]; }; then "$1" "$meta exists and is not a regular file"; fi
+  # `git init` follows a symbolic link, so the shadow repository's .git must be a real directory.
+  if present "$shadow_git" && { [ -L "$shadow_git" ] || [ ! -d "$shadow_git" ]; }; then "$1" "$shadow_git exists and is not a directory"; fi
+  for harness in $HARNESSES; do
+    for parent in "$HOME_DIR/$harness" "$HOME_DIR/$harness/skills"; do
+      if present "$parent" && [ ! -d "$parent" ]; then "$1" "$parent exists and is not a directory"; fi
+    done
+    for skill in $SKILLS; do
+      dest="$HOME_DIR/$harness/skills/$skill"
+      if [ -e "$dest" ] && [ ! -L "$dest" ]; then "$1" "$dest exists and is not a symbolic link"; fi
+    done
+  done
+  check_graph "$1"
+  for parent in "$HOME_DIR/.local" "$HOME_DIR/.local/bin"; do
+    if present "$parent" && [ ! -d "$parent" ]; then "$1" "$parent exists and is not a directory"; fi
+  done
+  if [ -L "$cli_dest" ]; then
+    link_target "$cli_dest" || die "cannot read the link $cli_dest"
+    owned_cli_target "$LINK_TARGET" ||
+      "$1" "$cli_dest is a symbolic link to an unrelated target ($(escaped "$LINK_TARGET")); refusing to repoint it"
+  elif [ -e "$cli_dest" ]; then
+    "$1" "$cli_dest exists and is not a symbolic link"
+  fi
+  check_profiles "$1"
+}
+check_destinations collide
 [ "$collisions" -eq 0 ] ||
   die "refusing to overwrite $collisions conflicting destination(s); move them aside and re-run. Nothing was changed"
 
@@ -516,9 +524,7 @@ fi
 # ---------------------------------------------------------------------------- 2. swap
 say "$DO atomically swap staging into $DIST"
 if [ "$DRY_RUN" -eq 0 ]; then
-  check_dist die
-  check_dirs die "${DEST_DIRS[@]}"
-  check_profiles die
+  check_destinations die
   if [ ! -e "$DIST" ]; then
     mv "$STAGE" "$DIST"
     STAGE=""
