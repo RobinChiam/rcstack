@@ -138,7 +138,7 @@ node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)
 # so unset them before the export that makes every later git call ignore refs/replace/*.
 git_location_vars="$(git rev-parse --local-env-vars)" || die "git rev-parse --local-env-vars failed"
 # shellcheck disable=SC2086 # one variable name per word
-unset $git_location_vars
+unset $git_location_vars GIT_ATTR_SOURCE
 export GIT_NO_REPLACE_OBJECTS=1 GIT_ATTR_NOSYSTEM=1
 
 sha256_file() {
@@ -270,7 +270,7 @@ cleanup() {
     rmdir "$OUT_LOCK" || true
   fi
   if [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
-    chmod -R u+w "$WORKDIR" 2>/dev/null || true
+    chmod -R u+rwX "$WORKDIR" 2>/dev/null || true
     rm -rf "$WORKDIR"
   fi
 }
@@ -287,13 +287,16 @@ umask 077
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/rcstack-build-release.XXXXXX")"
 chmod 700 "$WORKDIR"
 WORKDIR="$(cd -P "$WORKDIR" && pwd -P)" # TMPDIR may be relative, and publication changes directory
-umask "$old_umask"
+umask 022 # nothing the caller's mask removes may change the staged tree or the checks on it
 
 archive_tmp="$WORKDIR/$ARCHIVE_NAME"
 script_tmp="$WORKDIR/install.sh"
 
 # ---------------------------------------------------------------------------- 1. package via git archive
-git -C "$SOURCE_REPO" archive --format=tar --prefix="rcstack-${VERSION}/" "$commit_sha" -- "${archive_paths[@]}" |
+# These settings are fixed because each would otherwise change the archive of an unchanged tag. 0002 is
+# git's own default. Attributes in the repository itself still apply, and the check below refuses their effects.
+git -C "$SOURCE_REPO" -c tar.umask=0002 -c core.attributesFile=/dev/null -c core.autocrlf=false -c core.eol=lf \
+  archive --format=tar --prefix="rcstack-${VERSION}/" "$commit_sha" -- "${archive_paths[@]}" |
   gzip -n -9 >"$archive_tmp"
 
 # ---------------------------------------------------------------------------- 2. validate staged archive
@@ -311,7 +314,7 @@ staged_root="$stage_dir/rcstack-${VERSION}"
 staged_links="$(find "$staged_root" -type l -print)"
 [ -z "$staged_links" ] || die "staged archive contains symbolic links: $(printf '%s' "$staged_links" | tr '\n' ' ')"
 
-# The archive must hold exactly the tagged blobs. Attributes and submodule entries can both
+# The archive must hold exactly the tagged blobs and executable bits. Attributes and submodule entries can both
 # change what git archive writes. Check before running anything from the staged tree.
 git -C "$SOURCE_REPO" ls-tree -r -z --full-tree "$commit_sha" -- "${archive_paths[@]}" >"$WORKDIR/tagged-tree"
 node - "$staged_root" "$WORKDIR/tagged-tree" <<'NODE' || die "staged archive does not match the tagged tree of $TAG ($commit_sha)"
@@ -322,7 +325,8 @@ const [root, listing] = process.argv.slice(2);
 const expected = new Map(
   fs.readFileSync(listing, 'latin1').split('\0').filter(Boolean).map((line) => {
     const tab = line.indexOf('\t');
-    return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]];
+    const [mode, , id] = line.slice(0, tab).split(' ');
+    return [line.slice(tab + 1), `${mode === '100755'} ${id}`];
   }),
 );
 const actual = new Map();
@@ -334,8 +338,10 @@ const walk = (rel) => {
       walk(`${name}/`);
       continue;
     }
-    const body = fs.readFileSync(Buffer.concat([dir, entry.name]));
-    actual.set(name, crypto.createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex'));
+    const file = Buffer.concat([dir, entry.name]);
+    const body = fs.readFileSync(file);
+    const id = crypto.createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
+    actual.set(name, `${(fs.statSync(file).mode & 0o100) !== 0} ${id}`);
   }
 };
 walk('');
@@ -396,7 +402,9 @@ if ! wrapper_dry_out="$(HOME="$dry_home" bash "$script_tmp" --dry-run --home "$d
 fi
 
 # ---------------------------------------------------------------------------- 4. write release outputs
+umask "$old_umask" # a missing --out-dir is created with the caller's mask; every asset mode is set explicitly
 enter_out_dir
+umask 022
 # One publisher per directory. Ignore signals for this one step, so that a lock is never left unrecorded.
 trap '' INT TERM HUP
 if mkdir "$OUT_LOCK" 2>/dev/null; then out_locked=1; fi

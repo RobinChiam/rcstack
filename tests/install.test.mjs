@@ -936,6 +936,67 @@ describe('release packaging and standalone installer', () => {
     assert.ok(fs.readFileSync(script, 'utf8').includes(`ARCHIVE_SHA256="${sha256File(archive)}"`), 'installer pins this archive');
   }
 
+  test('build-release.sh writes the same bytes whatever the local git and mode preferences are', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const plain = freshDir('prefs-plain');
+    const control = buildRelease(repo, plain);
+    assert.equal(control.status, 0, control.out);
+
+    // Files that are not in the tag, inside a packaged directory and at the root.
+    fs.writeFileSync(path.join(repo, 'docs/untracked.md'), 'local\n');
+    fs.writeFileSync(path.join(repo, 'local-notes.txt'), 'local\n');
+    const prefs = freshDir('prefs');
+    const attributes = path.join(prefs, 'attributes');
+    fs.writeFileSync(attributes, 'LICENSE export-ignore\n*.md text eol=crlf\n');
+    const config = path.join(prefs, 'config');
+    fs.writeFileSync(config, `[tar]\n\tumask = 0022\n[core]\n\tautocrlf = true\n\teol = crlf\n\tattributesFile = ${attributes}\n`);
+    fs.mkdirSync(path.join(prefs, 'git'));
+    fs.copyFileSync(attributes, path.join(prefs, 'git/attributes'));
+    const repoConfig = path.join(repo, '.git/config');
+    const originalConfig = fs.readFileSync(repoConfig);
+    const same = (label, env = {}, mask = '022') => {
+      const outDir = freshDir('prefs-out');
+      const tmp = freshDir('prefs-tmp');
+      const res = spawnSync('bash', ['-c', `umask ${mask}; exec bash "$@"`, 'bash', path.join(ROOT, 'adapters/build-release.sh'),
+        '--tag', TAG, '--out-dir', outDir, '--source-repo', repo], { encoding: 'utf8', env: gitEnv({ TMPDIR: tmp, ...env }) });
+      assert.equal(res.status, 0, `${label}: ${res.stderr}`);
+      assertPair(outDir);
+      for (const name of ASSETS) assert.equal(sha256File(path.join(outDir, name)), sha256File(path.join(plain, name)), `${label}: ${name}`);
+      assert.deepEqual(snapshot(tmp), [], label);
+    };
+    same('user configuration', { GIT_CONFIG_GLOBAL: config });
+    same('default user attributes', { XDG_CONFIG_HOME: prefs });
+    fs.appendFileSync(repoConfig, '[tar]\n\tumask = 0077\n[core]\n\tautocrlf = true\n');
+    same('repository configuration');
+    fs.writeFileSync(repoConfig, originalConfig);
+    for (const mask of ['002', '077', '0177', '0277']) same(`umask ${mask}`, {}, mask);
+
+    // The archive lists exactly the tagged files under the packaged paths, with their executable bits.
+    const packaged = ['README.md', 'AGENTS.md', 'docs', 'specs', 'rules', 'profiles', 'contracts', 'skills', 'scripts', 'adapters', 'tests',
+      'assets', 'CHANGELOG.md', 'LICENSE'].filter((name) => fs.existsSync(path.join(repo, name)));
+    const tagged = repoGit(repo, 'ls-tree', '-r', TAG, '--', ...packaged).split('\n')
+      .map((line) => `${line.startsWith('100755') ? 'x' : '-'} ${line.split('\t')[1]}`);
+    const list = spawnSync('tar', ['-tvzf', path.join(plain, ASSETS[0])], { encoding: 'utf8', env: gitEnv() });
+    const archived = list.stdout.trim().split('\n').filter((line) => line.startsWith('-'))
+      .map((line) => `${line[3]} ${line.slice(line.indexOf(`rcstack-${VERSION}/`) + `rcstack-${VERSION}/`.length)}`);
+    assert.deepEqual(archived.sort(), tagged.sort());
+    assert.ok(archived.includes('x adapters/install.sh') && archived.includes('- LICENSE'));
+  });
+
+  test('build-release.sh refuses changed executable bits and removes a staged directory it cannot enter', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const changes = { 'chmod -x "$4"/*/adapters/install.sh': 0, 'chmod +x "$4"/*/README.md': 0, 'chmod 600 "$4"/*/docs': 1 };
+    for (const [change, unreadable] of Object.entries(changes)) {
+      const outDir = freshDir('mode-out');
+      const tmp = freshDir('mode-tmp');
+      const res = buildRelease(repo, outDir, { TMPDIR: tmp, PATH: toolShims({ tar: `tar "$@" && ${change}; exit` }) });
+      assert.notEqual(res.status, 0, change);
+      if (!unreadable) assert.match(res.stderr, /1 path\(s\) differ from the tagged commit/, change);
+      assert.deepEqual(snapshot(outDir), [], change);
+      assert.deepEqual(snapshot(tmp), [], `${change}: the private directory is gone`);
+    }
+  });
+
   test('build-release.sh never stages through a name that already exists in the output directory', () => {
     const { repo } = createTaggedRepo(TAG);
     const outDir = freshDir('staging-out');
