@@ -751,6 +751,12 @@ function assertIdleRuntime(runtimeDir) {
   }
 }
 
+const STATE_SCRIPT = path.join(HERE, 'rc-state.mjs');
+
+function runReconcile(repoDir, runtimeDir) {
+  return spawnSync(process.execPath, [STATE_SCRIPT, 'reconcile', '--repo', repoDir, '--runtime-dir', runtimeDir], { encoding: 'utf8' });
+}
+
 function cmdGate(argv) {
   let opts;
   try {
@@ -826,7 +832,16 @@ function cmdGate(argv) {
         stale = reasons.length > 0;
         if (stale) parsed.reasons = reasons;
       }
-      const metFloor = admitted && !stale && (ASSURANCE_RANK[parsed.assurance] ?? -1) >= ASSURANCE_RANK[floor];
+      let metFloor = admitted && !stale && (ASSURANCE_RANK[parsed.assurance] ?? -1) >= ASSURANCE_RANK[floor];
+      if (metFloor) {
+        // The receipt decides here, not the task state, except that a task filed under the old
+        // name-only layout is never passed over. A runtime that cannot be read may hold one (DEC-244).
+        const task = runReconcile(repoDir, runtimeDir);
+        if (task.status === null || /^rc-state: (?:LEGACY_STATE|RUNTIME_NOT_A_REPO|RUNTIME_DETACHED|GIT_FAILED): /m.test(task.stderr)) {
+          metFloor = false;
+          parsed.reasons = [(task.stderr || `rc-state reconcile did not finish: ${task.error?.message ?? task.signal}`).trimEnd()];
+        }
+      }
       const out = {
         mode: 'receipt',
         status: metFloor ? 'PASS' : 'FAIL',
@@ -840,11 +855,8 @@ function cmdGate(argv) {
     }
 
     // Mode B / C: shadow-git state check
-    const stateScript = path.join(HERE, 'rc-state.mjs');
     const reconcile = () => {
-      const rec = spawnSync(process.execPath, [stateScript, 'reconcile', '--repo', repoDir, '--runtime-dir', runtimeDir], {
-        encoding: 'utf8',
-      });
+      const rec = runReconcile(repoDir, runtimeDir);
       if (rec.status !== 0 && rec.status !== 2) throw new Error(`rc-state reconcile failed: ${rec.stderr || rec.stdout}`);
       return JSON.parse(rec.stdout);
     };
@@ -864,7 +876,7 @@ function cmdGate(argv) {
       return 0;
     }
 
-    const readShow = () => spawnSync(process.execPath, [stateScript, 'show', '--repo', repoDir, '--runtime-dir', runtimeDir, '--json'], {
+    const readShow = () => spawnSync(process.execPath, [STATE_SCRIPT, 'show', '--repo', repoDir, '--runtime-dir', runtimeDir, '--json'], {
       encoding: 'utf8',
     });
     const show = readShow();

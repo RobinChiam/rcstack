@@ -1783,6 +1783,64 @@ test('gate judges the checkout git opens for --repo, not the sibling its collaps
   assert.match(cli('--repo', sibling, '--rcstack-home', `${near}/bad\tdir/../rc`).data.error, /UNSUPPORTED_PATH/);
 });
 
+test('gate and status never pass or call idle a branch whose task is filed under the old name-only layout', () => {
+  const { home, rc, cli } = installSandbox();
+  const f = gateFixture();
+  const { base, receipt, proof } = gateEvidence(f);
+  const runtime = path.join(rc, 'runtime');
+  const name = path.basename(f.repo);
+  const run = (...args) => runCli(cli, home, args);
+  const state = (verb, ...args) => {
+    const res = run('state', verb, '--repo', f.repo, '--runtime-dir', runtime, ...args);
+    assert.equal(res.status, 0, res.stderr);
+    return res;
+  };
+  const start = ['--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--base-sha', base, '--goal', 'g'];
+  const modes = [[], ['--require-state'], ['--receipt', receipt, ...proof, '--min-assurance', 'A2']];
+  const gate = (...args) => run('gate', '--repo', f.repo, ...args);
+  assert.deepEqual(modes.map((args) => gate(...args).status), [0, 1, 0], 'control: idle, and a receipt that passes');
+
+  // A task that would pass every other check, so only its place in the old layout can stop the gate.
+  state('init', ...start, '--repo-name', name);
+  state('transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof, '--repo-name', name);
+  let close;
+  for (const args of [...modes].reverse()) {
+    const [plain, json] = [gate(...args), gate(...args, '--json')];
+    for (const res of [plain, json]) assert.equal(res.status, 1, `${args[0]}: ${res.stdout}`);
+    const data = JSON.parse(json.stdout);
+    assert.notEqual(data.status, 'PASS');
+    for (const text of [plain.stdout + plain.stderr, data.error ?? data.reasons.join(' ')]) {
+      assert.ok(text.includes(`LEGACY_STATE: state/${name}/fixture.md`), text);
+      assert.doesNotMatch(text, /no active/);
+      close = /--abandon if it is unfinished\): (node .*?)\. If it does not/.exec(text)[1];
+      assert.ok(close.includes(`--expected-rev 2 --repo-name='${name}'`), close);
+    }
+  }
+  const status = run('status', '--repo', f.repo);
+  assert.equal(status.status, 1, status.stdout);
+  assert.doesNotMatch(status.stdout, /task state/);
+  assert.match(status.stderr, /LEGACY_STATE/);
+  // Another branch has no such task, and a detached HEAD has no branch: a receipt is judged alone there.
+  f.git('checkout', '-q', '--detach');
+  assert.equal(gate(...modes[2]).status, 0);
+  f.git('checkout', '-qb', 'other');
+  assert.deepEqual(modes.map((args) => gate(...args).status), [0, 1, 0]);
+  f.git('checkout', '-q', 'fixture');
+
+  // The printed command closes the task, and then the gate is free again.
+  const closed = spawnSync('bash', ['-c', `${close} --abandon`], { encoding: 'utf8', env: { ...gitEnv(), HOME: home } });
+  assert.equal(closed.status, 0, `${close}\n${closed.stderr}`);
+  assert.deepEqual(modes.map((args) => gate(...args).status), [0, 1, 0]);
+  // The repository's own task does not decide in receipt mode, but a runtime that cannot be read may hide an old one.
+  state('init', ...start);
+  assert.deepEqual(modes.map((args) => gate(...args).status), [1, 1, 0]);
+  fs.renameSync(path.join(runtime, '.git'), path.join(runtime, 'moved'));
+  fs.writeFileSync(path.join(runtime, '.git'), 'damaged');
+  const unreadable = gate(...modes[2]);
+  assert.equal(unreadable.status, 1, unreadable.stdout);
+  assert.match(unreadable.stdout, /RUNTIME_NOT_A_REPO/);
+});
+
 test('structured commands refuse a runtime location that could mean two installations', () => {
   const root = freshDir('two-installations');
   const [good, bad] = ['good', 'bad'].map((side) => path.join(root, side));

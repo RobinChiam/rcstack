@@ -1399,12 +1399,21 @@ function printedCommand(command) {
   return visible(command) === command ? command : `${command} (special characters are shown escaped here: undo that before running it)`;
 }
 
+/** The revision a committed record states, or null when it states none that can be used. */
+function committedRev(text) {
+  const rev = Number(/^rev: *([1-9]\d*)\s*$/m.exec(text ?? '')?.[1]);
+  return Number.isSafeInteger(rev) ? rev : null;
+}
+
 /** A record filed by name only may belong to any repository of that name: a human has to say which. */
 function refuseLegacy(ctx, old) {
   const name = `--repo-name=${shellQuote(old.name)}`;
-  const show = `node ${shellQuote(fileURLToPath(import.meta.url))} show --repo ${shellQuote(ctx.id.top)} --runtime-dir ${shellQuote(ctx.runtimeDir)} ${name} --branch=${shellQuote(ctx.id.branch)}`;
+  const script = `node ${shellQuote(fileURLToPath(import.meta.url))}`;
+  const place = `${name} --branch=${shellQuote(ctx.id.branch)} --repo ${shellQuote(ctx.id.top)} --runtime-dir ${shellQuote(ctx.runtimeDir)}`;
+  const rev = committedRev(committedText(ctx, old.rel)) ?? '<N>';
   fail('LEGACY_STATE', `${old.rel} is a task recorded by name only, so it may belong to another repository of the same name; it was not used or changed. ` +
-    `To inspect it: ${printedCommand(show)}. If it belongs to this repository, add ${name} to every rc-state command until it is closed. ` +
+    `To inspect it: ${printedCommand(`${script} show ${place}`)}. If it belongs to this repository, add ${name} to every rc-state command until it is closed; ` +
+    `to close it (with --abandon if it is unfinished): ${printedCommand(`${script} close --expected-rev ${rev} ${place}`)}. ` +
     'If it does not, close it the same way from the repository it belongs to; until then, work here under a different --repo-name. `rcstack gate` and `rcstack status` refuse until it is closed');
 }
 
@@ -1823,8 +1832,8 @@ function commitRemoval(ctx, held, message, { body, force = false } = {}) {
 
 /** The way out of a record that cannot be parsed: discard it, unread, and say so. The history keeps it. */
 function abandonUnreadable(ctx, held, expectedRev, reason) {
-  const rev = Number(/^rev: *([1-9]\d*)\s*$/m.exec(committedText(ctx))?.[1]);
-  if (Number.isSafeInteger(rev) && rev !== expectedRev) {
+  const rev = committedRev(committedText(ctx));
+  if (rev !== null && rev !== expectedRev) {
     fail('REV_CONFLICT', `expected rev ${expectedRev} but the unreadable record says rev ${rev}; look at it before discarding it`);
   }
   const before = shadowGit(ctx.runtimeDir, ['rev-parse', 'HEAD']).stdout.trim();

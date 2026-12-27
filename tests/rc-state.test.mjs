@@ -772,6 +772,24 @@ describe('init', () => {
     assert.equal(ok(f, 'show', '--json').goal, 'Add the widget exporter');
   });
 
+  test('the refusal of an old record prints the command that closes it, for a finished and an unfinished task', () => {
+    const f = fixture("it's/4.x");
+    const commandIn = (text) => /to close it \(with --abandon if it is unfinished\): (node .*?)\. If it does not/.exec(text)[1];
+    const sh = (command) => spawnSync('bash', ['-c', command], { encoding: 'utf8', env: ENV });
+    ok(f, 'init', ...START, 'g', '--repo-name', 'widgets');
+    ok(f, 'transition', '--expected-rev', '1', '--next', 'rev: 9', '--repo-name', 'widgets');
+    const command = commandIn(run(f, 'reconcile').stderr);
+    assert.match(command, / close --expected-rev 2 /);
+    assert.match(sh(command).stderr, /^rc-state: NOT_SHIPPED: /, 'as printed it never discards unfinished work');
+    assert.equal(sh(`${command} --abandon`).status, 0);
+    assert.equal(run(f, 'reconcile').json.state, null);
+    // An unreadable record still names its place, without a revision nobody can confirm.
+    ok(f, 'init', ...START, 'g', '--repo-name', 'widgets');
+    fs.writeFileSync(path.join(f.runtime, stateRelPath('widgets', f.branch)), 'damaged\n');
+    git(f.runtime, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'damage');
+    assert.match(commandIn(run(f, 'show').stderr), / close --expected-rev <N> /);
+  });
+
   test('a repository reached through a symlink has the same name and the same old record', () => {
     const f = fixture();
     const near = (name) => path.join(path.dirname(f.repo), name);
