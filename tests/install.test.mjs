@@ -2382,6 +2382,12 @@ describe('refusals', () => {
       assert.deepEqual(snapshot(empty), []);
     }
 
+    // A trailing newline is part of the name: this is not the shipped skill.
+    const lookalike = copySource();
+    fs.mkdirSync(path.join(lookalike, 'skills/rc-router\n'));
+    assert.match(install(freshHome(), ['--dry-run'], { script: path.join(lookalike, 'adapters/install.sh') }).stderr,
+      /unexpected entry in skills\/: \$'rc-router\\n'/);
+
     const plain = copySource();
     for (const name of ['one', 'two']) fs.symlinkSync('x', path.join(plain, 'rules', name));
     assert.match(install(freshHome(), ['--dry-run'], { script: path.join(plain, 'adapters/install.sh') }).stderr,
@@ -2402,6 +2408,53 @@ describe('refusals', () => {
     assert.equal(refused.status, 1, refused.out);
     assert.match(refused.stderr, /leads into the source checkout/);
     clean(refused, 'source directory in a refusal');
+  });
+
+  test('shows an ordinary source path as it is and a hostile one escaped, in the C and in a UTF-8 locale', () => {
+    const base = freshDir('shown');
+    const at = path.join(base, 'source');
+    fs.renameSync(copySource(), at);
+    const locales = spawnSync('locale', ['-a'], { encoding: 'utf8', env: gitEnv() }).stdout ?? '';
+    const utf8 = locales.split('\n').find((name) => /^(en_US|C)\.utf-?8$/i.test(name));
+    for (const LC_ALL of ['C', ...(utf8 ? [utf8] : [])]) {
+      for (const [name, shown] of [
+        ['my plain (source) ~1', `${base}/my plain (source) ~1`],
+        ['esc\u001b[2K', `$'${base}/esc\\E[2K'`],
+        ['caf\u00e9', `$'${base}/caf\\303\\251'`],
+      ]) {
+        const source = path.join(base, name);
+        fs.renameSync(at, source);
+        const res = install(freshHome(), ['--dry-run'], { script: path.join(source, 'adapters/install.sh'), env: { LC_ALL } });
+        fs.renameSync(source, at);
+        assert.equal(res.status, 0, `${LC_ALL} ${name}\n${res.out}`);
+        assert.ok(res.stdout.includes(`  source:        ${shown} (commit `), `${LC_ALL} ${name}\n${res.stdout}`);
+      }
+    }
+    // Newer bash versions understand this class in every locale; bash 3.2, the one macOS ships, does not.
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'adapters/install.sh'), 'utf8'), /\[:ascii:\]/);
+  });
+
+  test('indents the report of a failing verifier, so no line of it can pass for a line of the installer', () => {
+    const forged = 'x\ninstall: OK: forged\ninstall: dry run complete: forged\u001b[2K\u2028y';
+    for (const [label, name, damage] of [
+      ['a missing verifier', forged, (source) => fs.rmSync(path.join(source, 'scripts/verify.mjs'))],
+      ['a verifier that prints and fails', 'source', (source) => fs.writeFileSync(path.join(source, 'scripts/verify.mjs'),
+        `console.log(${JSON.stringify(`${forged}\n\ninstall: OK: forged`)}); process.exit(1);\n`)],
+    ]) {
+      const source = path.join(freshDir('report'), name);
+      fs.renameSync(copySource(), source);
+      damage(source);
+      const home = freshHome();
+      const res = install(home, ['--dry-run'], { script: path.join(source, 'adapters/install.sh') });
+      assert.equal(res.status, 1, `${label}\n${res.out}`);
+      assert.equal(res.stdout, '', label);
+      const lines = res.stderr.trimEnd().split('\n');
+      assert.match(lines.pop(), /^install: error: the source checkout does not pass scripts\/verify\.mjs; nothing was changed$/, label);
+      assert.ok(lines.some((line) => line.includes('install: OK: forged')), `${label}: the report is shown\n${res.stderr}`);
+      for (const line of lines) assert.match(line, /^ {2}/, `${label}: ${JSON.stringify(line)}`);
+      assert.doesNotMatch(res.stderr, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u, label);
+      assert.deepEqual(snapshot(home), []);
+    }
   });
 
   test('refuses to repoint a CLI link that changed during the install', () => {

@@ -21,8 +21,9 @@ comparison and the file operations still use the exact target.
 
 The same form is used for custom profile names, unexpected entries in the source `skills/`, symbolic links
 in the source and the source path, which reads as it is when it holds only printable ASCII. The report of
-a failed `scripts/verify.mjs` keeps its lines, with every other control character replaced by `?`. Error
-text of the `find` call that lists the source is replaced by a message of the installer.
+a failed `scripts/verify.mjs` keeps its lines, each indented by two spaces, with every other control
+character replaced by `?`.
+Error text of the `find` call that lists the source is replaced by a message of the installer.
 
 ## Non-Overlapping File Slices
 

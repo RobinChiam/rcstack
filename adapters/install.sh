@@ -181,9 +181,10 @@ RC_HOME="$(normalize "$RC_HOME")"
 
 SRC="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 DIST="$RC_HOME/dist"
-# The source path as printed. One of printable ASCII, spaces included, reads as it is.
+# The source path as printed. One of printable ASCII, spaces included, reads as it is. In the C locale
+# [:print:] means just that, in every bash; the subshell keeps the caller's locale for everything else.
 SRC_SHOWN="$SRC"
-if [[ "$SRC" == *[![:ascii:]]* || "$SRC" == *[[:cntrl:]]* ]]; then SRC_SHOWN="$(escaped "$SRC")"; fi
+if ! (LC_ALL=C; case "$SRC" in *[![:print:]]*) exit 1 ;; esac); then SRC_SHOWN="$(escaped "$SRC")"; fi
 
 # The source checkout stays clean: nothing is ever installed inside it.
 for target in "$RC_HOME" "$HOME_DIR"; do
@@ -214,7 +215,7 @@ for skill in $SKILLS; do
 done
 for entry in "$SRC"/skills/*; do
   case " $SKILLS " in
-    *" $(basename "$entry") "*) ;;
+    *" ${entry##*/} "*) ;;
     *) die "unexpected entry in skills/: $(escaped "${entry##*/}") (exactly 5 skills are installed)" ;;
   esac
 done
@@ -231,9 +232,10 @@ fi
 
 # Only a checkout that passes its own validator is promoted.
 if ! verify_out="$(node "$SRC/scripts/verify.mjs" --root "$SRC" --include-ignored --quiet 2>&1)"; then
-  # The report can quote names from the source. It keeps its lines, but no other control character.
-  printf '%s\n' "$verify_out" |
-    node -e 'process.stderr.write(require("node:fs").readFileSync(0, "utf8").replace(/[^\n\P{C}]/gu, "?"))' || true
+  # The report can quote names from the source. It keeps its lines, indented so that none can pass for a
+  # line of this installer, but no other control character.
+  printf '%s' "$verify_out" |
+    node -e 'console.error(require("node:fs").readFileSync(0, "utf8").replace(/[^\n\P{C}]/gu, "?").replace(/^/gm, "  "))' || true
   die "the source checkout does not pass scripts/verify.mjs; nothing was changed"
 fi
 
@@ -579,7 +581,7 @@ free_backup() {
   base="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
   base="$RC_HOME/profiles/.$1.bak-$base"
   for entry in "$base" "$base"-*; do
-    case "${entry#"$base"}" in -*[!0-9]*) continue ;; esac
+    case "${entry#"$base"}" in -*[!0123456789]*) continue ;; esac
     if present "$entry"; then last="$entry"; fi
   done
   case "$last" in
