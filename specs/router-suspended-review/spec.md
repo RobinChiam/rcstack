@@ -25,7 +25,7 @@ task suspended from `AWAITING_REVIEW` may instead return to `EXECUTING`.
 
 ## Failure Modes
 
-- The sentence promises more than the script accepts → every return was tried from six phases first.
+- The sentence promises more than the script accepts → every return was tried from all seven phases that can be blocked.
 - The rule is repeated elsewhere without its exception → the test refuses the old sentence.
 
 ## Acceptance Criteria
@@ -36,5 +36,5 @@ task suspended from `AWAITING_REVIEW` may instead return to `EXECUTING`.
 ## Verification Plan
 
 - Command: `node scripts/verify.mjs`, `node --test tests/*.test.mjs`, `bash adapters/install.sh --dry-run`
-- Behavioral: suspend a throwaway task in each phase and try all eight targets.
+- Behavioral: suspend a throwaway task in each of them and try all eight targets.
 - Hardened: the old sentence without its exception fails the test.
