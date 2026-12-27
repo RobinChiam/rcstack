@@ -1136,6 +1136,87 @@ describe('repository validation', () => {
     expectFailure((root) => fs.mkdirSync(path.join(root, 'node_modules')), /node_modules\/ must not exist/, 1);
   });
 
+  /** Append `code` to one script in `root`, run slice 1, and put the script back. */
+  function withCode(root, code, rel = 'scripts/rc-log.mjs') {
+    const file = path.join(root, rel);
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, `\n${code}\n`);
+    try {
+      return failures(root, 1);
+    } finally {
+      fs.writeFileSync(file, original);
+    }
+  }
+
+  test('the dependency scan reads any binding name, string export names and comments next to a regex literal', () => {
+    // Assembled at run time, as above.
+    const [IMP, EXP] = [['imp', 'ort'].join(''), ['exp', 'ort'].join('')];
+    const tick = '`';
+    const root = copyRepo();
+    for (const code of [
+      `${IMP} é from "lodash";`,
+      `${IMP} * as 变量 from "lodash";`,
+      `${IMP} { map as größe, ñ } from "lodash";`,
+      `${IMP} \\u{61}b from "lodash";`,
+      `${IMP} { "a-b; c" as x } from "lodash";`,
+      `${IMP} { "it's" as x } from "lodash";`,
+      `${EXP} { "a (b)" as x } from "lodash";`,
+      `${EXP} * as é from "lodash";`,
+      `${EXP} * as "a.b" from "lodash";`,
+      `const f = /${tick}/;\n${IMP} _ /* c */ from /* c */ "lodash";\nconst g = /${tick}/;`,
+      `const q = /["']/; const u = "http://x"; ${IMP} _ /* it's */ from "lodash";`,
+      `const f = /${tick}/; const u = "http://x"; ${IMP} _ /* c */ from // c\n "lodash";`,
+      `${IMP} /* a * b */ "lodash";`,
+      `${IMP} { a, // don't\n b } from "lodash";`,
+    ]) assert.match(withCode(root, code), /imports "lodash"/, code);
+    // The shipped rc-receipt.mjs has a quote in a regex literal, so nothing else is needed there.
+    assert.match(withCode(root, `${IMP} z from /* v3 */ "zod";`, 'scripts/rc-receipt.mjs'), /scripts\/rc-receipt\.mjs imports "zod"/);
+    // A specifier that holds a quote or an escape is not read as something else.
+    assert.match(withCode(root, `${IMP} x from "data:text/javascript,'x'";`), /imports "data:text\/javascript,'x'"/);
+    assert.match(withCode(root, `${IMP} x from "\\x6codash";`), /imports "\\x6codash"/);
+  });
+
+  test('only a built-in that this Node provides counts as one', () => {
+    const [IMP, REQ] = [['imp', 'ort'].join(''), ['requ', 'ire'].join('')];
+    const root = copyRepo();
+    for (const code of [`${IMP} x from "node:nope";`, `await ${IMP}("node:lodash");`, `${REQ}("node:");`, `${IMP} é from "node:fs/nope";`]) {
+      assert.match(withCode(root, code), /imports "node:[^"]*", which is not a built-in of Node\.js/, code);
+    }
+    const valid = ['node:fs', 'node:fs/promises', 'node:test', 'node:test/reporters', 'node:util/types'].map((name, i) => `${IMP} * as é${i} from "${name}";`);
+    assert.equal(withCode(root, `${valid.join('\n')}\nawait ${IMP}(/* c */ "node:os");`), '');
+  });
+
+  test('a loader the dependency scan cannot follow is refused', () => {
+    const IMP = ['imp', 'ort'].join('');
+    const CREATE = ['create', 'Require'].join('');
+    const BUILTIN = ['getBuiltin', 'Module'].join('');
+    const LOAD = ['_lo', 'ad'].join('');
+    const root = copyRepo();
+    for (const [code, name] of [
+      [`${IMP} { ${CREATE} } from "node:module";\nconst load = ${CREATE}(${IMP}.meta.url);\nload("lodash");`, CREATE],
+      [`${IMP} { ${CREATE} as make } from "node:module";\nmake(${IMP}.meta.url)("lodash");`, CREATE],
+      [`${IMP} m from "node:module";\nm.${LOAD}("lodash");`, LOAD],
+      [`process.${BUILTIN}("module");`, BUILTIN],
+      [`const u = ${IMP}.meta.resolve("lodash");`, `${IMP}.meta.resolve`],
+      [`const u = ${IMP} /* c */ . meta\n.resolve("lodash");`, `${IMP}.meta.resolve`],
+    ]) assert.match(withCode(root, code), new RegExp(`scripts/rc-log\\.mjs uses ${name.replaceAll('.', '\\.')}, which loads modules the scan cannot follow`), code);
+  });
+
+  test('comments, strings and metadata that load nothing stay allowed', () => {
+    const IMP = ['imp', 'ort'].join('');
+    const EXP = ['exp', 'ort'].join('');
+    const root = copyRepo();
+    for (const code of [
+      `// ${IMP} the parser first, then read the rows from the file "rows.txt".`,
+      `const s = "an ${IMP} of goods"; const from = "lodash";`,
+      `${EXP} const origin = 1; // taken from "lodash"`,
+      `const u = ${IMP}.meta.url; const r = u.resolve ?? Array.from("lodash");`,
+      `const f = /${'`'}/; // it's a "quote"`,
+      `${IMP} { isBuiltin } from "node:module";`,
+      `${IMP}{constants}from"node:os"; ${EXP}{parseYaml}from"./verify.mjs";`,
+    ]) assert.equal(withCode(root, code), '', code);
+  });
+
   test('fails on a symbolic link anywhere in the source tree', () => {
     expectFailure((root) => fs.symlinkSync(path.join(root, 'README.md'), path.join(root, 'skills/rc-setup/README.md')), /skills\/rc-setup\/README\.md is a symbolic link/, 1);
   });

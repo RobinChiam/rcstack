@@ -19,6 +19,7 @@
  */
 
 import fs from 'node:fs';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
@@ -1479,52 +1480,35 @@ function checkDecisions(text) {
   return errors;
 }
 
-/** Remove comments, leaving string and template literals intact. Regex literals are not parsed. */
-function stripComments(source) {
-  let out = '';
-  let quote = null;
-  for (let i = 0; i < source.length; i += 1) {
-    const c = source[i];
-    const next = source[i + 1];
-    if (quote !== null) {
-      out += c;
-      if (c === '\\') {
-        out += next ?? '';
-        i += 1;
-      } else if (c === quote || (c === '\n' && quote !== '`')) {
-        quote = null;
-      }
-    } else if (c === '"' || c === "'" || c === '`') {
-      quote = c;
-      out += c;
-    } else if (c === '/' && next === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1;
-      out += '\n';
-    } else if (c === '/' && next === '*') {
-      const end = source.indexOf('*/', i + 2);
-      i = end === -1 ? source.length : end + 1;
-      out += ' ';
-    } else {
-      out += c;
-    }
-  }
-  return out;
-}
+// Source text for the import scan. A comment may stand anywhere between two tokens, so it is part of
+// the grammar: stripping comments first would need to know strings, templates and regexes apart.
+const JS_COMMENT = String.raw`\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])`;
+const JS_GAP = String.raw`(?:\s|${JS_COMMENT})*`;
+const JS_STRING = String.raw`"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'`;
+/** Everything that can stand between the keyword and "from": names in any script, "*", braces, commas and string names. */
+const JS_BINDINGS = String.raw`(?:[\p{ID_Continue}$\u200c\u200d\\*{},\s]|${JS_COMMENT}|${JS_STRING})*?`;
+const JS_LOADS = Object.freeze([
+  `import${JS_BINDINGS}\\bfrom${JS_GAP}(${JS_STRING})`,
+  `export${JS_GAP}(?=[*{])${JS_BINDINGS}\\bfrom${JS_GAP}(${JS_STRING})`,
+  `import${JS_GAP}(${JS_STRING})`,
+  `(?:import|require)${JS_GAP}\\(${JS_GAP}(?:(${JS_STRING})${JS_GAP}\\))?`,
+].map((source) => new RegExp(source, 'uy')));
+/** Ways to load a module, or reach a loader, that name nothing this scan could check. */
+const JS_LOADERS = new RegExp(`\\b(?:create[R]equire|getBuiltin[M]odule|_loa[d]|import${JS_GAP}\\.${JS_GAP}meta${JS_GAP}\\.${JS_GAP}resolve)\\b`, 'gu');
 
 /**
  * Module specifiers a source file loads; null stands for a specifier that is computed and so cannot
- * be verified. The scan is deliberately broad and fails safe: it needs no statement boundary or
- * whitespace, and it reads the source twice, as written and with comments removed, because either
- * view alone can be fooled (a comment inside a statement, or "//" inside a string).
+ * be verified. The scan is deliberately broad and fails safe: it tries every keyword in the text,
+ * also inside comments and strings, and needs no statement boundary or whitespace.
  */
 function importSpecifiers(source) {
   const specs = new Set();
-  const literal = (text) => /^(['"])([^'"\n]+)\1$/.exec(text.trim())?.[2] ?? null;
-  for (const text of [source, stripComments(source)]) {
-    for (const m of text.matchAll(/\bimport\b\s*(?:[\w$*{},\s]*?\bfrom\b\s*)?['"]([^'"\n]+)['"]/g)) specs.add(m[1]);
-    for (const m of text.matchAll(/\bexport\b\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*['"]([^'"\n]+)['"]/g)) specs.add(m[1]);
-    for (const m of text.matchAll(/\bimport\s*\(([^)]*)\)/g)) specs.add(literal(m[1]));
-    for (const m of text.matchAll(/\brequire\s*\(([^)]*)\)/g)) specs.add(literal(m[1]));
+  for (const { index } of source.matchAll(/\b(?:import|export|require)\b/g)) {
+    for (const re of JS_LOADS) {
+      re.lastIndex = index;
+      const m = re.exec(source);
+      if (m) specs.add(m[1]?.slice(1, -1) || null);
+    }
   }
   return [...specs];
 }
@@ -1535,12 +1519,17 @@ function checkImports(root) {
     for (const ent of listDir(root, dir) ?? []) {
       if (!ent.isFile() || !/\.(?:mjs|cjs|js)$/.test(ent.name)) continue;
       const rel = `${dir}/${ent.name}`;
-      for (const spec of importSpecifiers(read(root, rel) ?? '')) {
+      const source = read(root, rel) ?? '';
+      for (const name of new Set([...source.matchAll(JS_LOADERS)].map(([text]) => (/^import/.test(text) ? 'import.meta' + '.resolve' : text)))) {
+        errors.push(`${rel} uses ${name}, which loads modules the scan cannot follow (reword it if this is prose)`);
+      }
+      for (const spec of importSpecifiers(source)) {
         if (spec === null) {
           // The scan is deliberately dumb: it also reads comments and strings, so it fails safe.
           errors.push(`${rel} loads a module through a computed specifier, which cannot be verified (reword it if this is prose)`);
         } else if (spec.startsWith('node:')) {
-          continue;
+          // This scheme never reaches outside Node, so quotes or brackets in the name only mean quoted test source.
+          if (!isBuiltin(spec) && !/["'[\]]/.test(spec)) errors.push(`${rel} imports "${spec}", which is not a built-in of Node.js ${process.version}`);
         } else if (spec.startsWith('./') || spec.startsWith('../')) {
           if (!isFile(root, path.posix.normalize(`${dir}/${spec}`))) errors.push(`${rel} imports "${spec}", which does not exist`);
         } else {
