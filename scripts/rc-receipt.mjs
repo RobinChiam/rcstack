@@ -16,6 +16,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
@@ -570,18 +571,22 @@ const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 
  * Every git call of the gate. `repo` alone selects the repository, which uses its own index: `-C` does
  * not override inherited location variables, so they are dropped (DEC-151). Replace refs and the graft
  * file are local overlays that push, fetch and clone do not deliver, so both are ignored: the receipt is
- * checked against the real commits (DEC-130). Output that is not valid UTF-8 fails the call: a replaced
+ * checked against the real commits (DEC-130). A file-system monitor is a program that the repository names
+ * and that decides which files git looks at, so none is asked (DEC-150). Output that is not valid UTF-8 fails the call: a replaced
  * byte would turn one path into another (DEC-138).
  */
-function git(repo, args) {
+function git(repo, args, { input, index, raw = false } = {}) {
   const env = { ...process.env, GIT_GRAFT_FILE: '' };
   for (const name of GIT_LOCATION_ENV) delete env[name];
-  const res = spawnSync('git', ['--no-replace-objects', '-C', repo, ...args], {
-    maxBuffer: 64 * 1024 * 1024,
+  if (index !== undefined) env.GIT_INDEX_FILE = index;
+  const res = spawnSync('git', ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', repo, ...args], {
+    maxBuffer: 1024 * 1024 * 1024,
+    input,
     env,
   });
   const stderr = res.error ? res.error.message : String(res.stderr ?? '').trim();
   if (res.error || res.status !== 0) return { ok: false, stdout: '', stderr };
+  if (raw) return { ok: true, stdout: res.stdout.toString('latin1'), stderr };
   try {
     return { ok: true, stdout: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(res.stdout), stderr };
   } catch {
@@ -979,11 +984,59 @@ function headCommit(repo) {
   return git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).stdout.trim();
 }
 
+/**
+ * Edits that git status does not report because the index entry is marked assume-unchanged or skip-worktree
+ * (DEC-150). The marked entries alone are copied to a private index without the marks, and git compares that
+ * with the work tree, so links, modes and line endings count as usual and the real index is only read.
+ * A marked file may be absent only where a sparse checkout left it out.
+ */
+function hiddenChangeErrors(repo) {
+  // One character per byte, so that every file name survives the round trip: "<tag> <mode> <id> <stage>\t<name>".
+  const listed = git(repo, ['ls-files', '-v', '-s', '-z'], { raw: true });
+  if (!listed.ok) return [`git ls-files failed: ${listed.stderr}`];
+  const tags = new Map();
+  let entries = '';
+  for (const line of listed.stdout.split('\0')) {
+    if (!/^[a-zS] /.test(line)) continue;
+    tags.set(line.slice(line.indexOf('\t') + 1), line[0]);
+    entries += `${line.slice(2)}\0`;
+  }
+  if (tags.size === 0) return [];
+  let dir = null;
+  try {
+    dir = fs.mkdtempSync(path.resolve(os.tmpdir(), 'rcstack-receipt-'));
+    const index = path.join(dir, 'index');
+    const plain = ['core.splitIndex=false', 'core.ignoreStat=false', 'core.sparseCheckout=false', 'diff.autoRefreshIndex=true',
+      `core.hooksPath=${os.devNull}`].flatMap((setting) => ['-c', setting]);
+    const copied = git(repo, [...plain, 'update-index', '-z', '--index-info'], { index, input: Buffer.from(entries, 'latin1') });
+    const diff = copied.ok
+      ? git(repo, [...plain, 'diff', '--name-status', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', '-z'], { index, raw: true })
+      : copied;
+    if (!diff.ok) throw new Error(diff.stderr);
+    const sparse = git(repo, ['config', '--type=bool', 'core.sparseCheckout']).stdout.trim() === 'true';
+    const errors = [];
+    const fields = diff.stdout.split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const tag = tags.get(fields[i + 1]);
+      const skipped = tag.toUpperCase() === 'S';
+      if (fields[i] === 'D' && skipped && sparse) continue;
+      const bits = [tag !== tag.toUpperCase() && 'assume-unchanged', skipped && 'skip-worktree'].filter(Boolean);
+      const name = JSON.stringify(Buffer.from(fields[i + 1], 'latin1').toString('utf8'));
+      errors.push(`working tree is not clean: ${name} differs from the index, hidden by its ${bits.join(' and ')} bit`);
+    }
+    return errors;
+  } catch (err) {
+    return [`cannot compare the files that the index marks as unchanged: ${err.message}`];
+  } finally {
+    if (dir !== null) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function cleanlinessErrors(repo) {
   // --no-optional-locks: checking cleanliness must not write to the repository's index.
   const status = git(repo, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
   if (!status.ok) return [`git status failed: ${status.stderr}`];
-  if (status.stdout.trim() === '') return [];
+  if (status.stdout.trim() === '') return hiddenChangeErrors(repo);
   const count = status.stdout.trim().split('\n').length;
   return [`working tree is not clean (${count} uncommitted or untracked path(s))`];
 }

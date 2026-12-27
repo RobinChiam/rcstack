@@ -407,6 +407,126 @@ describe('rejection', () => {
     assert.equal(result.checks.git_boundary, 'fail');
   });
 
+  /** A repo whose slice commit also has a link, an executable and names that need quoting. */
+  function hiddenRepo() {
+    const f = makeRepo();
+    write(f.repo, 'conf/local.ini', 'shipped\n');
+    write(f.repo, 'conf/run.sh', '#!/bin/sh\n');
+    fs.chmodSync(path.join(f.repo, 'conf/run.sh'), 0o755);
+    fs.symlinkSync('local.ini', path.join(f.repo, 'conf/link'));
+    write(f.repo, 'conf/tab\tand\nline', 'odd\n');
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'conf');
+    const auditPath = writeAudit(auditRecord(f.base, f.head));
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    return { ...f, run: () => gate(f, audited, null, { auditPath, contributors: ['Claude Opus 5.5'] }) };
+  }
+  const HIDING = [['--assume-unchanged', 'assume-unchanged'], ['--skip-worktree', 'skip-worktree']];
+
+  test('an edit to a tracked file marked assume-unchanged or skip-worktree is rejected, naming file and bit', () => {
+    for (const [flag, bit] of HIDING) {
+      for (const [file, change] of [
+        ['src/a.js', (p) => fs.writeFileSync(p, 'uncommitted\n')],
+        ['conf/local.ini', (p) => fs.writeFileSync(p, 'SHIPPED\n')], // the same size
+        ['conf/run.sh', (p) => fs.chmodSync(p, 0o644)],
+        ['conf/link', (p) => { fs.unlinkSync(p); fs.symlinkSync('../src/a.js', p); }],
+        ['conf/link', (p) => { fs.unlinkSync(p); fs.writeFileSync(p, 'shipped\n'); }], // what the link pointed to
+        ['conf/tab\tand\nline', (p) => fs.writeFileSync(p, 'edited\n')],
+        ['conf/local.ini', (p) => fs.unlinkSync(p)], // removed, and no sparse checkout explains it
+      ]) {
+        const f = hiddenRepo();
+        git(f.repo, 'update-index', flag, file);
+        assert.equal(f.run().assurance, 'A3', `control: unmodified ${file} with ${flag}`);
+        change(path.join(f.repo, file));
+        assert.equal(git(f.repo, 'status', '--porcelain'), '', 'git status does not show it');
+        const index = fs.readFileSync(path.join(f.repo, '.git/index'));
+        const result = f.run();
+        assert.equal(result.status, 'REJECTED', `${flag} ${file} admitted at ${result.assurance}`);
+        assert.deepEqual(result.reasons, [`git_boundary: working tree is not clean: ${JSON.stringify(file)} differs from the index, hidden by its ${bit} bit`]);
+        assert.deepEqual(fs.readFileSync(path.join(f.repo, '.git/index')), index, 'the index is only read');
+      }
+    }
+  });
+
+  test('unmodified hidden files, sparse checkouts and line-ending conversion stay admitted', () => {
+    const f = hiddenRepo();
+    for (const file of ['src/a.js', 'conf/link', 'conf/run.sh', 'conf/tab\tand\nline']) for (const [flag] of HIDING) git(f.repo, 'update-index', flag, file);
+    fs.utimesSync(path.join(f.repo, 'src/a.js'), 1, 1);
+    assert.equal(f.run().assurance, 'A3', 'both bits, and a new file time');
+
+    for (const mode of ['--cone', '--no-cone']) {
+      const g = hiddenRepo();
+      git(g.repo, 'sparse-checkout', 'init', mode, ...(mode === '--cone' ? ['--sparse-index'] : []));
+      git(g.repo, 'sparse-checkout', 'set', mode === '--cone' ? 'src' : '/src/');
+      assert.equal(fs.existsSync(path.join(g.repo, 'conf/local.ini')), false, 'files are absent');
+      const sparse = g.run();
+      assert.equal(sparse.assurance, 'A3', `${mode}: ${sparse.reasons.join('\n')}`);
+      // An edited copy at an absent path is not explained by the sparse checkout, nor is any other hidden bit.
+      git(g.repo, 'update-index', '--assume-unchanged', 'src/a.js');
+      write(g.repo, 'src/a.js', 'uncommitted\n');
+      assert.match(g.run().reasons.join('\n'), /"src\/a\.js" differs from the index, hidden by its assume-unchanged bit/);
+      write(g.repo, 'src/a.js', 'export const a = 2;\n');
+      write(g.repo, 'conf/local.ini', 'edited\n');
+      assert.match(g.run().reasons.join('\n'), /working tree is not clean/);
+    }
+
+    const h = makeRepo();
+    write(h.repo, '.gitattributes', '*.txt text eol=crlf\n');
+    write(h.repo, 'note.txt', 'one\ntwo\n');
+    git(h.repo, 'add', '-A');
+    git(h.repo, 'commit', '-q', '-m', 'text');
+    write(h.repo, 'note.txt', 'one\r\ntwo\r\n');
+    git(h.repo, 'update-index', '--skip-worktree', 'note.txt');
+    assert.equal(gate(h).assurance, 'A1');
+  });
+
+  test('the hidden-file check depends on no hook, refresh setting or temporary directory, and leaves nothing behind', () => {
+    const f = hiddenRepo();
+    const ran = `${f.repo}-hook-ran`;
+    write(f.repo, '.git/hooks/post-index-change', `#!/bin/sh\necho ran >> '${ran}'\n`);
+    fs.chmodSync(path.join(f.repo, '.git/hooks/post-index-change'), 0o755);
+    git(f.repo, 'config', 'diff.autoRefreshIndex', 'false');
+    git(f.repo, 'config', 'core.ignoreStat', 'true');
+    git(f.repo, 'config', 'core.splitIndex', 'true');
+    git(f.repo, 'update-index', '--skip-worktree', 'src/a.js');
+    fs.rmSync(ran, { force: true });
+    const parent = `${f.repo}-parent`;
+    fs.mkdirSync(path.join(parent, 'tmp'), { recursive: true });
+    const run = (TMPDIR) => {
+      const res = spawnSync(process.execPath, [SCRIPT, '--receipt', '-', '--repo', f.repo],
+        { encoding: 'utf8', cwd: parent, input: JSON.stringify(receipt(f.base, f.head)), env: { ...process.env, TMPDIR } });
+      return { exit: res.status, ...JSON.parse(res.stdout) };
+    };
+    for (const dir of [path.join(parent, 'tmp'), 'tmp', f.repo]) {
+      const result = run(dir);
+      assert.equal(result.exit, 0, `${dir}: ${result.reasons.join('\n')}`);
+    }
+    assert.match(run(path.join(parent, 'missing')).reasons.join('\n'), /git_boundary: cannot compare the files that the index marks as unchanged/);
+    write(f.repo, 'src/a.js', 'uncommitted\n');
+    assert.match(run('tmp').reasons.join('\n'), /"src\/a\.js" differs from the index/);
+    assert.deepEqual(fs.readdirSync(path.join(parent, 'tmp')), []);
+    assert.equal(fs.existsSync(ran), false, 'no hook of the target ran');
+  });
+
+  test('a file-system monitor cannot hide an edit, and the gate never starts its program', () => {
+    const f = hiddenRepo();
+    const ran = `${f.repo}-monitor-ran`;
+    const monitor = `${f.repo}-monitor`;
+    fs.writeFileSync(monitor, `#!/bin/sh\necho ran >> '${ran}'\nprintf 'token\\0'\n`, { mode: 0o755 });
+    git(f.repo, 'config', 'core.fsmonitor', monitor);
+    git(f.repo, 'config', 'core.fsmonitorHookVersion', '2');
+    git(f.repo, 'update-index', '--fsmonitor');
+    assert.equal(spawnSync('git', ['-C', f.repo, 'status', '--porcelain'], { encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '1' } }).stdout, '');
+    assert.equal(f.run().assurance, 'A3', 'control: a clean checkout with a monitor');
+    write(f.repo, 'src/a.js', 'uncommitted\n');
+    assert.equal(git(f.repo, 'status', '--porcelain'), '', 'the monitor hides the edit from git status');
+    fs.rmSync(ran);
+    const result = f.run();
+    assert.equal(result.status, 'REJECTED', `admitted at ${result.assurance}`);
+    assert.match(result.reasons.join('\n'), /working tree is not clean/);
+    assert.equal(fs.existsSync(ran), false);
+  });
+
   test('rejects a diff that touches a file the receipt does not list', () => {
     rejects(gate(makeRepo(), { files_touched: ['src/a.js'], review_hotspot: ['src/a.js:1'] }), /changed but not listed in files_touched: tests\/a\.test\.js/);
   });
