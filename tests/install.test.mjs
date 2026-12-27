@@ -1021,6 +1021,44 @@ describe('release packaging and standalone installer', () => {
     }
   });
 
+  test('build-release.sh keeps a repository name that contains a template marker', () => {
+    const { repo, commit } = createTaggedRepo(TAG);
+    const build = (slug, outDir, source = repo) => spawnSync('bash', [path.join(ROOT, 'adapters/build-release.sh'),
+      '--tag', TAG, '--out-dir', outDir, '--source-repo', source, '--repo', slug], { encoding: 'utf8', env: gitEnv() });
+    for (const slug of ['a/__RCSTACK_ARCHIVE_SHA256__', '__RCSTACK_ARCHIVE_URL__/__RCSTACK_UNKNOWN__']) {
+      const outDir = freshDir('marker-out');
+      const res = build(slug, outDir);
+      assert.equal(res.status, 0, `${slug}: ${res.stderr}`);
+      assertPair(outDir);
+      const url = `https://github.com/${slug}/releases/download/${TAG}/${ASSETS[0]}`;
+      const script = fs.readFileSync(path.join(outDir, 'install.sh'), 'utf8');
+      const digest = sha256File(path.join(outDir, ASSETS[0]));
+      // Rendering changes the six assignments and nothing else.
+      const values = { VERSION, TAG, COMMIT: commit, ARCHIVE_NAME: ASSETS[0], ARCHIVE_URL: url, ARCHIVE_SHA256: digest };
+      const expected = fs.readFileSync(path.join(repo, 'adapters/release-install.sh'), 'utf8').split('\n')
+        .map((line) => line.replace(/^(\w+=)"__RCSTACK_(\w+)__"$/, (_line, name, token) => `${name}"${values[token]}"`)).join('\n');
+      assert.equal(script, expected, slug);
+      const dry = install(freshHome(), ['--dry-run'], { script: path.join(outDir, 'install.sh') });
+      assert.equal(dry.status, 0, dry.out);
+      assert.ok(dry.stdout.includes(`  archive URL:   ${url}\n`), slug);
+    }
+
+    // A marker that the template itself still holds, or a field it no longer sets, stops the build.
+    for (const [from, to] of [['set -euo pipefail\n', 'set -euo pipefail\n# __RCSTACK_UNKNOWN__\n'], ['ARCHIVE_URL="__RCSTACK_ARCHIVE_URL__"', 'ARCHIVE_URL="https://example.invalid/x"']]) {
+      const changed = createTaggedRepo(TAG, (dir) => {
+        const file = path.join(dir, 'adapters/release-install.sh');
+        const text = fs.readFileSync(file, 'utf8');
+        assert.ok(text.includes(from));
+        fs.writeFileSync(file, text.replace(from, to));
+      });
+      const outDir = freshDir('marker-refused');
+      const res = build('a/__RCSTACK_UNKNOWN__', outDir, changed.repo);
+      assert.notEqual(res.status, 0, to);
+      assert.match(res.stderr, /release template/, to);
+      assert.deepEqual(snapshot(outDir), [], to);
+    }
+  });
+
   test('build-release.sh never stages through a name that already exists in the output directory', () => {
     const { repo } = createTaggedRepo(TAG);
     const outDir = freshDir('staging-out');

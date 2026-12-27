@@ -415,17 +415,28 @@ node - "$staged_root/adapters/release-install.sh" "$script_tmp" \
   "$VERSION" "$TAG" "$commit_sha" "$ARCHIVE_NAME" "$ARCHIVE_URL" "$archive_sha256" <<'NODE'
 const fs = require('node:fs');
 const [templatePath, outPath, version, tag, commit, archiveName, archiveUrl, sha256] = process.argv.slice(2);
-const rendered = fs
-  .readFileSync(templatePath, 'utf8')
-  .replaceAll('__RCSTACK_VERSION__', version)
-  .replaceAll('__RCSTACK_TAG__', tag)
-  .replaceAll('__RCSTACK_COMMIT__', commit)
-  .replaceAll('__RCSTACK_ARCHIVE_NAME__', archiveName)
-  .replaceAll('__RCSTACK_ARCHIVE_URL__', archiveUrl)
-  .replaceAll('__RCSTACK_ARCHIVE_SHA256__', sha256);
-if (rendered.includes('__RCSTACK_')) {
-  console.error('unreplaced release template placeholder found');
+const fields = {
+  __RCSTACK_VERSION__: ['RELEASE_VERSION', version],
+  __RCSTACK_TAG__: ['RELEASE_TAG', tag],
+  __RCSTACK_COMMIT__: ['RELEASE_COMMIT', commit],
+  __RCSTACK_ARCHIVE_NAME__: ['ARCHIVE_NAME', archiveName],
+  __RCSTACK_ARCHIVE_URL__: ['ARCHIVE_URL', archiveUrl],
+  __RCSTACK_ARCHIVE_SHA256__: ['ARCHIVE_SHA256', sha256],
+};
+// One pass over the template, so a marker inside an inserted value stays as it is.
+const markers = new RegExp(Object.keys(fields).join('|'), 'g');
+const template = fs.readFileSync(templatePath, 'utf8');
+if (template.replace(markers, '').includes('__RCSTACK_')) {
+  console.error('unknown placeholder found in the release template');
   process.exit(1);
+}
+const rendered = template.replace(markers, (marker) => fields[marker][1]);
+const lines = rendered.split('\n');
+for (const [name, value] of Object.values(fields)) {
+  if (lines.filter((line) => line.startsWith(`${name}=`)).join('\n') !== `${name}="${value}"`) {
+    console.error(`the release template does not set ${name} exactly once to the release value`);
+    process.exit(1);
+  }
 }
 fs.writeFileSync(outPath, rendered, 'utf8');
 NODE
