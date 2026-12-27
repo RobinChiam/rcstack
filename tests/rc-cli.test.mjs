@@ -1861,6 +1861,49 @@ test('gate receipt snapshot rejects a new staged change even if HEAD never moves
   assert.equal(result.data.achieved_assurance, null);
 });
 
+test('gate refuses an edit that git status does not show, in both modes, and accepts a sparse checkout', () => {
+  const f = gateFixture();
+  fs.mkdirSync(path.join(f.repo, 'src'));
+  fs.writeFileSync(path.join(f.repo, 'src/kept'), 'kept');
+  fs.mkdirSync(path.join(f.repo, 'docs'));
+  fs.writeFileSync(path.join(f.repo, 'docs/left-out'), 'left out');
+  f.git('add', '-A');
+  f.git('commit', '-qm', 'more files');
+  const { base, receipt, proof } = gateEvidence(f);
+  f.state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build',
+    '--tier', '2', '--base-sha', base, '--goal', 'gate');
+  f.state('transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof);
+  const modes = [['--require-state'], ['--receipt', receipt, ...proof, '--min-assurance', 'A2']];
+  for (const args of modes) assert.equal(f.gate(args).exit, 0, 'control: clean');
+  for (const bit of ['assume-unchanged', 'skip-worktree']) {
+    f.git('update-index', `--${bit}`, 'note');
+    for (const args of modes) assert.equal(f.gate(args).exit, 0, `control: ${bit}, not edited`);
+    fs.writeFileSync(path.join(f.repo, 'note'), 'never reviewed');
+    assert.equal(f.git('status', '--porcelain'), '', 'git status does not show it');
+    for (const args of modes) {
+      const result = f.gate(args);
+      assert.equal(result.exit, 1, JSON.stringify(result.data));
+      assert.equal(result.data.status, 'FAIL');
+      assert.match(result.data.reasons.join(' '), new RegExp(`"note" differs from the index, hidden by its ${bit} bit`));
+    }
+    f.git('update-index', `--no-${bit}`, 'note');
+    f.git('checkout', '-q', '--', 'note');
+  }
+  // Hidden and edited after the receipt child has judged the checkout.
+  const late = ['-c', 'alias.late=!git update-index --assume-unchanged note && echo later > note', 'late'];
+  const result = gateAfterChange(f, 'rc-receipt.mjs', late, modes[1]);
+  assert.equal(f.git('status', '--porcelain'), '');
+  assert.equal(result.exit, 1, JSON.stringify(result.data));
+  assert.equal(result.data.achieved_assurance, null);
+  assert.match(result.data.reasons.join(' '), /"note" differs from the index.* after admission/);
+  f.git('update-index', '--no-assume-unchanged', 'note');
+  f.git('checkout', '-q', '--', 'note');
+
+  f.git('sparse-checkout', 'set', '--cone', 'src');
+  assert.equal(fs.existsSync(path.join(f.repo, 'docs/left-out')), false);
+  for (const args of modes) assert.equal(f.gate(args).exit, 0, 'a sparse checkout without edits passes');
+});
+
 test('gate receipt snapshot keeps stdin receipts and rejects an untracked file on the measured head', () => {
   const f = gateFixture();
   const { receipt, proof } = gateEvidence(f);

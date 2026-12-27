@@ -27,6 +27,7 @@ import {
   ANY_OF_MISMATCH,
 } from './verify.mjs';
 import { sameContributor, contributorConflict } from './rc-receipt.mjs';
+import { workTreeChanges } from './rc-state.mjs';
 import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator, readStdin } from './rc-log.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -794,8 +795,8 @@ function cmdGate(argv) {
       const floor = opts.minAssurance ?? 'A1';
       const admitted = res.status === 0 && parsed.status === 'ADMITTED';
       // Recheck the live target after admission: HEAD, then a clean tree with the validator's
-      // read-only status flags, then HEAD again, so a staged edit or a switch between the
-      // child's view and these checks cannot pass (DEC-063).
+      // read-only status flags and its search for hidden edits, then HEAD again, so a staged or
+      // hidden edit or a switch between the child's view and these checks cannot pass (DEC-063).
       const liveGit = (argv) => {
         const r = spawnSync('git', ['-C', repoDir, ...argv], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
         return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '' };
@@ -804,12 +805,14 @@ function cmdGate(argv) {
       if (admitted) {
         const headArgs = ['rev-parse', '--verify', 'HEAD'];
         const before = liveGit(headArgs);
-        const tree = liveGit(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+        const tree = liveGit(['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+        const hidden = tree.ok && tree.stdout.trim() === '' ? workTreeChanges(repoDir, parsed.head_sha) : [];
         const after = liveGit(headArgs);
         const reasons = [];
         if (!before.ok || before.stdout.trim() !== parsed.head_sha) reasons.push('receipt does not cover current HEAD');
         if (!tree.ok) reasons.push('git status failed on the target after admission');
         else if (tree.stdout.trim() !== '') reasons.push('target working tree is not clean after admission');
+        reasons.push(...hidden.map((reason) => `${reason} after admission`));
         if (!after.ok || after.stdout.trim() !== before.stdout.trim()) reasons.push('target HEAD changed during gate check');
         stale = reasons.length > 0;
         if (stale) parsed.reasons = reasons;

@@ -41,7 +41,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
-import { evaluateReceipt, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
+import { evaluateReceipt, gitBoundary, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
   'TRIAGE',
@@ -343,11 +343,22 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   for (const [label, value] of [['repository name', name], ['branch', branch]]) {
     if (value === '' || value.length > 250 || CONTROL.test(value)) fail('USAGE', `invalid ${label} "${value}"`);
   }
-  // Explicit flags, so a machine-wide git config cannot hide untracked files or submodule changes.
-  const status = runGit(topDir, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+  // Explicit flags, so git config cannot hide untracked files or submodule changes, nor name a monitor that hides edits.
+  const status = runGit(topDir, ['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
   if (!status.ok) fail('GIT_FAILED', `git status failed in ${topDir}: ${status.stderr}`);
   const dirty = status.stdout.trim() === '' ? 0 : status.stdout.trim().split('\n').length;
   return { top: topDir, commonDir, name, linkName, branch, liveBranch, head: head.stdout.trim(), dirty };
+}
+
+const EMPTY_RANGE = 'base_sha and head_sha are the same commit; the receipt covers no work';
+
+/**
+ * Changes in the work tree as the receipt gate sees them, so that one definition decides what clean means:
+ * it also finds an edit that an index mark hides from git status. The boundary check is asked about the empty
+ * range at `head`, whose one expected reason is dropped. Every other reason, a failed check included, counts.
+ */
+export function workTreeChanges(repo, head) {
+  return gitBoundary({ base_sha: head, head_sha: head, files_touched: [] }, repo).errors.filter((reason) => reason !== EMPTY_RANGE);
 }
 
 /** A new task records the checked-out commits, so they must be those of the branch it is filed under. */
@@ -782,6 +793,8 @@ function reviewGate(m, state, id, flags) {
   }
   if (to !== 'AWAITING_REVIEW' && to !== 'SHIPPED') return '';
   if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
+  const hidden = workTreeChanges(id.top, id.head);
+  if (hidden.length) fail('DIRTY_TREE', 'uncommitted changes prevent ' + to + ':', hidden);
   if (state.blockers.length) fail('OPEN_BLOCKERS', state.blockers.length + ' open blocker(s) remain');
   const held = auditBlockers(m);
   if (held.length) fail('OPEN_BLOCKERS', held.join('; '));
@@ -1735,7 +1748,8 @@ function cmdShow(flags) {
 
 function cmdReconcile(flags) {
   const ctx = context(flags);
-  const git = { branch: ctx.id.liveBranch, head_sha: ctx.id.head, dirty_paths: ctx.id.dirty };
+  const hidden = ctx.id.dirty > 0 ? [] : workTreeChanges(ctx.id.top, ctx.id.head);
+  const git = { branch: ctx.id.liveBranch, head_sha: ctx.id.head, dirty_paths: ctx.id.dirty + hidden.length };
   const loaded = loadState(ctx);
   if (!loaded) {
     console.log(JSON.stringify({ in_sync: true, state: null, git, drift: [], note: 'no active task state for this repository and branch' }, null, 2));
@@ -1767,6 +1781,8 @@ function cmdReconcile(flags) {
   }
   if (ctx.id.dirty > 0) {
     drift.push({ code: 'DIRTY_TREE', state: null, git: ctx.id.dirty, detail: `${ctx.id.dirty} uncommitted or untracked path(s) the state knows nothing about` });
+  } else if (hidden.length > 0) {
+    drift.push({ code: 'DIRTY_TREE', state: null, git: hidden.length, detail: hidden.join('; ') });
   }
   console.log(
     JSON.stringify(

@@ -1147,6 +1147,32 @@ describe('transition', () => {
     assert.equal(move(f, 'AWAITING_REVIEW', rev).phase, 'AWAITING_REVIEW');
   });
 
+  test('an edit hidden from git status neither goes to review nor ships, and an unmodified marked file does', () => {
+    for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+      const f = fixture();
+      let rev = toExecuting(f);
+      const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+      rev = move(f, 'VERIFYING', rev, ...auditArgs(writeReceipt(f, f.base, head, ['src/export.js'], A3))).rev;
+      rev = move(f, 'AUDITING', rev).rev;
+      git(f.repo, 'update-index', flag, 'README.md');
+      const edit = (text) => fs.writeFileSync(path.join(f.repo, 'README.md'), text);
+      const refused = (to, ...extra) => {
+        edit('# edited\n');
+        assert.equal(git(f.repo, 'status', '--porcelain'), '', 'git status does not show it');
+        const res = run(f, 'transition', '--to', to, '--expected-rev', String(rev), ...extra);
+        assert.equal(res.status, 1, `${flag} ${to}: ${res.stdout}`);
+        assert.match(res.stderr, new RegExp(`^rc-state: DIRTY_TREE: .*prevent ${to}[^]*"README\\.md" differs from the index, hidden by its ${flag.slice(2)} bit`));
+        assert.equal(ok(f, 'show', '--json').rev, rev, 'nothing is recorded');
+        edit('# widgets\n');
+      };
+      refused('AWAITING_REVIEW');
+      refused('AWAITING_REVIEW', '--ack-assurance-gap');
+      rev = move(f, 'AWAITING_REVIEW', rev).rev;
+      refused('SHIPPED');
+      assert.equal(move(f, 'SHIPPED', rev).phase, 'SHIPPED');
+    }
+  });
+
   test('a rejected receipt aborts the transition and changes nothing', () => {
     const f = fixture();
     const rev = toExecuting(f);
@@ -2951,6 +2977,71 @@ describe('reconcile', () => {
     fs.rmSync(path.join(f.repo, 'scratch.txt'));
     assert.equal(move(f, 'RESEARCHING', 1).head_sha, head, 'the next transition records what git shows');
     assert.equal(run(f, 'reconcile').status, 0);
+  });
+
+  test('an edit hidden by an index mark or a file-system monitor is drift, a sparse checkout is not', () => {
+    const drift = (f, detail) => {
+      const res = run(f, 'reconcile');
+      assert.equal(res.status, 2, res.stdout);
+      assert.deepEqual(res.json.drift.map((d) => d.code), ['DIRTY_TREE']);
+      assert.match(res.json.drift[0].detail, detail);
+      assert.equal(res.json.git.dirty_paths, 1);
+    };
+    for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+      const f = fixture();
+      init(f);
+      git(f.repo, 'update-index', flag, 'README.md');
+      assert.equal(run(f, 'reconcile').status, 0, 'the mark alone is no change');
+      fs.writeFileSync(path.join(f.repo, 'README.md'), '# edited\n');
+      drift(f, new RegExp(`"README\\.md" differs from the index, hidden by its ${flag.slice(2)} bit`));
+      // A linked worktree has its own index, and the main checkout stays judged by its own.
+      git(f.repo, 'worktree', 'add', '-q', '-b', 'side', `${f.repo}-side`);
+      assert.equal(init({ ...f, repo: `${f.repo}-side` }).rev, 1);
+      assert.equal(run({ ...f, repo: `${f.repo}-side` }, 'reconcile').status, 0);
+    }
+
+    const m = fixture();
+    init(m);
+    const monitor = `${m.repo}-monitor`;
+    fs.writeFileSync(monitor, `#!/bin/sh\necho ran >> '${monitor}-ran'\nprintf 'token\\0'\n`, { mode: 0o755 });
+    git(m.repo, 'config', 'core.fsmonitor', monitor);
+    git(m.repo, 'config', 'core.fsmonitorHookVersion', '2');
+    git(m.repo, 'update-index', '--fsmonitor');
+    assert.equal(spawnSync('git', ['-C', m.repo, 'status', '--porcelain'], { encoding: 'utf8', env: { ...ENV, GIT_OPTIONAL_LOCKS: '1' } }).stdout, '');
+    fs.writeFileSync(path.join(m.repo, 'README.md'), '# edited\n');
+    assert.equal(git(m.repo, 'status', '--porcelain'), '', 'the monitor hides the edit from git status');
+    fs.rmSync(`${monitor}-ran`);
+    drift(m, /1 uncommitted or untracked path/);
+    assert.equal(fs.existsSync(`${monitor}-ran`), false, 'the program the target names is not started');
+
+    for (const mode of ['--cone', '--no-cone']) {
+      const s = fixture();
+      commitFile(s.repo, 'src/a.js', 'a\n', 'a');
+      commitFile(s.repo, 'docs/b.md', 'b\n', 'b');
+      init(s);
+      git(s.repo, 'sparse-checkout', 'init', mode, ...(mode === '--cone' ? ['--sparse-index'] : []));
+      git(s.repo, 'sparse-checkout', 'set', mode === '--cone' ? 'src' : '/src/');
+      assert.equal(fs.existsSync(path.join(s.repo, 'docs/b.md')), false, 'the file is absent');
+      const res = run(s, 'reconcile');
+      assert.equal(res.status, 0, `${mode}: ${res.stdout}`);
+      assert.equal(res.json.git.dirty_paths, 0);
+    }
+  });
+
+  test('a comparison of marked files that cannot run counts as a change, never as a clean tree', () => {
+    const f = fixture();
+    init(f);
+    const at = (TMPDIR) => {
+      const res = spawnSync(process.execPath, [SCRIPT, 'reconcile', '--repo', f.repo, '--runtime-dir', f.runtime], { encoding: 'utf8', env: { ...ENV, TMPDIR } });
+      return { status: res.status, json: JSON.parse(res.stdout) };
+    };
+    const missing = path.join(path.dirname(f.repo), 'no-such-tmp');
+    assert.equal(at(missing).status, 0, 'without a marked file nothing is copied');
+    git(f.repo, 'update-index', '--skip-worktree', 'README.md');
+    const res = at(missing);
+    assert.equal(res.status, 2);
+    assert.match(res.json.drift[0].detail, /cannot compare the files that the index marks as unchanged/);
+    assert.equal(at(path.dirname(f.repo)).status, 0);
   });
 
   test('reports rewritten history', () => {
