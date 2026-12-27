@@ -1087,6 +1087,41 @@ describe('receipt formats and CLI', () => {
     assert.throws(() => parseAllowedPaths('/abs/**'), /invalid glob/);
   });
 
+  test('a malformed allowed-path list given to the evaluator is a rejection, never an exception or a wider scope', () => {
+    const f = makeRepo();
+    const auditPath = writeAudit(auditRecord(f.base, f.head));
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const run = (allowed) => gate(f, audited, allowed, { auditPath, contributors: ['Claude Opus 5.5'] });
+    assert.equal(run(null).assurance, 'A3', 'control: no list');
+    assert.equal(run(['src/**', 'tests/**']).assurance, 'A3', 'control: a valid list');
+    for (const [allowed, pattern] of [
+      [['/src/**'], /git_boundary: allowed paths: invalid glob "\/src\/\*\*"/],
+      [['src/**', 'tests/**', '/abs/**'], /allowed paths: invalid glob/], // the valid globs alone would admit
+      [['**', '../**'], /allowed paths: invalid glob/],
+      [['src/../**'], /allowed paths: invalid glob/],
+      [['**', ''], /allowed paths: invalid glob/],
+      [['**', null], /allowed paths: invalid glob/],
+      ['src/**', /allowed paths must be a list of globs/],
+      ['', /allowed paths must be a list of globs/],
+      [false, /allowed paths must be a list of globs/],
+      [{ 0: '**' }, /allowed paths must be a list of globs/],
+    ]) {
+      const result = run(allowed);
+      assert.equal(result.status, 'REJECTED', JSON.stringify(allowed));
+      assert.equal(result.assurance, null);
+      assert.equal(result.checks.git_boundary, 'fail');
+      assert.match(result.reasons.join('\n'), pattern);
+    }
+    // Valid lists that do not cover the change keep their reason, and an empty list covers nothing.
+    for (const allowed of [['docs/**'], []]) {
+      assert.deepEqual(run(allowed).reasons, ['git_boundary: outside --allowed-paths: src/a.js', 'git_boundary: outside --allowed-paths: tests/a.test.js']);
+    }
+    // The command line keeps its own usage diagnostic.
+    const usage = cli(['--receipt', '-', '--repo', f.repo, '--allowed-paths', '/src/**'], JSON.stringify(receipt(f.base, f.head)));
+    assert.equal(usage.status, 1);
+    assert.match(JSON.parse(usage.stdout).reasons.join('\n'), /^usage: invalid glob "\/src\/\*\*"/);
+  });
+
   test('CLI prints JSON and exits 0 on ADMITTED, from a file and from stdin', () => {
     const f = makeRepo();
     const yaml = toYaml(receipt(f.base, f.head));

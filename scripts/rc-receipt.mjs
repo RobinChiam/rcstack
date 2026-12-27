@@ -984,6 +984,20 @@ function finalBoundaryErrors({ repo, tip }) {
   return errors;
 }
 
+/** Why a list of allowed paths cannot be used. Only null means "no list"; any malformed part fails the check (DEC-145). */
+function allowedPathErrors(allowedPaths) {
+  if (allowedPaths === null) return [];
+  if (!Array.isArray(allowedPaths)) return ['allowed paths must be a list of globs'];
+  return allowedPaths.flatMap((glob) => {
+    try {
+      globToRegExp(glob);
+      return [];
+    } catch (err) {
+      return [`allowed paths: ${err.message}`];
+    }
+  });
+}
+
 /**
  * Point 2: the receipt's claim matches git exactly, stays in bounds, and the tree is clean.
  * Every command runs from the repository root with explicit options, so neither a `--repo` that
@@ -991,7 +1005,8 @@ function finalBoundaryErrors({ repo, tip }) {
  * `status.showUntrackedFiles`, ignored submodules) can hide a changed or untracked file.
  */
 export function gitBoundary(receipt, repoArg, allowedPaths = null) {
-  const errors = [];
+  const errors = allowedPathErrors(allowedPaths);
+  const scope = errors.length === 0 ? allowedPaths : null;
   const out = { errors, base: null, head: null, files: null, repo: null, tip: null };
   const top = git(repoArg, ['rev-parse', '--show-toplevel']);
   if (!top.ok) {
@@ -1037,10 +1052,9 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
       const actual = new Set(out.files);
       for (const f of out.files) if (!claimed.has(f)) errors.push(`changed but not listed in files_touched: ${f}`);
       for (const f of receipt.files_touched) if (!actual.has(f)) errors.push(`listed in files_touched but not changed: ${f}`);
-      if (allowedPaths) {
-        allowedPaths.forEach(globToRegExp);
+      if (scope !== null) {
         for (const f of new Set([...out.files, ...receipt.files_touched])) {
-          if (!allowedPaths.some((glob) => matchesGlob(glob, f))) errors.push(`outside --allowed-paths: ${f}`);
+          if (!scope.some((glob) => matchesGlob(glob, f))) errors.push(`outside --allowed-paths: ${f}`);
         }
       }
     }
