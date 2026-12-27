@@ -1659,3 +1659,139 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Every git call of the receipt gate runs without the inherited variables that select a repository, work tree, index, object store, namespace, prefix, search limit, shallow file or replace ref base. The checkout named by `--repo` alone is inspected, with its own index, so a temporary index set by a hook is ignored. Identity and configuration variables pass through.
 - **Rejected Alternative:** Refusing to run when such a variable is set, which breaks every use from a git hook. Relying on `git -C`, which does not override an inherited index, work tree or object store.
 - **Guardrail:** Receipt tests name a clean decoy through each variable, a pair and all together, against an edited, a clean and a linked checkout. The result must equal the one from a clean environment and every decoy file must stay unchanged.
+
+## DEC-190 — Refuse to replace a dist directory that rcstack did not create
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` replaces an existing `<rcstack-home>/dist` only when it is an empty directory or contains the regular file `skills/rc-router/SKILL.md`, reached without a symbolic link at any step below `dist`. Any other directory, including one that cannot be listed, is a collision in dry-run and real mode, and the message says to move it aside or choose another `--rcstack-home`. The same check runs again immediately before the swap.
+- **Rejected Alternative:** Also requiring `install-meta.json`. That file is written after the swap, so a run that crashed between the two could no longer be repaired by running the installer again. Printing only a warning still deletes the user's directory.
+- **Guardrail:** `tests/install.test.mjs` refuses a foreign `dist`, one holding a single hidden file and one whose marker, `skills` or `skills/rc-router` is a symbolic link, and one that cannot be listed (skipped only as root), with nothing changed; it keeps an empty `dist` and an installed `dist` without metadata working, and refuses a foreign `dist` planted during staging.
+
+## DEC-191 — Keep preserved data out of the replaced distribution
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` refuses to install when the source, the harness home, or any profile, runtime, harness or CLI directory equals or lies below the `dist` it is about to replace. Paths are resolved first and compared by name and by directory identity, so an alias counts, including a deliberate one. The comparison runs in preflight and again immediately before the swap. A path that cannot be resolved is refused.
+- **Rejected Alternative:** Allowing deliberate aliases into `dist`, because the swap deletes what they lead to. Checking only whether `dist` is inside the source misses the opposite direction.
+- **Guardrail:** `tests/install.test.mjs` refuses the source, home, profiles, runtime, state and a harness directory inside `dist` in dry-run and real mode with nothing changed, refuses an alias created during staging and a directory that cannot be entered, and accepts sibling names and an rcstack home reached through an alias.
+
+## DEC-192 — Check every installation destination against the source
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` resolves every directory it writes to (rcstack home, profiles, runtime, runtime state, each harness directory and its `skills`, `.local` and `.local/bin`) and refuses any that is the source or leads into it, whether the source sits there or an alias points to it. It checks all of them in preflight and each one again immediately before creating it or writing below it. Aliases to unrelated directories stay valid.
+- **Rejected Alternative:** Requiring a physical directory at every destination, which breaks working setups that link harness directories from elsewhere. Checking only the two root directories misses redirected descendants.
+- **Guardrail:** `tests/install.test.mjs` redirects each kind of destination into the source, directly and through a second link, in dry-run and real mode, and during a running install before and after the swap; the source stays unchanged. A source that sits at, or is aliased by, each leaf destination is refused as well. An alias to an unrelated directory and to a sibling whose name starts with the source path still installs.
+
+## DEC-193 — Check where a CLI link leads before repointing it
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` keeps an exact `~/.local/bin/rcstack` link and repoints another only when its target names a path below `dist` without `.`, `..` or empty components, no part of that path is a symbolic link (a dangling link or a loop included), and its parent resolves inside `dist`. A target that names something already gone from `dist` can still be repointed. Relative targets and targets with a newline are refused, because the installer never writes them. The check runs again immediately before the link is replaced.
+- **Rejected Alternative:** Comparing the text prefix alone accepts a later parent step that leads to a different tool. Resolving parent steps and accepting those that return to `dist` adds a case the installer never writes.
+- **Guardrail:** `tests/install.test.mjs` refuses parent steps, links that leave `dist`, dangle, loop or have a name ending in a newline, a trailing slash, a sibling name and a relative target with the link and its target kept; it keeps an exact link without rewriting it, repoints a dangling link to an older path inside `dist`, and refuses a link that changes during the install.
+
+## DEC-194 — Refuse installation plans whose directories and links collide
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` refuses, in preflight, a plan in which a required directory sits at, or is reached through, a place where a skill or CLI link will be put, even when nothing exists there yet. Every component of every destination is followed one link at a time, so a place that an alias only passes on the way counts. Every existing ancestor of the rcstack home must be a directory, so a file or a dangling link there is a collision.
+- **Rejected Alternative:** Comparing only where each path ends up, which misses an alias through a skill link that the install then repoints. Checking each destination alone, which passes a dry run whose real run stops halfway. Refusing on missing write permission as well, because a dry run in a read-only environment is a supported gate.
+- **Guardrail:** `tests/install.test.mjs` refuses an rcstack home at or below a planned CLI or skill link, through an existing link, an alias and chains of absolute and relative aliases for the home, `.local`, profiles and a harness directory, and below a file or a dangling link, in dry-run and real mode with nothing changed. Alias chains that touch no planned link, homes beside the links and below parents that do not exist yet still preview, install and re-install.
+
+## DEC-195 — Require a usable legacy profile before suppressing a seed
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` refuses, in preflight and in every mode, when `profiles/rcstack-main.yaml` or a legacy profile name exists but is not a regular file. A symbolic link counts as unusable, because profile selection ignores links (DEC-092). The check runs again before the swap and before profiles are handled. The content of a regular file is not judged, and custom profile names are not checked.
+- **Rejected Alternative:** Continuing with a diagnostic and seeding anyway, which leaves an entry that blocks routing for its domain. Accepting links on a normal install, which promises to preserve a profile that routing never reads and that `rcstack update` already refuses.
+- **Guardrail:** `tests/install.test.mjs` covers a directory, a link to a file and a dangling link, normal and synchronizing, in dry-run and real mode with nothing changed, plus a directory that appears during the install. Existing tests keep valid legacy, consolidated and custom profiles as they were.
+
+## DEC-196 — Compare installed link targets byte for byte
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` reads every link target complete with trailing newlines before comparing it. A skill link that differs from the intended target only by such characters is repointed, like any other stale skill link. A `~/.local/bin/rcstack` link that differs that way is refused as unrelated, because the installer never writes one.
+- **Rejected Alternative:** Plain command substitution, which drops trailing newlines and reports a dangling link as correct. Refusing stale skill links as well, which breaks the documented repair by running the installer again.
+- **Guardrail:** `tests/install.test.mjs` covers one and two trailing newlines on skill and CLI links in dry-run and real mode, and a CLI link planted during the install. An exact link is kept without rewriting it and an ordinary stale link is repointed.
+
+## DEC-197 — Publish a unique, complete backup before synchronizing a profile
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` picks an unused backup name for a synchronized profile. When the timestamp name is taken by anything, including a directory or a dangling link, it adds a numeric suffix that sorts after every backup of that second, so `rcstack rollback --latest` selects the newest one. The profile is first copied to a temporary file, which then gets the backup name through one exclusive hard link. If the name was taken in the meantime, the next free name is tried, at most ten times. The profile is overwritten only after the published backup compares equal to it; otherwise the install stops and the profile is not changed. A filesystem without hard links stops the synchronization the same way.
+- **Rejected Alternative:** Reserving the name with an empty file and moving the copy over it, which can overwrite a substituted file, move the copy into a substituted directory, or leave an empty backup that `rollback --latest` selects. The `ln` command, which creates the link inside a directory of that name. Counting `-1`, `-2` upward, which sorts `-10` before `-2` and lets `rollback --latest` restore an older backup.
+- **Guardrail:** `tests/install.test.mjs` fixes the clock, occupies the name with a file, suffixed files, a directory and a link, and checks the preview, the real run, preservation and `rollback --latest`. It also takes the name immediately before publication with a file, a directory and a dangling link, and makes publication fail, die, falsely succeed, be replaced afterwards or find every name taken: the profile stays unchanged, nothing is overwritten, and no empty backup or temporary file is left. Synchronization without a change creates no backup.
+
+## DEC-198 — Find the installer source without the caller's CDPATH
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` unsets `CDPATH` in its own process before it resolves any path, so source discovery and every helper that captures a physical directory see only the named path. The caller's environment is not changed. A relative path that starts with a dash is treated as a path, not an option.
+- **Rejected Alternative:** Redirecting the output of each `cd`, which hides the extra line but can still enter a directory found through `CDPATH`, and must be repeated at every call.
+- **Guardrail:** `tests/install.test.mjs` runs a source with a space in its path from relative and absolute paths, with `CDPATH` empty, set to a dot and set to a directory that holds a decoy `adapters/`, and checks the reported source. Installing into the source is still refused.
+
+## DEC-199 — Reject ambiguous installer directory arguments
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` refuses an empty value, `-h`, or any token starting with `--` as the value of `--home` or `--rcstack-home`, in the two-token and the `=` form, with the rule and wording of `adapters/rcstack.sh` (`<option> needs a value`, DEC-098). A directory with such a name is given as an explicit path, such as `./--name`. The `--release-commit` format check is unchanged.
+- **Rejected Alternative:** Falling back to the default home for an empty value, or accepting an option-like token when a directory of that name exists. Both let a lost value turn a preview into a real run.
+- **Guardrail:** `tests/install.test.mjs` runs each malformed form in a directory where the option-like names exist and expects a refusal with no output and no change. Separated, equals and `./--name` forms still preview.
+
+## DEC-200 — Distinguish an unreadable profile from a changed one
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** With `--sync-shipped-profiles`, `adapters/install.sh` compares each existing shipped profile in preflight and again right before the swap. A comparison that fails, for example on an unreadable file or without `cmp`, stops the whole install before staging. The comparison at the profile step also stops on an error and leaves the profile as it is.
+- **Rejected Alternative:** Treating every nonzero `cmp` status as a difference, which plans to overwrite a profile nobody could read. Skipping that profile and updating the rest, which reports a synchronization that did not happen.
+- **Guardrail:** `tests/install.test.mjs` covers an unreadable identical profile and a failing `cmp` in dry-run and real mode, and a profile that becomes unreadable while staging and after the swap. Identical profiles still create no backup, and a normal install still keeps a profile it cannot read.
+
+## DEC-201 — Refuse a newline after installer directories are expanded
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` expands `--home` (or `HOME`) and `--rcstack-home` to absolute paths first and refuses either one when the expanded path contains a newline, before any normalization or destination check. A relative path is therefore refused in a current directory whose name contains a newline, even when it only steps out of it with `..`. Absolute paths still work from such a directory. This one check replaces the earlier check of the arguments as typed.
+- **Rejected Alternative:** Making every line-oriented step of the installer safe for newlines, for a case nobody needs. Checking only the arguments as typed, which lets the current directory cut off the rest of the path so that another location is inspected.
+- **Guardrail:** `tests/install.test.mjs` runs relative, `./`, `../`, `=` and `HOME` forms from a directory with a newline, plus absolute paths with an inner or a trailing newline, and expects the same refusal with no plan and no change; absolute paths from that directory still preview.
+
+## DEC-202 — Report an install lock in the preview
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` treats anything at `<rcstack-home>/.install.lock` as a collision in preflight, so `--dry-run` exits 1 when the real run would refuse. The lock is only looked at: the preview neither takes nor removes it. The real run still takes it with an exclusive `mkdir`.
+- **Rejected Alternative:** Printing a note and still showing the plan with exit 0, which keeps the gate green for a plan that cannot run. Removing a lock that looks stale, because its owner may still be running.
+- **Guardrail:** `tests/install.test.mjs` covers a lock that is a directory, a file or a dangling link in both modes with nothing changed, a preview that succeeds once it is gone, and a lock taken after preflight.
+
+## DEC-203 — Do not record a failed git status as a clean checkout
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When `git status` fails on a checkout, `adapters/install.sh` prints `uncommitted changes: unknown`, warns on stderr and leaves `dirty` out of `install-meta.json`; the install continues. A source counts as a checkout when git names its commit or a `.git` exists in it or above it. A source that is not a git checkout keeps `dirty: false`, as before.
+- **Rejected Alternative:** Leaving `dirty` out for every source without a readable status, which changes the metadata of supported non-git copies. Refusing the install, although the content itself passed validation.
+- **Guardrail:** `tests/install.test.mjs` checks the output, the metadata and `rcstack status` for a clean and a modified checkout, a damaged index, a `.git` that cannot be opened and a copy without git.
+
+## DEC-204 — Print names and link targets found on disk escaped
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` prints text that it reads from the file system in shell-quoted, single-line ASCII form: targets of existing skill and CLI links, custom profile names, unexpected entries and symbolic links in the source, and the source path, which reads as it is when it holds only printable ASCII, whatever the locale. The report of a failed `scripts/verify.mjs` keeps its lines, each indented so that none can pass for a line of the installer, and its other control characters are replaced. Ordinary names and targets read as before. Comparisons and file operations use the exact text. The home and rcstack home are printed as the caller gave them; they cannot hold a newline (DEC-201).
+- **Rejected Alternative:** Refusing links or names that hold control characters, which blocks the repair of a stale skill link and an update beside an unrelated custom file. Removing the characters, which shows a name that does not exist.
+- **Guardrail:** `tests/install.test.mjs` uses link targets, a custom profile, a stray skills entry, a source link, a name quoted by the verifier and a source directory that carry a newline with a forged result line, terminal escapes, a carriage return and non-ASCII characters, and checks that no control character or forged result line appears. A missing verifier in such a directory and a verifier that prints a forged line stay indented. A source path with a space reads as it is, and one with an escape character is escaped, in the C and in a UTF-8 locale.
+
+## DEC-205 — Ignore inherited git location variables in the installer
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` unsets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES` and `GIT_PREFIX` in its own process before any git call or child process. The directory each git call names then selects the repository, both for the reported and recorded source commit and for `git init` of the runtime directory. A temporary index chosen by the caller is ignored too. Identity and configuration variables, `GIT_CONFIG_*` included, are kept.
+- **Rejected Alternative:** Refusing to run when one of the variables is set, which breaks a legitimate install from a git hook or `git rebase --exec`. Unsetting everything `git rev-parse --local-env-vars` lists, which leaves out `GIT_NAMESPACE` and `GIT_CEILING_DIRECTORIES` and would drop configuration such as `safe.directory` given through `GIT_CONFIG_COUNT`.
+- **Guardrail:** `tests/install.test.mjs` points each variable, and all together, at a decoy repository and expects the source line of a clean environment; real installs create the runtime repository in the fixture home and leave the decoy byte-for-byte unchanged. A linked worktree still reports its own commit when a hook names the main repository.
+
+## DEC-206 — Repeat every destination check right before the swap
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` keeps all destination checks in one function. Preflight uses it to report every collision, and the real run calls it again immediately before the swap, where the first problem stops the install with the previous `dist` and metadata untouched and staging and lock removed. The window is narrowed, not closed: a destination changed between that second pass and the swap, or at any time after the swap, can still stop the install with the new `dist` live and the metadata, profiles, runtime or links not all updated. The checks before the later writes still protect the user's files there, except in the instant between such a check and its write, and running the installer again after removing the collision completes the install.
+- **Rejected Alternative:** Rolling the swap back when a later step fails, which would also have to undo profiles and links already written. Repeating only the checks that lacked a second pass, which lets the two lists drift apart.
+- **Guardrail:** `tests/install.test.mjs` plants each kind of collision during staging and expects one error and nothing but the planted entries; an upgrade keeps the same `dist` and metadata files with both swap methods. A collision after the swap stops the install and is repaired by running again, and harmless changes during staging do not stop it.
