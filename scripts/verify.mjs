@@ -1515,7 +1515,8 @@ function importSpecifiers(source) {
 
 function checkImports(root) {
   const errors = [];
-  for (const dir of ['scripts', 'tests']) {
+  // Only these directories are scanned, and of the two only scripts/ is installed.
+  for (const [dir, allowed] of [['scripts', ['scripts']], ['tests', ['scripts', 'tests']]]) {
     for (const ent of listDir(root, dir) ?? []) {
       if (!ent.isFile() || !/\.(?:mjs|cjs|js)$/.test(ent.name)) continue;
       const rel = `${dir}/${ent.name}`;
@@ -1531,7 +1532,9 @@ function checkImports(root) {
           // This scheme never reaches outside Node, so quotes or brackets in the name only mean quoted test source.
           if (!isBuiltin(spec) && !/["'[\]]/.test(spec)) errors.push(`${rel} imports "${spec}", which is not a built-in of Node.js ${process.version}`);
         } else if (spec.startsWith('./') || spec.startsWith('../')) {
-          if (!isFile(root, path.posix.normalize(`${dir}/${spec}`))) errors.push(`${rel} imports "${spec}", which does not exist`);
+          const target = path.posix.normalize(`${dir}/${spec}`);
+          if (!allowed.some((top) => target.startsWith(`${top}/`))) errors.push(`${rel} imports "${spec}", which is outside ${allowed.map((top) => `${top}/`).join(' and ')}`);
+          else if (!isFile(root, target)) errors.push(`${rel} imports "${spec}", which does not exist`);
         } else {
           errors.push(`${rel} imports "${spec}" (only "node:" built-ins and relative files are allowed)`);
         }

@@ -1217,6 +1217,26 @@ describe('repository validation', () => {
     ]) assert.equal(withCode(root, code), '', code);
   });
 
+  test('a relative load must stay inside scripts/, or inside scripts/ and tests/ for a test', () => {
+    const IMP = ['imp', 'ort'].join('');
+    const root = copyRepo();
+    fs.mkdirSync(path.join(root, 'docs/lib'));
+    fs.mkdirSync(path.join(root, 'custom'));
+    for (const rel of ['docs/helper.mjs', 'docs/lib/u.mjs', 'custom/u.mjs']) fs.writeFileSync(path.join(root, rel), `${IMP} _ from "lodash";\n`);
+    const outside = (rel, spec, dirs) => new RegExp(`${rel.replaceAll('.', '\\.')} imports "${spec.replaceAll('.', '\\.')}", which is outside ${dirs}`);
+    for (const spec of ['../docs/helper.mjs', '../docs/lib/u.mjs', './../scripts/../docs/helper.mjs', '../custom/u.mjs', '../tests/rc-log.test.mjs', '../contracts/telemetry-event.schema.json', '../../elsewhere.mjs', '../scripts-extra/x.mjs']) {
+      assert.match(withCode(root, `${IMP} "${spec}";`), outside('scripts/rc-log.mjs', spec, 'scripts/'), spec);
+    }
+    assert.match(withCode(root, `await ${IMP}("../docs/helper.mjs");`), outside('scripts/rc-log.mjs', '../docs/helper.mjs', 'scripts/'));
+    assert.match(withCode(root, `${IMP} "../docs/helper.mjs";`, 'tests/rc-log.test.mjs'), outside('tests/rc-log.test.mjs', '../docs/helper.mjs', 'scripts/ and tests/'));
+
+    // Inside those directories the file must still exist, and an encoded ".." is not a way around.
+    assert.match(withCode(root, `${IMP} "./missing.mjs";`), /imports "\.\/missing\.mjs", which does not exist/);
+    assert.match(withCode(root, `${IMP} "./%2e%2e/docs/helper.mjs";`), /imports "\.\/%2e%2e\/docs\/helper\.mjs", which does not exist/);
+    for (const spec of ['./verify.mjs', '../scripts/verify.mjs', './../scripts/./verify.mjs']) assert.equal(withCode(root, `${IMP} "${spec}";`), '', spec);
+    for (const spec of ['../scripts/verify.mjs', './rc-cli.test.mjs']) assert.equal(withCode(root, `${IMP} "${spec}";`, 'tests/rc-log.test.mjs'), '', spec);
+  });
+
   test('fails on a symbolic link anywhere in the source tree', () => {
     expectFailure((root) => fs.symlinkSync(path.join(root, 'README.md'), path.join(root, 'skills/rc-setup/README.md')), /skills\/rc-setup\/README\.md is a symbolic link/, 1);
   });
