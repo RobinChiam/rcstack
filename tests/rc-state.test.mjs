@@ -858,6 +858,109 @@ describe('transition', () => {
     assert.equal(run(broken, 'close', '--expected-rev', '1').status, 1);
   });
 
+  /** Every command refuses `runtime` with an error that names it, and `file` keeps its bytes. */
+  function refusesRuntime(f, runtime, file, label) {
+    const at = { ...f, runtime };
+    const before = file && fs.readFileSync(file);
+    const commands = [['show'], ['reconcile'], ['transition', '--expected-rev', '2', '--next', 'x'], ['close', '--expected-rev', '2', '--abandon'],
+      ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'second']];
+    for (const command of commands) {
+      const res = run(at, ...command);
+      assert.equal(res.status, 1, `${label}: ${command[0]} ${res.stdout}`);
+      assert.match(res.stderr, /^rc-state: GIT_FAILED: /, `${label}: ${command[0]}`);
+      assert.ok(res.stderr.includes(runtime), `${label}: ${res.stderr}`);
+      assert.equal(res.stdout, '', `${label}: ${command[0]}`);
+    }
+    if (file) {
+      assert.deepEqual(fs.readFileSync(file), before, label);
+      assert.equal(fs.existsSync(`${file}.orphan`), false, `${label}: the last task file is not set aside`);
+    }
+    assert.equal(gate(at).status, 'ERROR', label);
+  }
+
+  test('a shadow history that lost its last commit is an error, never an idle repository', () => {
+    const f = fixture();
+    init(f);
+    ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit');
+    const shown = ok(f, 'show', '--json');
+    const head = git(f.runtime, 'rev-parse', 'HEAD');
+    const dotGit = path.join(f.runtime, '.git');
+    const object = path.join(dotGit, 'objects', head.slice(0, 2), head.slice(2));
+    const ref = path.join(dotGit, 'refs', 'heads', git(f.runtime, 'symbolic-ref', '--short', 'HEAD'));
+    for (const [label, target, damaged] of [
+      ['missing commit object', object, null], ['empty commit object', object, ''],
+      ['missing ref', ref, null], ['empty ref', ref, ''], ['HEAD on another unborn branch', path.join(dotGit, 'HEAD'), 'ref: refs/heads/elsewhere\n'],
+    ]) {
+      const kept = `${target}.kept`;
+      fs.renameSync(target, kept);
+      if (damaged !== null) fs.writeFileSync(target, damaged);
+      refusesRuntime(f, f.runtime, stateFile(f), label);
+      fs.renameSync(kept, target);
+      assert.deepEqual(ok(f, 'show', '--json'), shown, `${label}: repaired`);
+    }
+    assert.equal(shadowLog(f).length, 2);
+    assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x').rev, 3);
+  });
+
+  test('a shadow history whose only commit is gone is an error too', () => {
+    const f = fixture();
+    init(f);
+    const head = git(f.runtime, 'rev-parse', 'HEAD');
+    fs.rmSync(path.join(f.runtime, '.git', 'objects', head.slice(0, 2), head.slice(2)));
+    refusesRuntime(f, f.runtime, stateFile(f), 'only commit');
+  });
+
+  test('a runtime directory that exists but cannot be used is an error, never an idle repository', () => {
+    const f = fixture();
+    init(f);
+    ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit');
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    fs.writeFileSync(near('file'), 'not a directory');
+    refusesRuntime(f, near('file'), null, 'regular file');
+    refusesRuntime(f, path.join(near('file'), 'runtime'), null, 'below a regular file');
+    assert.equal(fs.readFileSync(near('file'), 'utf8'), 'not a directory');
+    fs.symlinkSync(near('loop'), near('loop'));
+    refusesRuntime(f, near('loop'), null, 'link loop');
+    fs.symlinkSync(near('unmounted'), near('dangling'));
+    refusesRuntime(f, near('dangling'), null, 'dangling link');
+    refusesRuntime(f, path.join(near('dangling'), 'runtime'), null, 'below a dangling link');
+    // Permission bits do not restrict root.
+    if (process.getuid?.() !== 0) {
+      for (const mode of [0o000, 0o600]) {
+        fs.chmodSync(f.runtime, mode);
+        try {
+          refusesRuntime(f, f.runtime, null, `mode ${mode.toString(8)}`);
+        } finally {
+          fs.chmodSync(f.runtime, 0o755);
+        }
+      }
+    }
+    assert.deepEqual(ok(f, 'show', '--json').blockers, ['open audit']);
+    fs.symlinkSync(f.runtime, near('linked'));
+    assert.equal(ok({ ...f, runtime: near('linked') }, 'reconcile').state.rev, 2, 'a working link reads the same task');
+  });
+
+  test('a runtime that does not exist or never had a commit is idle', () => {
+    const f = fixture();
+    const idle = (label) => {
+      const res = run(f, 'reconcile');
+      assert.deepEqual([res.status, res.json?.state], [0, null], `${label}: ${res.stderr}`);
+      assert.match(run(f, 'show').stderr, /NO_STATE/, label);
+      assert.equal(gate(f).status, 'PASS', label);
+    };
+    idle('absent');
+    assert.equal(fs.existsSync(f.runtime), false);
+    fs.mkdirSync(f.runtime);
+    idle('no shadow repository yet');
+    git(f.runtime, 'init', '-q');
+    idle('unborn');
+    // What a first init leaves when its commit fails: objects and an index entry, but no commit.
+    fs.writeFileSync(path.join(f.runtime, 'left.md'), 'x');
+    git(f.runtime, 'add', 'left.md');
+    idle('unborn with staged objects');
+    assert.equal(init(f).rev, 1);
+  });
+
   test('never initializes a shadow repository through a symlinked .git', () => {
     const f = fixture();
     fs.mkdirSync(f.runtime, { recursive: true });

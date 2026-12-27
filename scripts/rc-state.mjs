@@ -143,12 +143,31 @@ function shadowGit(runtimeDir, args) {
   ]);
 }
 
-function lstatOrNull(p) {
-  try {
-    return fs.lstatSync(p);
-  } catch {
-    return null;
+/** True when the nearest part of `p` that is there at all is a link whose target is not. */
+function endsInDanglingLink(p) {
+  for (let current = p; ; current = path.dirname(current)) {
+    const found = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (found) return found.isSymbolicLink() && !fs.existsSync(current);
+    if (path.dirname(current) === current) return false;
   }
+}
+
+/**
+ * Whether the runtime directory holds a shadow repository. Only a path that does not exist counts as
+ * "no": a runtime that cannot be inspected may hold an active task, so it is always an error.
+ */
+function hasShadowRepo(runtimeDir) {
+  const dotGit = path.join(runtimeDir, '.git');
+  let found;
+  try {
+    found = fs.lstatSync(dotGit);
+  } catch (err) {
+    if (err.code === 'ENOENT' && !endsInDanglingLink(runtimeDir)) return false;
+    fail('GIT_FAILED', `cannot read runtime directory ${runtimeDir}: ${err.message}`);
+  }
+  // git would follow a symlink and use, or build, a repository wherever it points.
+  if (!found.isDirectory()) fail('RUNTIME_NOT_A_REPO', `${dotGit} exists but is not a directory`);
+  return true;
 }
 
 /** Resolve symlinks in the part of a path that exists; the rest (not created yet) is appended. */
@@ -174,13 +193,8 @@ function isInside(child, parent) {
 
 /** Make sure the runtime directory is a local-only git repository of its own. */
 export function ensureRuntime(runtimeDir) {
-  fs.mkdirSync(runtimeDir, { recursive: true });
-  const gitDir = lstatOrNull(path.join(runtimeDir, '.git'));
-  if (gitDir !== null && !gitDir.isDirectory()) {
-    // `git init` would follow a symlink and build a repository wherever it points.
-    fail('RUNTIME_NOT_A_REPO', `${path.join(runtimeDir, '.git')} exists but is not a directory`);
-  }
-  if (gitDir === null) {
+  if (!hasShadowRepo(runtimeDir)) {
+    fs.mkdirSync(runtimeDir, { recursive: true });
     const init = runGit(runtimeDir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
     if (!init.ok) fail('RUNTIME_INIT_FAILED', `git init failed in ${runtimeDir}: ${init.stderr}`);
   }
@@ -722,19 +736,36 @@ function context(flags) {
 }
 
 /**
+ * Proof that a shadow repository never had a commit: HEAD is an unborn branch, there is no ref, not
+ * even a broken one, and no commit object. A failed lookup of HEAD alone proves nothing.
+ */
+function neverCommitted(runtimeDir) {
+  const refs = shadowGit(runtimeDir, ['for-each-ref', '--format=%(refname)']);
+  const objects = shadowGit(runtimeDir, ['cat-file', '--batch-all-objects', '--batch-check=%(objecttype)']);
+  return shadowGit(runtimeDir, ['symbolic-ref', '--quiet', 'HEAD']).ok &&
+    refs.ok && refs.stdout === '' && refs.stderr === '' &&
+    objects.ok && objects.stderr === '' && !objects.stdout.split('\n').includes('commit');
+}
+
+/**
  * The state as the shadow history records it, which is the only state there is. Returns null when
  * nothing is committed for this repository and branch. A shadow repository that cannot be read is
  * an error, never a reason to fall back to the working file.
  */
 function committedText(ctx) {
-  const gitDir = lstatOrNull(path.join(ctx.runtimeDir, '.git'));
-  if (gitDir === null) return null;
-  if (!gitDir.isDirectory()) fail('RUNTIME_NOT_A_REPO', `${path.join(ctx.runtimeDir, '.git')} exists but is not a directory`);
+  if (!hasShadowRepo(ctx.runtimeDir)) return null;
   const top = shadowGit(ctx.runtimeDir, ['rev-parse', '--show-toplevel']);
   if (!top.ok || realpathOrSelf(top.stdout.trim()) !== realpathOrSelf(ctx.runtimeDir)) {
     fail('GIT_FAILED', `the shadow repository in ${ctx.runtimeDir} cannot be read: ${top.stderr || 'it is not the root of its own repository'}`);
   }
-  if (!shadowGit(ctx.runtimeDir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).ok) return null;
+  const headResolves = () => shadowGit(ctx.runtimeDir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).ok;
+  if (!headResolves()) {
+    if (neverCommitted(ctx.runtimeDir)) return null;
+    // Asked again, because another writer may have made the first commit in between.
+    if (!headResolves()) {
+      fail('GIT_FAILED', `the shadow history in ${ctx.runtimeDir} is damaged: HEAD names no readable commit, but the repository is not empty; nothing was changed. Inspect it with "git fsck" there and restore the missing object or ref`);
+    }
+  }
   const listed = shadowGit(ctx.runtimeDir, ['ls-tree', '--name-only', 'HEAD', '--', ctx.rel]);
   if (!listed.ok) fail('GIT_FAILED', `cannot read the shadow history: ${listed.stderr}`);
   if (listed.stdout.trim() === '') return null;
