@@ -471,7 +471,9 @@ say ""
 STAGE=""
 PREV=""
 LOCK=""
+BACKUP_TMP=""
 cleanup() {
+  if [ -n "$BACKUP_TMP" ]; then rm -f "$BACKUP_TMP"; fi
   if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
     chmod -R u+w "$STAGE" 2>/dev/null || true
     rm -rf "$STAGE"
@@ -575,6 +577,20 @@ free_backup() {
     *) printf '%s1\n' "$last" ;;
   esac
 }
+# Give the complete copy $BACKUP_TMP of profile $1 an unused backup name, and set BACKUP to it. The hard link
+# creates the name in one step and only if nothing has it, so no partial backup ever exists and nothing is
+# replaced. Not ln: given a directory, it would create the link inside.
+publish_backup() {
+  local try status
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    BACKUP="$(free_backup "$1")" || return 1
+    status=0
+    node -e 'try { require("node:fs").linkSync(process.argv[1], process.argv[2]); } catch (err) { process.exit(err.code === "EEXIST" ? 3 : 1); }' \
+      "$BACKUP_TMP" "$BACKUP" || status=$?
+    [ "$status" -eq 3 ] || return "$status"
+  done
+  return 1
+}
 main_dest="$RC_HOME/profiles/$MAIN_PROFILE"
 has_legacy=0
 for legacy in $LEGACY_PROFILES; do
@@ -600,19 +616,21 @@ if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
       if [ "$compared" -eq 0 ]; then
         say "$DO keep $shipped_dest (already matches release shipped profile)"
       else
-        backup_dest="$(free_backup "$shipped_name")"
-        say "$DO overwrite $shipped_dest (synced with release shipped profile; backup: $backup_dest)"
-        if [ "$DRY_RUN" -eq 0 ]; then
+        overwrite="overwrite $shipped_dest (synced with release shipped profile; backup:"
+        if [ "$DRY_RUN" -eq 1 ]; then
+          BACKUP="$(free_backup "$shipped_name")"
+          say "$DO $overwrite $BACKUP)"
+        else
           [ ! -d "$shipped_dest" ] && [ ! -L "$shipped_dest" ] ||
             die "refusing to overwrite non-regular file $shipped_dest (it appeared during the install)"
-          # noclobber creates the name only if nothing has it, not even a link; the complete copy then replaces it.
-          backup_tmp="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
-          cp -p "$shipped_dest" "$backup_tmp"
-          if present "$backup_dest" || ! (set -C && : >"$backup_dest") 2>/dev/null; then
-            rm -f "$backup_tmp"
-            die "cannot reserve the backup $backup_dest; $shipped_dest was not changed. Run the install again"
-          fi
-          mv -f "$backup_tmp" "$backup_dest"
+          BACKUP_TMP="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
+          cp -p "$shipped_dest" "$BACKUP_TMP"
+          publish_backup "$shipped_name" || die "cannot create a backup of $shipped_dest; it was not changed. Run the install again"
+          rm -f "$BACKUP_TMP"
+          BACKUP_TMP=""
+          [ ! -L "$BACKUP" ] && cmp -s "$BACKUP" "$shipped_dest" ||
+            die "cannot confirm a backup of $shipped_dest: it or $BACKUP changed during the install; it was not changed. Run the install again"
+          say "$DO $overwrite $BACKUP)"
           profile_tmp="$(mktemp "$RC_HOME/profiles/.sync.XXXXXX")"
           cp "$shipped" "$profile_tmp"
           chmod u+w "$profile_tmp"

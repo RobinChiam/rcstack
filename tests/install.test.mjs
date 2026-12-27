@@ -3132,35 +3132,66 @@ describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
     assert.deepEqual(snapshot(profiles), settled, 'a synchronization without a change creates no backup');
   });
 
-  test('--sync-shipped-profiles stops when its backup name is taken after it was chosen', () => {
-    for (const [label, take] of [
-      ['a file', (at) => `echo theirs >'${at}'`],
-      ['a dangling link', (at) => `ln -s '${at}.outside' '${at}'`],
-      ['a directory', (at) => `mkdir '${at}'`],
-    ]) {
-      const stamp = '20261227T010203Z';
-      const home = freshHome();
-      const profiles = path.join(home, '.rcstack/profiles');
-      const mainProfile = path.join(profiles, MAIN_PROFILE);
-      fs.mkdirSync(profiles, { recursive: true });
-      fs.writeFileSync(mainProfile, '# mine\n');
-      const at = path.join(profiles, `.${MAIN_PROFILE}.bak-${stamp}`);
-      const bin = freshDir('race');
-      const realCp = spawnSync('bash', ['-c', 'command -v cp'], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
-      fs.writeFileSync(path.join(bin, 'date'), `#!/usr/bin/env bash\necho ${stamp}\n`, { mode: 0o755 });
-      fs.writeFileSync(path.join(bin, 'cp'), `#!/usr/bin/env bash
-for arg; do if [ "$arg" = '${mainProfile}' ]; then ${take(at)}; fi; done
-exec '${realCp}' "$@"
+  /** A home with one edited profile, and an environment with a fixed clock whose `node` runs `hook` each time it is
+   *  asked to publish a backup: after the name ($at) was chosen and right before it is created. */
+  function backupRace(hook) {
+    const home = freshHome();
+    const profiles = path.join(home, '.rcstack/profiles');
+    const mainProfile = path.join(profiles, MAIN_PROFILE);
+    fs.mkdirSync(profiles, { recursive: true });
+    fs.writeFileSync(mainProfile, '# mine\n');
+    const bin = freshDir('race');
+    fs.writeFileSync(path.join(bin, 'date'), '#!/usr/bin/env bash\necho 20261227T010203Z\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'node'), `#!/usr/bin/env bash
+for at; do :; done
+case "$at" in *.bak-*) ${hook} ;; esac
+exec '${process.execPath}' "$@"
 `, { mode: 0o755 });
-      const res = install(home, ['--sync-shipped-profiles'], { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
-      assert.equal(res.status, 1, `${label}\n${res.out}`);
-      assert.match(res.stderr, /error: cannot reserve the backup .*; .*rcstack-main\.yaml was not changed/, label);
-      assert.equal(fs.readFileSync(mainProfile, 'utf8'), '# mine\n', label);
+    return {
+      profiles, mainProfile, name: `.${MAIN_PROFILE}.bak-20261227T010203Z`,
+      run: () => install(home, ['--sync-shipped-profiles'], { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }),
+    };
+  }
+
+  test('--sync-shipped-profiles takes another name when its backup name is taken after it was chosen', () => {
+    for (const [label, take, theirs] of [
+      ['a file', `echo theirs >"$at"`, 'theirs'],
+      ['a dangling link', `ln -s "$at.outside" "$at"`],
+      ['a directory', `mkdir "$at"`],
+    ]) {
+      const { profiles, mainProfile, name, run } = backupRace(`[ -e '${SANDBOX}/${label}' ] || { : >'${SANDBOX}/${label}'; ${take}; }`);
+      const at = path.join(profiles, name);
+      const res = run();
+      assert.equal(res.status, 0, `${label}\n${res.out}`);
+      assert.deepEqual(fs.readdirSync(profiles).sort(), [name, `${name}-1`, MAIN_PROFILE].sort(), `${label}: nothing written through it, no temporary file left`);
       const st = fs.lstatSync(at);
       assert.equal(label, st.isFile() ? 'a file' : st.isDirectory() ? 'a directory' : 'a dangling link');
-      if (st.isFile()) assert.equal(fs.readFileSync(at, 'utf8'), 'theirs\n');
+      if (theirs) assert.equal(fs.readFileSync(at, 'utf8'), 'theirs\n');
       if (st.isDirectory()) assert.deepEqual(fs.readdirSync(at), []);
-      assert.deepEqual(fs.readdirSync(profiles).sort(), [path.basename(at), MAIN_PROFILE].sort(), `${label}: nothing written through it, no temporary file left`);
+      assert.equal(fs.readFileSync(`${at}-1`, 'utf8'), '# mine\n', `${label}: the complete backup`);
+      assert.ok(res.stdout.includes(`backup: ${at}-1)`), `${label}: the output names the backup that exists\n${res.stdout}`);
+      assert.deepEqual(fs.readFileSync(mainProfile), fs.readFileSync(path.join(ROOT, 'profiles', MAIN_PROFILE)), label);
+    }
+  });
+
+  test('--sync-shipped-profiles leaves the profile alone unless a complete backup exists', () => {
+    for (const [label, hook, left] of [
+      ['a publication that fails', 'exit 1', []],
+      ['a publication that is killed', 'kill -9 $$', []],
+      ['a publication that only claims success', 'exit 0', []],
+      ['a backup replaced as soon as it exists', `'${process.execPath}' "$@"; rm "$at"; echo theirs >"$at"; exit 0`, ['']],
+      ['a name that is always taken', 'echo theirs >"$at"', null],
+    ]) {
+      const { profiles, mainProfile, name, run } = backupRace(hook);
+      const res = run();
+      assert.equal(res.status, 1, `${label}\n${res.out}`);
+      assert.match(res.stderr, /install: error: cannot (create|confirm) a backup of .*rcstack-main\.yaml.*; it was not changed/, label);
+      assert.doesNotMatch(res.stdout, /overwrite/, `${label}: no overwrite is reported`);
+      assert.equal(fs.readFileSync(mainProfile, 'utf8'), '# mine\n', label);
+      const others = fs.readdirSync(profiles).filter((entry) => entry !== MAIN_PROFILE);
+      if (left) assert.deepEqual(others, left.map((suffix) => `${name}${suffix}`), `${label}: no empty backup or temporary file is left`);
+      else assert.ok(others.length > 1 && others.length < 100, `${label}: it gives up`);
+      for (const entry of others) assert.equal(fs.readFileSync(path.join(profiles, entry), 'utf8'), 'theirs\n', `${label}: ${entry} is preserved`);
     }
   });
 
