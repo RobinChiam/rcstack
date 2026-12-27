@@ -346,7 +346,8 @@ function nameMatchers(name) {
 }
 
 const SEMVER = /^\d+\.\d+\.\d+$/;
-const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+/** Anywhere in a text: a prefix may end in "_", a letter or even a hexadecimal digit, as in "node<uuid>". */
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 // ------------------------------------------------------------------------------------------
 // Strict YAML subset parser
@@ -1236,6 +1237,7 @@ function profilePortabilityErrors(profile) {
     else if (isPlainObject(node)) {
       for (const [key, value] of Object.entries(node)) {
         if (/provider[_-]?instance/i.test(key)) errors.push(`${at}.${key}: machine-specific provider instance ids are not portable`);
+        if (UUID.test(key)) errors.push(`${at}.${key}: machine-specific UUIDs are not portable`);
         scan(value, `${at}.${key}`);
       }
     } else if (typeof node === 'string' && UUID.test(node)) {

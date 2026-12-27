@@ -1270,6 +1270,28 @@ describe('repository validation', () => {
     expectFailure((root) => edit(root, profile, (t) => t.replace('paired: "astra"', 'paired: "absent"')), /unknown model alias "absent"/, 2);
   });
 
+  test('a provider identifier in a profile is found behind any prefix, in any value or key', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8'));
+    const shipped = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
+    const uuid = '3f2a9c1e-5b7d-4e8a-9c1f-0a2b3c4d5e6f'; // synthetic
+    const errors = (options) => {
+      const text = shipped.replace('    model: "Claude Fable 5.2"', `$&\n    options:\n${options.map((line) => `      ${line}`).join('\n')}`);
+      assert.notEqual(text, shipped);
+      return checkProfileDocument(text, schema).errors.join('\n');
+    };
+    const refused = /machine-specific UUIDs are not portable/;
+    for (const value of [uuid, uuid.toUpperCase(), `_${uuid}`, `session_${uuid}`, `${uuid}_x`, `s-${uuid}`, `s.${uuid}`, `s:${uuid}/x`, `é${uuid}`, `wfr${uuid}`, `node${uuid}`, `${uuid}0`, `resume ${uuid} later`]) {
+      assert.match(errors([`session: "${value}"`]), refused, value);
+      assert.match(errors(['nested:', '  deeper:', `    - "${value}"`]), refused, `${value} in a nested sequence`);
+      assert.match(errors([`"${value}": true`]), refused, `${value} as a key`);
+      assert.match(errors(['nested:', `  "${value}":`, '    a: 1']), refused, `${value} as a nested key`);
+    }
+    // Aliases, versions and hexadecimal text that is no complete identifier stay valid.
+    for (const value of ['astra', 'claude-opus-5-5', 'gpt_6_2_sol', '2026-12-27', 'deadbeef', '841cf48', uuid.slice(0, -1), uuid.slice(1), uuid.replace('-', '_'), 'c'.repeat(40), '3f2a9c1e-5b7d', '12345678-1234-1234-1234-12345678901g']) {
+      assert.equal(errors([`session: "${value}"`, `"k_${value.replace(/\W/g, "_")}": true`]), '', value);
+    }
+  });
+
   test('fails when an exclusive model is bound to a second capability', () => {
     for (const binding of ['paired: "astra"', 'fallback: "astra"']) {
       expectFailure(
