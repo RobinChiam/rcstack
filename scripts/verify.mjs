@@ -1813,6 +1813,34 @@ function checkProfiles(root, r) {
   return result.profiles;
 }
 
+/**
+ * Every path that the "Tier 3 Paths" list of AGENTS.md names must be matched by the shipped profile,
+ * whose patterns do the escalating. Only the shipped profile is held to this: another file may
+ * belong to another project. A pattern in the list must be an entry of the profile itself.
+ */
+function checkTier3Paths(root, r, profiles) {
+  const agents = read(root, 'AGENTS.md');
+  const shipped = Object.values(profiles);
+  // Without either document nothing can be compared, and that has already failed the run.
+  if (agents === null || shipped.length === 0) return;
+  const errors = [];
+  const paths = new Set();
+  for (const section of parseSections(agents).filter((s) => s.heading === 'Tier 3 Paths')) {
+    for (const { line, kind } of markdownLines(section.content)) {
+      if (kind !== 'text' || !/^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(line)) continue;
+      const spans = inlineCodeSpans(line);
+      if (spans.length === 0) errors.push(`AGENTS.md: the Tier 3 item "${line.trim()}" names no path in a code span`);
+      for (const span of spans) paths.add(span);
+    }
+  }
+  if (paths.size === 0 && errors.length === 0) errors.push('AGENTS.md has no "## Tier 3 Paths" section that lists a path');
+  for (const p of paths) {
+    const matched = ({ tier3_path_patterns: patterns }) => patterns.includes(p) || (!/[*?]/.test(p) && patterns.some((pattern) => globToRegExp(pattern).test(p)));
+    if (!shipped.every(matched)) errors.push(`AGENTS.md lists ${p}, which no tier3_path_patterns entry of profiles/rcstack-main.yaml matches`);
+  }
+  r.check('S2 every Tier 3 path AGENTS.md lists is matched by a pattern of the shipped profile', errors);
+}
+
 function checkContracts(root, r) {
   r.check('S2 contracts/ holds exactly the 6 contracts', exactEntries(root, 'contracts', CONTRACT_FILES, 'file'));
   for (const [file, needles] of Object.entries(CONTRACT_REQUIREMENTS)) {
@@ -2050,6 +2078,7 @@ function checkPlaybookTree(root, r, profiles, modelNames) {
 function sliceTwo(root, r, slice) {
   const profiles = checkProfiles(root, r);
   const modelNames = [...new Set(Object.values(profiles).flatMap(profileModelNames))];
+  checkTier3Paths(root, r, profiles);
   checkContracts(root, r);
   checkRules(root, r);
 

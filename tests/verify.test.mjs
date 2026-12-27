@@ -1643,6 +1643,58 @@ describe('repository validation', () => {
     expectFailure((root) => edit(root, 'AGENTS.md', (t) => t.replaceAll('node scripts/verify.mjs', 'the validator')), /does not name `node scripts\/verify\.mjs`/, 1);
   });
 
+  test('fails when a Tier 3 path of AGENTS.md is matched by no pattern of the shipped profile', () => {
+    const profile = 'profiles/rcstack-main.yaml';
+    const paths = ['adapters/install.sh', 'scripts/verify.mjs', 'scripts/rc-state.mjs', 'scripts/rc-receipt.mjs', 'profiles/schema.json'];
+    const drop = (gone) => (t) => t.split('\n').filter((l) => !gone.some((p) => l === `  - "${p}"`)).join('\n');
+    const root = copyRepo();
+    const [agents, shipped] = ['AGENTS.md', profile].map((rel) => fs.readFileSync(path.join(root, rel), 'utf8'));
+    const judge = (law, patterns) => {
+      fs.writeFileSync(path.join(root, 'AGENTS.md'), law(agents));
+      fs.writeFileSync(path.join(root, profile), patterns(shipped));
+      return failures(root, 2);
+    };
+    const same = (t) => t;
+    const unmatched = (p) => `AGENTS.md lists ${p}, which no tier3_path_patterns entry of ${profile} matches`;
+    const all = judge(same, drop(paths));
+    for (const p of paths) {
+      assert.ok(all.includes(unmatched(p)), p);
+      assert.ok(judge(same, drop([p])).endsWith(`\n${unmatched(p)}`), `${p} alone`);
+    }
+    // The list is read from the document, and a wildcard that covers a path is as good as its name.
+    // The blank line under the heading goes, because AGENTS.md is at its length limit.
+    const added = (item) => (t) => t.replace('- `profiles/schema.json`\n', `$&${item}\n`).replace('## Tier 3 Paths\n\n', '## Tier 3 Paths\n');
+    assert.ok(judge(added('- `scripts/rc-cli.mjs`'), same).includes(unmatched('scripts/rc-cli.mjs')));
+    assert.equal(judge(same, (t) => drop(paths.slice(1, 4))(t).replace('  - "adapters/install.sh"', '$&\n  - "scripts/**"')), '');
+    assert.equal(judge(added('- `auth/session.ts`'), same), '');
+  });
+
+  test('the Tier 3 list of AGENTS.md cannot be emptied, hidden or made unreadable to the check', () => {
+    const root = copyRepo();
+    const agents = fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8');
+    const judge = (change) => {
+      const text = change(agents);
+      assert.notEqual(text, agents);
+      fs.writeFileSync(path.join(root, 'AGENTS.md'), text);
+      return failures(root, 2);
+    };
+    const items = /(?:- `[^`\n]+`\n){5}/;
+    for (const change of [
+      (t) => t.replace('## Tier 3 Paths', '## Protected Paths'),
+      (t) => t.replace(items, ''),
+      (t) => t.replace(items, '```\n$&```\n'),
+      (t) => t.replace(items, '<!--\n$&-->\n'),
+    ]) assert.match(judge(change), /AGENTS\.md has no "## Tier 3 Paths" section that lists a path/);
+    assert.match(judge((t) => t.replace('- `profiles/schema.json`', '- profiles/schema.json')), /AGENTS\.md: the Tier 3 item "- profiles\/schema\.json" names no path in a code span/);
+    // A pattern in the list must be a pattern of the profile: matching its text would prove nothing.
+    assert.match(judge((t) => t.replace('- `profiles/schema.json`', '$&\n- `auth/**/*.ts`')), /AGENTS\.md lists auth\/\*\*\/\*\.ts, which no tier3_path_patterns/);
+    assert.equal(judge((t) => t.replace('- `profiles/schema.json`', '* `profiles/schema.json`: the profile rules\n- `auth/**`').replace('## Tier 3 Paths\n\n', '## Tier 3 Paths\n')), '');
+    // One profile of another project says nothing about this repository's law.
+    const file = path.join(root, 'other.yaml');
+    fs.writeFileSync(file, fs.readFileSync(path.join(root, 'profiles/rcstack-main.yaml'), 'utf8').replace(/ {2}- "(?:scripts|adapters|profiles)\/.*\n/g, ''));
+    assert.equal(cli(root, ['--profile', file]).status, 0);
+  });
+
   test('fails on a cross-reference that does not resolve', () => {
     expectFailure((root) => edit(root, 'skills/rc-retro/SKILL.md', (t) => `${t}\nSee \`contracts/retro-report.md\`.\n`), /skills\/rc-retro\/SKILL\.md refers to contracts\/retro-report\.md/);
     expectFailure((root) => edit(root, 'rules/engineering.md', (t) => `${t}\nRoute to \`engineering/hotfix\`.\n`), /playbooks\/engineering\/hotfix\.md, which does not exist/);
