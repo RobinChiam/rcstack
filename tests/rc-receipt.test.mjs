@@ -1375,6 +1375,83 @@ describe('audit evidence trust boundary and hardened checks', () => {
     }
   });
 
+  /** `link/../audit.json`: opening it reads far/audit.json, while collapsing it first names audit.json. */
+  function linkedParent(base, opened, collapsed) {
+    fs.mkdirSync(path.join(base, 'far/deep'), { recursive: true });
+    fs.symlinkSync(path.join(base, 'far/deep'), path.join(base, 'link'));
+    fs.writeFileSync(path.join(base, 'far/audit.json'), JSON.stringify(opened));
+    fs.writeFileSync(path.join(base, 'audit.json'), JSON.stringify(collapsed));
+    return `${base}/link/../audit.json`;
+  }
+
+  test('an audit path with a parent step after a link is rejected before any record is read', () => {
+    const f = auditGate();
+    const approving = auditRecord(f.base, f.head);
+    const adverse = auditRecord(f.base, f.head, { verdict: 'CHANGES_REQUESTED', audit_blockers: 1 });
+    const text = JSON.stringify(receipt(f.base, f.head, { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 }));
+    for (const [name, opened, collapsed] of [['order-a', adverse, approving], ['order-b', approving, adverse]]) {
+      const supplied = linkedParent(path.join(SANDBOX, name), opened, collapsed);
+      assert.equal(fs.readFileSync(supplied, 'utf8'), JSON.stringify(opened), 'the fixture opens the far record');
+      for (const spelling of [supplied, `${path.relative(process.cwd(), path.join(SANDBOX, name))}/link/../audit.json`]) {
+        const result = f.check(spelling);
+        rejects(result, /refusing symlinked audit ancestor/);
+        assert.equal(result.reasons.length, 1, 'neither record was judged');
+        const res = cli(['--receipt', '-', '--repo', f.repo, '--audit', spelling, '--contributor', 'Claude Opus 5.5'], text);
+        assert.equal(res.status, 1, res.stdout);
+        assert.match(JSON.parse(res.stdout).reasons.join('\n'), /refusing symlinked audit ancestor/);
+      }
+    }
+  });
+
+  test('ordinary audit spellings still work, and a name the system cannot open is not repaired', () => {
+    const f = auditGate();
+    const dir = path.join(SANDBOX, 'spellings');
+    const file = writeAudit(auditRecord(f.base, f.head), dir);
+    const name = path.basename(file);
+    fs.mkdirSync(path.join(dir, 'sub'));
+    for (const spelling of [`${dir}/sub/../${name}`, `${dir}//./${name}`, `${f.repo}/src/../../spellings/${name}`,
+      path.relative(process.cwd(), file), `./${path.relative(process.cwd(), dir)}/sub/../${name}`]) {
+      const result = f.check(spelling);
+      assert.equal(result.assurance, 'A3', `${spelling}: ${result.reasons.join('\n')}`);
+    }
+    for (const spelling of [`${file}/../${name}`, `${file}/`, `${file}/.`, `${dir}/missing/../${name}`]) {
+      assert.throws(() => fs.readFileSync(spelling), Error, spelling);
+      rejects(f.check(spelling), /is not a directory|cannot access audit file/);
+    }
+  });
+
+  test('a trusted system alias is followed once, and the rest of the path is still walked in order', (t) => {
+    const f = auditGate();
+    const base = path.join(SANDBOX, 'aliased');
+    linkedParent(base, auditRecord(f.base, f.head), auditRecord(f.base, f.head));
+    fs.mkdirSync(path.join(base, 'plain'));
+    // Pretend /home is a system link into the sandbox; every other path is the real one.
+    let owner = 0;
+    let target = base.slice(1);
+    const real = { lstat: fs.lstatSync, readlink: fs.readlinkSync };
+    t.mock.method(fs, 'lstatSync', (p, ...rest) => {
+      if (p === '/home') return { uid: owner, isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+      if (p === '/') return Object.assign(real.lstat(p), { uid: 0, mode: 0o40755 });
+      return real.lstat(p, ...rest);
+    });
+    t.mock.method(fs, 'readlinkSync', (p, ...rest) => (p === '/home' ? target : real.readlink(p, ...rest)));
+    for (const good of ['/home/audit.json', '/home/plain/../audit.json', '/home/plain/.././far/audit.json']) {
+      const result = f.check(good);
+      assert.equal(result.assurance, 'A3', `${good}: ${result.reasons.join('\n')}`);
+    }
+    rejects(f.check('/home/link/../audit.json'), /refusing symlinked audit ancestor/);
+    target = `${base}/link/..`;
+    rejects(f.check('/home/audit.json'), /refusing symlinked audit ancestor/);
+    target = '/home';
+    rejects(f.check('/home/audit.json'), /refusing symlinked audit ancestor/);
+    target = f.repo;
+    write(f.repo, '.git/audit.json', '{}');
+    rejects(f.check('/home/.git/audit.json'), /outside the target repository/);
+    target = base;
+    owner = 1000;
+    rejects(f.check('/home/audit.json'), /refusing symlinked audit ancestor/);
+  });
+
   test('never executes verify_cmd strings from receipts', () => {
     const f = makeRepo();
     const marker = path.join(SANDBOX, 'must-not-exist.marker');

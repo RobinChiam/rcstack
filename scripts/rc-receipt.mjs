@@ -438,6 +438,47 @@ export function expandSystemAlias(resolved, root, entry, target) {
 }
 
 /**
+ * Follow the supplied audit path one component at a time, as opening it would. Collapsing "link/.."
+ * first could select a different record, so every link is refused before a later ".." is read (DEC-136).
+ */
+function walkAuditPath(auditPath) {
+  const lstat = (p) => {
+    try {
+      return fs.lstatSync(p);
+    } catch (err) {
+      throw new Error(`cannot access audit file: ${err.message}`);
+    }
+  };
+  const supplied = path.isAbsolute(auditPath) ? auditPath : `${process.cwd()}${path.sep}${auditPath}`;
+  const { root: fsRoot } = path.parse(supplied);
+  let parts = supplied.slice(fsRoot.length).split(path.sep);
+  let cursor = fsRoot;
+  let stat = lstat(cursor);
+  let aliasFollowed = false;
+  while (parts.length > 0) {
+    if (!stat.isDirectory()) throw new Error(`cannot access audit file: "${cursor}" is not a directory`);
+    const part = parts.shift();
+    if (part === '' || part === '.') continue;
+    cursor = part === '..' ? path.dirname(cursor) : path.join(cursor, part);
+    stat = lstat(cursor);
+    if (!stat.isSymbolicLink()) continue;
+    // Some systems expose /var, /tmp or /home via a root-owned directory link.
+    // Follow just that one hop, then check every component of its destination.
+    const alias = `${cursor}/`;
+    const target = fs.readlinkSync(cursor);
+    if (aliasFollowed || parts.length === 0 || path.dirname(cursor) !== fsRoot ||
+        expandSystemAlias(alias, lstat(fsRoot), stat, target) === alias) {
+      throw new Error(`refusing symlinked ${parts.length === 0 ? 'audit file' : `audit ancestor "${cursor}"`}`);
+    }
+    aliasFollowed = true;
+    parts = [...target.split('/'), ...parts];
+    cursor = fsRoot;
+    stat = lstat(cursor);
+  }
+  return { file: cursor, stat };
+}
+
+/**
  * Read a separate bounded regular JSON audit file outside the target repository.
  * Rejects stdin ("-"), symlinks (including any ancestor directory), non-regular files,
  * paths inside the repository or its git admin dirs, oversized files, invalid UTF-8,
@@ -450,42 +491,13 @@ function readAuditFile(auditPath, repoRoots) {
   if (auditPath === '-') {
     throw new Error('audit file must be a separate regular file, not stdin ("-")');
   }
-  // Some systems expose /var, /tmp or /home via a root-owned directory link.
-  // Expand just that one hop, then check every component of its destination.
-  let resolved = path.resolve(auditPath);
-  const system = resolved.match(/^\/(var|tmp|home)\//);
-  if (system) {
-    const dir = '/' + system[1];
-    const root = fs.lstatSync('/');
-    const entry = fs.lstatSync(dir);
-    if (entry.isSymbolicLink()) resolved = expandSystemAlias(resolved, root, entry, fs.readlinkSync(dir));
-  }
+  const { file: resolved, stat: targetStat } = walkAuditPath(auditPath);
   for (const root of repoRoots) {
     if (isInside(resolved, root)) {
       throw new Error('audit file must live outside the target repository');
     }
   }
-
-  // Reject any symlink on the target or any ancestor directory.
-  const { root: fsRoot } = path.parse(resolved);
-  const parts = path.relative(fsRoot, resolved).split(path.sep).filter(Boolean);
-  let cursor = fsRoot;
-  let targetStat = null;
-  for (let i = 0; i < parts.length; i += 1) {
-    cursor = path.join(cursor, parts[i]);
-    let st;
-    try {
-      st = fs.lstatSync(cursor);
-    } catch (err) {
-      throw new Error(`cannot access audit file: ${err.message}`);
-    }
-    if (st.isSymbolicLink()) {
-      const label = i === parts.length - 1 ? 'audit file' : `audit ancestor "${cursor}"`;
-      throw new Error(`refusing symlinked ${label}`);
-    }
-    if (i === parts.length - 1) targetStat = st;
-  }
-  if (!targetStat || !targetStat.isFile()) {
+  if (!targetStat.isFile()) {
     throw new Error('audit file must be a regular file');
   }
 
