@@ -523,6 +523,41 @@ describe('markdown helpers', () => {
     // Two backticks open nothing, and neither does a line whose code span is closed on the line.
     for (const line of ['``', '``` one ``` two', '`````x`````']) assert.deepEqual(scan(['', line, '', '## Shown']), [['Before', 'Shown', 'After'], ['scripts/after.mjs']], line);
   });
+  test('parseSections sees every way to write a level-2 heading and says which one was used', () => {
+    const forms = (text) => parseSections(text).map((s) => [s.heading, s.form]);
+    const cases = [
+      ['## One\n\ntext\n\nTwo\n---\n\nmore', [['One', 'plain'], ['Two', 'underlined']]],
+      ['## One\nTwo\n words\n   -  \nmore', [['One', 'plain'], ['Two words', 'underlined']]],
+      ['Two\r\n-------\r\n', [['Two', 'underlined']]],
+      [' ## One\n   ## Two', [['One', 'indented'], ['Two', 'indented']]],
+      ['##\tOne\n##\n', [['One', 'plain'], ['', 'plain']]],
+      ['1. step\n   ## One\n2. ## Two\n\n   Three\n   ---', [['One', 'indented'], ['Two', 'indented'], ['Three', 'underlined']]],
+      ['text\n2. words\n---', [['text 2. words', 'underlined']]],
+      ['- item\n## One\n  Two\n---', [['One', 'plain'], ['Two', 'underlined']]],
+      ['- item\n\n***\n  Two\n---', [['Two', 'underlined']]],
+    ];
+    for (const [text, expected] of cases) assert.deepEqual(forms(text), expected, JSON.stringify(text));
+    // Rules, tables, frontmatter-like lines, other levels, quotes and code are not level-2 headings.
+    const none = [
+      'text\n\n---\n\ntext', '- item\n---\ntext', '- item\nlazy\n---', '1. item\n\n   text\n---', '> quote\n---', '1. a\n   - b\n\n   text\n---', '1. a\n   - b\n2. c\n---', '1. a\n2. b\n---', '> ## quoted', '***\n---', '# One\n---', 'One\n===', 'One\n===\n---',
+      '| a | b |\n| --- | --- |\n| 1 | 2 |', '| a |\n|---|', '    ## One', 'text\n    ## One', '    code\n---', '###  One', '##One', '\\## One', '`## One`', '```\nOne\n---\n ## Two\n```', '```\n```\n---',
+    ];
+    for (const text of none) assert.deepEqual(forms(text), [], JSON.stringify(text));
+    // The words of an underlined heading belong to the heading, not to the section before it.
+    assert.deepEqual(parseSections('## One\n\nbody\n\nTwo\n---\nrest').map((s) => s.content), ['body', 'rest']);
+  });
+  test('parseSections reads neither headings nor content from an HTML comment', () => {
+    const headings = (text) => parseSections(text).map((s) => s.heading);
+    const hidden = ['<!--\n## No\n-->', '<!-- one\n\n## No\n\ntwo --> ## No', '   <!--\nNo\n---\n-->', '<!--\n```\n## No\n-->', '<!-- a --> <!--\n<!--\n## No\n-->'.replace('<!-- a --> ', '')];
+    for (const comment of hidden) assert.deepEqual(headings(`## One\n\n${comment}\n## Two`), ['One', 'Two'], comment);
+    assert.deepEqual(parseSections('## One\n\n<!-- words -->\n\n## Two\nwords\n<!--\nmore\n-->').map((s) => s.content), ['', 'words']);
+    assert.deepEqual(headings('<!-- never closed\n\n## No'), []);
+    // A comment closed on its own line hides only that line, and a marker inside code or a fence opens nothing.
+    for (const text of ['<!-- x -->\n## One', '<!-->\n## One', '`<!--`\n## One\n`-->`', '```\n<!--\n```\n## One', '    <!--\n\n## One']) assert.deepEqual(headings(text), ['One'], text);
+    // A fence inside a comment opens nothing either, so the reference after it is still checked.
+    assert.deepEqual(extractPathRefs('<!--\n```\n-->\n\n`scripts/after.mjs`'), ['scripts/after.mjs']);
+    assert.deepEqual(extractPathRefs('<!-- see `scripts/in-comment.mjs` -->'), ['scripts/in-comment.mjs']);
+  });
   test('extractPathRefs resolves repo paths, dist paths, script names and playbook refs', () => {
     const text = 'See `contracts/spec.md`, `~/.rcstack/dist/scripts/rc-log.mjs`, `rc-state.mjs transition`, `study/topic-deep-dive`, `~/.rcstack/dist/defaults/profiles/schema.json`, `skills/<name>/SKILL.md`, `tests/*.test.mjs`, `~/.claude/skills/x`, and `auth/**`.';
     assert.deepEqual(extractPathRefs(text), [
@@ -1075,6 +1110,32 @@ describe('repository validation', () => {
     rejects(PLAYBOOK, (t) => t.replace('## Workflow Phases\n', '## Workflow Phases\n\n1. One.\n\n## Workflow Phases\n'), '"Workflow Phases", "Workflow Phases"');
     edit(root, PLAYBOOK, (t) => t.replace('## Workflow Phases\n', '## Workflow Phases\n\n### Do NOT Use When | Workflow Phases\n'));
     assert.equal(failures(root), '');
+  });
+
+  test('a section counts only as a visible "## " heading, and every other level-2 heading is reported', () => {
+    const root = copyRepo();
+    const report = (rel, change) => {
+      const file = path.join(root, rel);
+      const old = fs.readFileSync(file, 'utf8');
+      edit(root, rel, change);
+      const text = failures(root);
+      fs.writeFileSync(file, old);
+      return text;
+    };
+    for (const [rel, name] of [['skills/rc-doctor/SKILL.md', 'Definition of Done'], [PLAYBOOK, 'Exit Gate & Definition of Done']]) {
+      for (const [how, extra] of [['underlined', 'Extra Section\n-------------'], ['indented', ' ## Extra Section'], ['indented', '1. x\n   ## Extra Section']]) {
+        assert.ok(report(rel, (t) => `${t}\n${extra}\n\ntext\n`).includes(`"Extra Section" is an ${how} level-2 heading`), `${rel}: ${extra}`);
+      }
+      for (const [how, heading] of [['underlined', `${name}\n---`], ['indented', `  ## ${name}`]]) {
+        const text = report(rel, (t) => t.replace(`## ${name}`, heading));
+        assert.match(text, /headings must be exactly/, heading);
+        assert.ok(text.includes(`"${name}" is an ${how} level-2 heading`), text);
+      }
+      assert.match(report(rel, (t) => `${t.replace(`## ${name}`, `<!--\n## ${name}`)}\n-->\n`), /headings must be exactly/);
+      assert.ok(report(rel, (t) => `${t.slice(0, t.indexOf(`## ${name}`))}## ${name}\n\n<!-- later -->\n`).includes(`"## ${name}" is empty`));
+      assert.equal(report(rel, (t) => `${t}\n<!--\n## Note to authors\n-->\n\ntext\n\n---\n`), '');
+    }
+    assert.match(report(PLAYBOOK, (t) => t.replace(ROUTER_ONLY_RULE, `text\n\n<!--\n${ROUTER_ONLY_RULE}\n-->`)), /missing the verbatim ROUTER-ONLY: rule/);
   });
 
   test('fails on a missing contract, rule, script or test, and on stray files in closed directories', () => {

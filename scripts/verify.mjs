@@ -833,42 +833,112 @@ export function globToRegExp(glob) {
 // Markdown helpers
 // ------------------------------------------------------------------------------------------
 
+/** How far a line is indented, with a tab counted as four spaces. */
+const indentOf = (line) => /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length;
+
 /**
- * The lines of a Markdown document, each marked as inside a fenced code block (its fence lines
- * included) or not. A block ends at a bare fence of the character that opened it, at least as long
- * and not indented as code, or at the end of the document. Every document scan uses this, so they
- * agree about what is an example. Any indentation may open a block, because a list item indents it.
+ * The lines of a Markdown document as `{ line, kind }`. `kind` is "fence" inside a fenced code block
+ * (its fence lines included), "comment" inside an HTML comment that starts a line, or "text". A
+ * fenced block ends at a bare fence of the character that opened it, at least as long and not
+ * indented as code; a comment ends with the line that holds "-->"; both may run to the end of the
+ * document. Every document scan uses this, so they agree about what is an example. Any indentation
+ * may open a fenced block, because a list item indents it.
  */
 function markdownLines(text) {
   let fence = null;
+  let comment = false;
   return text.split(/\r\n?|\n/).map((line) => {
-    const f = /^([ \t]*)(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
-    const indent = f ? f[1].replace(/\t/g, '    ').length : 0;
-    if (fence === null) {
-      if (f) fence = { char: f[2][0], length: f[2].length, indent };
-      return { line, fenced: f !== null };
+    if (fence === null && (comment || /^ {0,3}<!--/.test(line))) {
+      comment = !line.includes('-->');
+      return { line, kind: 'comment' };
     }
-    if (f && f[2][0] === fence.char && f[2].length >= fence.length && f[3].trim() === '' && indent <= fence.indent + 3) fence = null;
-    return { line, fenced: true };
+    const f = /^[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
+    if (fence === null) {
+      if (f) fence = { char: f[1][0], length: f[1].length, indent: indentOf(line) };
+      return { line, kind: f ? 'fence' : 'text' };
+    }
+    if (f && f[1][0] === fence.char && f[1].length >= fence.length && f[2].trim() === '' && indentOf(line) <= fence.indent + 3) fence = null;
+    return { line, kind: 'fence' };
   });
 }
 
-/** Level-2 sections of a Markdown body, ignoring anything inside fenced code blocks. */
+/**
+ * Adds to each line of markdownLines() the level-2 heading it completes, if any: `{ text, form, lines }`
+ * with form "plain" ("## " at the start of the line), "indented" (up to three spaces, or inside a
+ * list item) or "underlined" (a paragraph of `lines` lines above a row of "-"). Quoted headings are
+ * not headings of the document.
+ */
+function outlineLines(text) {
+  const items = []; // The columns where the content of each open list item starts, outermost first.
+  let paragraph = null;
+  let quote = false;
+  return markdownLines(text).map(({ line, kind }) => {
+    const plain = { line, kind, heading: null };
+    if (kind !== 'text' || line.trim() === '') {
+      paragraph = null;
+      quote = false;
+      return plain;
+    }
+    let rest = line.trim();
+    let column = indentOf(line);
+    const depth = items.filter((start) => start <= column).length;
+    // A line left of the open item's content ends the item, unless it goes on with its paragraph.
+    const inside = depth === items.length;
+    if (paragraph === null) items.length = depth;
+    if (column - (items[depth - 1] ?? 0) > 3) {
+      paragraph?.push(rest);
+      return plain;
+    }
+    if (paragraph && inside && /^(?:-+|=+)$/.test(rest)) {
+      const heading = { text: paragraph.join(' '), form: 'underlined', lines: paragraph.length };
+      paragraph = null;
+      return rest[0] === '-' ? { ...plain, heading } : plain;
+    }
+    if (/^([-*_])(?:[ \t]*\1){2,}$/.test(rest)) {
+      items.length = depth;
+      paragraph = null;
+      return plain;
+    }
+    for (;;) {
+      // Inside a paragraph only a bullet or the number 1 starts a list; "2. " is then a line of text.
+      const marker = (paragraph && inside ? /^(?:[-*+]|1[.)])[ \t]+(?=\S)/ : /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/).exec(rest);
+      if (!marker) break;
+      if (paragraph) items.length = depth;
+      paragraph = null;
+      column += Math.max(marker[0].length, 2);
+      items.push(column);
+      rest = rest.slice(marker[0].length);
+    }
+    const heading = /^(#{1,6})(?:[ \t](.*))?$/.exec(rest);
+    if (heading || rest.startsWith('>')) {
+      if (paragraph) items.length = depth;
+      paragraph = null;
+      quote = !heading;
+      if (heading?.[1] !== '##') return plain;
+      return { ...plain, heading: { text: heading[2] ?? '', form: line.startsWith('##') ? 'plain' : 'indented', lines: 0 } };
+    }
+    if (paragraph) paragraph.push(rest);
+    else if (!quote && rest !== '') paragraph = [rest];
+    return plain;
+  });
+}
+
+/**
+ * Level-2 sections of a Markdown body, with the `form` its heading is written in (outlineLines()).
+ * Fenced code is content but holds no heading; an HTML comment is neither.
+ */
 export function parseSections(body) {
   const sections = [];
   let current = null;
-  for (const { line, fenced } of markdownLines(body)) {
-    if (!fenced) {
-      const h = /^## (.+?)\s*$/.exec(line);
-      if (h) {
-        current = { heading: h[1], lines: [] };
-        sections.push(current);
-        continue;
-      }
-    }
-    if (current) current.lines.push(line);
+  for (const { line, kind, heading } of outlineLines(body)) {
+    if (heading) {
+      // The lines above an underline were read as content of the section before it.
+      if (heading.lines > 0) current?.lines.splice(-heading.lines);
+      current = { heading: heading.text, form: heading.form, lines: [] };
+      sections.push(current);
+    } else if (current && kind !== 'comment') current.lines.push(line);
   }
-  return sections.map((s) => ({ heading: s.heading, content: s.lines.join('\n').trim() }));
+  return sections.map((s) => ({ heading: s.heading, form: s.form, content: s.lines.join('\n').trim() }));
 }
 
 /**
@@ -910,7 +980,7 @@ export function findModelNames(text, extraNames = []) {
  * across lines but never across a blank line, so backticks are paired within one paragraph.
  */
 function inlineCodeSpans(text) {
-  const kept = markdownLines(text).map(({ line, fenced }) => (fenced ? '' : line));
+  const kept = markdownLines(text).map(({ line, kind }) => (kind === 'fence' ? '' : line));
   const spans = [];
   for (const paragraph of kept.join('\n').split(/\n[ \t]*\n/)) {
     for (const m of paragraph.matchAll(/`([^`]+)`/g)) spans.push(m[1]);
@@ -1739,12 +1809,13 @@ function refList(value, prefix, allowed, label) {
 
 function headingErrors(sections, expected) {
   const errors = [];
-  const found = sections.map((s) => s.heading);
+  const found = sections.filter((s) => s.form === 'plain').map((s) => s.heading);
   if (!deepEqual(found, [...expected])) {
     const list = (headings) => `[${headings.map((h) => JSON.stringify(h)).join(', ')}]`;
     errors.push(`"##" headings must be exactly ${list(expected)} in that order, found ${list(found)}`);
   }
   for (const s of sections) {
+    if (s.form !== 'plain') errors.push(`"${s.heading}" is an ${s.form} level-2 heading: a section starts with "## " at the start of its line (for a rule, leave a blank line above "---")`);
     if (expected.includes(s.heading) && s.content === '') errors.push(`"## ${s.heading}" is empty`);
   }
   return errors;
