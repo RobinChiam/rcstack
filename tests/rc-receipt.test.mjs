@@ -470,6 +470,66 @@ describe('rejection', () => {
     rejects(evaluateReceipt({ receiptText: JSON.stringify(receipt(f.base, f.head)), repo: notRepo }), /is not a git work tree/);
   });
 
+  /** A repository whose slice commit adds exactly these byte-for-byte names, or null where it cannot. */
+  function repoWithNames(names) {
+    counter += 1;
+    const repo = path.join(SANDBOX, `repo-${counter}`);
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+    try {
+      for (const name of names) fs.writeFileSync(Buffer.concat([Buffer.from(`${repo}/`), Buffer.from(name)]), 'x\n');
+    } catch (err) {
+      if (err.code === 'EILSEQ') return null; // this file system stores only valid Unicode names
+      throw err;
+    }
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'slice');
+    return { repo, base, head: git(repo, 'rev-parse', 'HEAD') };
+  }
+  /** Claim the listed files with full A3 evidence, inside an allowlist of the same names. */
+  function claimNames(f, files) {
+    const claim = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    return gate(f, { ...claim, files_touched: files, review_hotspot: [`${files[0]}:1`] }, files.some((n) => /\s/.test(n)) ? null : files,
+      { auditPath: writeAudit(auditRecord(f.base, f.head)), contributors: ['Claude Opus 5.5'] });
+  }
+
+  test('a changed file whose name is not valid UTF-8 is rejected, never read as another name', (t) => {
+    const shown = 'src/\ufffd.js';
+    const bad = Buffer.concat([Buffer.from('src/'), Buffer.from([0xff]), Buffer.from('.js')]);
+    const other = Buffer.concat([Buffer.from('src/'), Buffer.from([0xc3]), Buffer.from('.js')]);
+    for (const names of [[bad, shown], [bad], [bad, other]]) {
+      const f = repoWithNames(names);
+      if (f === null) return t.skip('the file system refuses names that are not valid UTF-8');
+      const result = claimNames(f, [shown]);
+      rejects(result, /git_boundary: .*name that is not valid UTF-8/);
+      assert.deepEqual(result.files_touched, []);
+      assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.head);
+    }
+    // The checkout's own directory name must be exact too.
+    const twin = Buffer.concat([Buffer.from(`${SANDBOX}/`), Buffer.from([0xff])]);
+    const f = makeRepo();
+    fs.renameSync(f.repo, twin);
+    fs.symlinkSync(twin, f.repo);
+    rejects(gate(f), /name that is not valid UTF-8/);
+  });
+
+  test('valid names that look alike stay distinct, and each is admitted under its exact name', () => {
+    for (const [real, lookalike] of [
+      ['src/\ufffd.js', null], ['\ufeffa.js', 'a.js'], ['src/a b.js', 'src/a  b.js'], ['src/a.js ', 'src/a.js'],
+      ['src/\u00e9.js', 'src/e\u0301.js'], ['src/\u{1f600}.js', 'src/\ufffd.js'],
+    ]) {
+      const f = repoWithNames([real]);
+      const exact = claimNames(f, [real]);
+      assert.equal(exact.assurance, 'A3', `${JSON.stringify(real)}: ${exact.reasons.join('\n')}`);
+      assert.deepEqual(exact.files_touched, [real]);
+      if (lookalike !== null) rejects(claimNames(f, [lookalike]), /changed but not listed in files_touched/);
+    }
+    // A backslash is an ordinary character in a git path; the receipt format cannot name it.
+    rejects(claimNames(repoWithNames(['src\\a.js']), ['src/a.js']), /changed but not listed in files_touched: src\\a\.js/);
+  });
+
   test('rejects unparseable or empty receipts without throwing', () => {
     const f = makeRepo();
     rejects(evaluateReceipt({ receiptText: '', repo: f.repo }), /receipt is empty/);

@@ -395,18 +395,20 @@ export function schemaErrors(r) {
 /**
  * Every git call of the gate. Replace refs and the graft file are local overlays that push, fetch and
  * clone do not deliver, so both are ignored: the receipt is checked against the real commits (DEC-130).
+ * Output that is not valid UTF-8 fails the call: a replaced byte would turn one path into another (DEC-138).
  */
 function git(repo, args) {
   const res = spawnSync('git', ['--no-replace-objects', '-C', repo, ...args], {
-    encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, GIT_GRAFT_FILE: '' },
   });
-  return {
-    ok: !res.error && res.status === 0,
-    stdout: res.stdout ?? '',
-    stderr: res.error ? res.error.message : (res.stderr ?? '').trim(),
-  };
+  const stderr = res.error ? res.error.message : String(res.stderr ?? '').trim();
+  if (res.error || res.status !== 0) return { ok: false, stdout: '', stderr };
+  try {
+    return { ok: true, stdout: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(res.stdout), stderr };
+  } catch {
+    return { ok: false, inexact: true, stdout: '', stderr: 'git reported a name that is not valid UTF-8, which a receipt cannot state exactly' };
+  }
 }
 
 function resolveRepoRoots(repoArg) {
@@ -774,7 +776,7 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
   const out = { errors, base: null, head: null, files: null, repo: null };
   const top = git(repoArg, ['rev-parse', '--show-toplevel']);
   if (!top.ok) {
-    errors.push(`"${repoArg}" is not a git work tree`);
+    errors.push(top.inexact ? `cannot use "${repoArg}": ${top.stderr}` : `"${repoArg}" is not a git work tree`);
     return out;
   }
   const repo = top.stdout.replace(/\r?\n$/, '');
