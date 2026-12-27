@@ -487,15 +487,23 @@ export function schemaErrors(r) {
   return e;
 }
 
+/** Variables that point git at another repository, index or history; a hook or wrapper may have set them. */
+const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_REPLACE_REF_BASE'];
+
 /**
- * Every git call of the gate. Replace refs and the graft file are local overlays that push, fetch and
- * clone do not deliver, so both are ignored: the receipt is checked against the real commits (DEC-130).
- * Output that is not valid UTF-8 fails the call: a replaced byte would turn one path into another (DEC-138).
+ * Every git call of the gate. `repo` alone selects the repository, which uses its own index: `-C` does
+ * not override inherited location variables, so they are dropped (DEC-151). Replace refs and the graft
+ * file are local overlays that push, fetch and clone do not deliver, so both are ignored: the receipt is
+ * checked against the real commits (DEC-130). Output that is not valid UTF-8 fails the call: a replaced
+ * byte would turn one path into another (DEC-138).
  */
 function git(repo, args) {
+  const env = { ...process.env, GIT_GRAFT_FILE: '' };
+  for (const name of GIT_LOCATION_ENV) delete env[name];
   const res = spawnSync('git', ['--no-replace-objects', '-C', repo, ...args], {
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, GIT_GRAFT_FILE: '' },
+    env,
   });
   const stderr = res.error ? res.error.message : String(res.stderr ?? '').trim();
   if (res.error || res.status !== 0) return { ok: false, stdout: '', stderr };

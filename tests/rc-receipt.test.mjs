@@ -742,6 +742,60 @@ describe('independence from the machine git configuration', () => {
     assert.match(run(`${f.dir}/missing/../work`, outside).reasons.join('\n'), /is not a git work tree/);
   });
 
+  test('inherited git location variables cannot make the gate inspect another repository', () => {
+    const f = makeRepo();
+    const linked = `${f.repo}-linked`;
+    git(f.repo, 'worktree', 'add', '-q', '--detach', linked, f.head);
+    // A clean clone with the same commits, whose index also hides edits to src/a.js, and one more commit.
+    const decoy = `${f.repo}-decoy`;
+    git(SANDBOX, 'clone', '-q', '--no-hardlinks', f.repo, decoy);
+    git(decoy, 'update-index', '--skip-worktree', 'src/a.js');
+    const foreign = git(decoy, 'commit-tree', `${f.base}^{tree}`, '-m', 'only in the decoy');
+    write(SANDBOX, 'decoy-shallow', `${f.head}\n`);
+    const snapshot = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory())
+      .map((e) => path.join(e.parentPath, e.name)).sort()
+      .map((file) => `${file} ${fs.statSync(file).mtimeMs} ${createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`);
+    const before = snapshot(decoy);
+    const each = {
+      GIT_DIR: path.join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_COMMON_DIR: path.join(decoy, '.git'),
+      GIT_INDEX_FILE: path.join(decoy, '.git/index'),
+      GIT_OBJECT_DIRECTORY: path.join(SANDBOX, 'home'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(decoy, '.git/objects'),
+      GIT_NAMESPACE: 'decoy',
+      GIT_CEILING_DIRECTORIES: [f.repo, linked].join(path.delimiter),
+      GIT_PREFIX: 'decoy/',
+      GIT_SHALLOW_FILE: path.join(SANDBOX, 'decoy-shallow'),
+    };
+    const pair = { GIT_DIR: each.GIT_DIR, GIT_WORK_TREE: decoy };
+    const environments = [pair, each, ...Object.entries(each).map(([name, value]) => ({ [name]: value }))];
+    const audit = writeAudit(auditRecord(f.base, f.head));
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const flags = ['--audit', audit, '--contributor', 'Claude Opus 5.5'];
+    const run = (repo, base, env) => {
+      const res = spawnSync(process.execPath, [SCRIPT, '--receipt', '-', '--repo', path.join(repo, 'src'), ...flags],
+        { encoding: 'utf8', input: JSON.stringify(receipt(base, f.head, audited)), env: { ...process.env, ...env } });
+      return { exit: res.status, ...JSON.parse(res.stdout) };
+    };
+    for (const repo of [f.repo, linked]) {
+      for (const [label, base, prepare] of [
+        ['edited', f.base, () => write(repo, 'src/a.js', 'uncommitted\n')],
+        ['clean', f.base, () => git(repo, 'checkout', '-q', '--', 'src/a.js')],
+        ['commit only in the decoy', foreign, () => {}],
+      ]) {
+        prepare();
+        const expected = run(repo, base, {});
+        assert.equal(expected.exit, label === 'clean' ? 0 : 1, expected.reasons.join('\n'));
+        assert.equal(expected.assurance, label === 'clean' ? 'A3' : null);
+        for (const env of environments) {
+          assert.deepEqual(run(repo, base, env), expected, `${label} ${repo} with ${Object.keys(env)}`);
+        }
+      }
+    }
+    assert.deepEqual(snapshot(decoy), before, 'the decoy is untouched');
+  });
+
   /** Admits only what the commit objects say: `honest` lists the real diff, `claimed` hides auth.js. */
   function auditedPair(f) {
     const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
