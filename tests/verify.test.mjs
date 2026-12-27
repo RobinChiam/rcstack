@@ -344,6 +344,25 @@ describe('validateSchema: fails closed', () => {
     assert.throws(() => validateSchema(1, { $ref: '#/$defs/missing' }), /unresolvable \$ref/);
     assert.throws(() => validateSchema(1, { $ref: 'https://example.invalid/schema.json' }), /unsupported \$ref/);
   });
+  test('an array or object over its size limit is refused by that limit alone, whatever it holds', () => {
+    const list = { type: 'array', maxItems: 32, uniqueItems: true, items: { type: 'string' } };
+    const map = { type: 'object', maxProperties: 32, propertyNames: { pattern: '^x' }, additionalProperties: { type: 'integer' } };
+    const keyed = (count, value) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${i}`, value]));
+    const started = performance.now();
+    assert.deepEqual(validateSchema(Array(100000).fill('same'), list), ['$: must have at most 32 item(s)']);
+    assert.deepEqual(validateSchema(Array.from({ length: 100000 }, (_, i) => `n${i}`), list), ['$: must have at most 32 item(s)']);
+    assert.deepEqual(validateSchema(keyed(100000, 'no number'), map), ['$: must have at most 32 properties']);
+    assert.ok(performance.now() - started < 5000, 'no entry is compared or judged');
+    assert.deepEqual(validateSchema(Array(33).fill(1), list), ['$: must have at most 32 item(s)']);
+
+    // At the limit every entry is still judged, and so is everything beside an oversized node.
+    assert.deepEqual(validateSchema([...Array(31).fill('same'), 1], list), ['$: items must be unique', '$[31]: expected string, got integer']);
+    assert.equal(validateSchema(keyed(32, 'no number'), map).length, 64);
+    assert.deepEqual(validateSchema({ a: Array(33).fill(1), b: 'x' }, { properties: { a: list, b: { type: 'integer' } }, required: ['c'] }),
+      ['$: missing required property "c"', '$.a: must have at most 32 item(s)', '$.b: expected integer, got string']);
+    assert.deepEqual(validateSchema(keyed(2, 1), { maxProperties: 1, required: ['c'], anyOf: [{ minProperties: 3 }] }),
+      ['$: missing required property "c"', '$: must have at most 1 properties', '$: must match at least one allowed shape']);
+  });
 });
 
 describe('globToRegExp', () => {

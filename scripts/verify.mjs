@@ -785,11 +785,13 @@ function validateNode(v, s, root, at) {
   }
   if (Array.isArray(v)) {
     if (s.minItems !== undefined && v.length < s.minItems) e.push(`${at}: must have at least ${s.minItems} item(s)`);
-    if (s.maxItems !== undefined && v.length > s.maxItems) e.push(`${at}: must have at most ${s.maxItems} item(s)`);
-    if (s.uniqueItems === true && v.some((x, i) => v.findIndex((y) => deepEqual(x, y)) !== i)) {
+    // Over the limit the entries are not looked at: comparing them all is what the limit prevents (DEC-252).
+    const oversized = s.maxItems !== undefined && v.length > s.maxItems;
+    if (oversized) e.push(`${at}: must have at most ${s.maxItems} item(s)`);
+    if (!oversized && s.uniqueItems === true && v.some((x, i) => v.findIndex((y) => deepEqual(x, y)) !== i)) {
       e.push(`${at}: items must be unique`);
     }
-    if (s.items !== undefined) v.forEach((x, i) => e.push(...validateNode(x, s.items, root, `${at}[${i}]`)));
+    if (!oversized && s.items !== undefined) v.forEach((x, i) => e.push(...validateNode(x, s.items, root, `${at}[${i}]`)));
   }
   if (isPlainObject(v)) {
     const keys = Object.keys(v);
@@ -799,11 +801,12 @@ function validateNode(v, s, root, at) {
     if (s.minProperties !== undefined && keys.length < s.minProperties) {
       e.push(`${at}: must have at least ${s.minProperties} properties`);
     }
-    if (s.maxProperties !== undefined && keys.length > s.maxProperties) {
+    const oversized = s.maxProperties !== undefined && keys.length > s.maxProperties;
+    if (oversized) {
       e.push(`${at}: must have at most ${s.maxProperties} properties`);
     }
     const props = s.properties ?? {};
-    for (const key of keys) {
+    for (const key of oversized ? [] : keys) {
       const child = `${at}.${key}`;
       if (s.propertyNames !== undefined) {
         const nameErrors = validateNode(key, s.propertyNames, root, child);

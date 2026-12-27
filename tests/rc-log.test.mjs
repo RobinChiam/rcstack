@@ -298,6 +298,8 @@ describe('schema rejection', () => {
 
     // Thousands of names are refused by their number alone: no name is compared or repeated.
     assert.deepEqual(validateEvent(event(at.builders(2000)), SCHEMA), ['$.builders: must have at most 32 item(s)']);
+    const mixed = { ...base, builders: [...names(2000), ...names(2000), ' '] };
+    assert.deepEqual(validateEvent(event(mixed), SCHEMA), ['$.builders: must have at most 32 item(s)'], 'a duplicate or an invalid name adds nothing');
 
     // Statistics read stored rows with the same schema, so a longer row counts as malformed.
     fs.mkdirSync(path.dirname(file));
@@ -306,6 +308,7 @@ describe('schema rejection', () => {
     assert.equal(res.status, 0, res.stderr);
     const stats = JSON.parse(res.stdout);
     assert.deepEqual([stats.total_runs, stats.malformed_rows], [2, 1]);
+    assert.match(res.stderr, /line 2 is not a well-formed telemetry event \(\$\.builders: must have at most 32 item\(s\)\)/);
   });
 
   test('rejects non-object and non-JSON payloads through the CLI, writing nothing', () => {
