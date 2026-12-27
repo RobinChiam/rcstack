@@ -1713,6 +1713,16 @@ describe('refusals', () => {
         fs.mkdirSync(path.join(dist, 'skills', 'rc-router'), { recursive: true });
         fs.symlinkSync(path.join(ROOT, 'skills/rc-router/SKILL.md'), path.join(dist, 'skills/rc-router/SKILL.md'));
       }],
+      ['a skills directory that is a link to real skills', (dist) => {
+        fs.mkdirSync(dist, { recursive: true });
+        fs.writeFileSync(path.join(dist, 'index.html'), 'mine\n');
+        fs.symlinkSync(path.join(ROOT, 'skills'), path.join(dist, 'skills'));
+      }],
+      ['a rc-router directory that is a link to the real skill', (dist) => {
+        fs.mkdirSync(path.join(dist, 'skills'), { recursive: true });
+        fs.writeFileSync(path.join(dist, 'index.html'), 'mine\n');
+        fs.symlinkSync(path.join(ROOT, 'skills/rc-router'), path.join(dist, 'skills/rc-router'));
+      }],
     ]) {
       const home = freshHome();
       const project = freshDir('project');
@@ -1724,6 +1734,33 @@ describe('refusals', () => {
         assert.match(res.stderr, /COLLISION: .*\/dist exists but is not an rcstack distribution .*move it aside or choose another --rcstack-home/, label);
         assert.deepEqual(snapshot(project), before, `${label}: nothing changed`);
         assert.deepEqual(snapshot(home), [], label);
+      }
+    }
+  });
+
+  test('refuses a dist directory it cannot list, in dry-run and for real', (t) => {
+    // Root lists every directory whatever its mode, so the state cannot be built.
+    if (process.getuid?.() === 0) return t.skip('running as root: every directory can be listed');
+    for (const mode of [0o000, 0o111]) {
+      for (const content of [true, false]) {
+        const home = freshHome();
+        const dist = path.join(home, 'project/dist');
+        fs.mkdirSync(dist, { recursive: true });
+        if (content) fs.writeFileSync(path.join(dist, 'index.html'), 'mine\n');
+        const before = snapshot(home);
+        for (const args of [['--dry-run'], []]) {
+          const label = `mode ${mode.toString(8)} ${content ? 'with content' : 'empty'} ${args.join(' ')}`;
+          let res;
+          fs.chmodSync(dist, mode);
+          try {
+            res = install(home, ['--rcstack-home', path.dirname(dist), ...args]);
+          } finally {
+            fs.chmodSync(dist, 0o755);
+          }
+          assert.equal(res.status, 1, `${label}\n${res.out}`);
+          assert.match(res.stderr, /COLLISION: .*\/dist cannot be listed, so it cannot be told from someone else's directory/, label);
+          assert.deepEqual(snapshot(home), before, `${label}: nothing changed`);
+        }
       }
     }
   });

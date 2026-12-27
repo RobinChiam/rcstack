@@ -234,8 +234,12 @@ check_dist() {
     "$1" "$DIST is a symbolic link; refusing to replace it"
   elif [ ! -d "$DIST" ]; then
     if present "$DIST"; then "$1" "$DIST exists and is not a directory"; fi
-  elif [ -L "$marker" ] || [ ! -f "$marker" ]; then
-    entries="$(find "$DIST/." ! -name . -prune -print 2>/dev/null)" || entries="unreadable"
+  elif [ -L "$DIST/skills" ] || [ -L "$DIST/skills/rc-router" ] || [ -L "$marker" ] || [ ! -f "$marker" ]; then
+    # No part of the marker path may be a link: this installer never puts one in dist.
+    if ! entries="$(find "$DIST/." ! -name . -prune -print 2>/dev/null)"; then
+      "$1" "$DIST cannot be listed, so it cannot be told from someone else's directory; fix its permissions or choose another --rcstack-home"
+      return 0
+    fi
     [ -z "$entries" ] || "$1" "$DIST exists but is not an rcstack distribution (it has no skills/rc-router/SKILL.md); move it aside or choose another --rcstack-home"
   fi
 }
