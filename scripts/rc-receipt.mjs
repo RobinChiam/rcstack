@@ -216,6 +216,8 @@ export function parseReceipt(text) {
   } catch (err) {
     throw new Error(`receipt is not valid ${asJson ? 'JSON' : 'strict YAML'}: ${err.message}`);
   }
+  // JSON.parse keeps the last of two conflicting values; the YAML parser already refuses them.
+  if (asJson) assertNoDuplicateJsonKeys(source, 'receipt');
   if (!isPlainObject(receipt)) throw new Error('receipt must be a mapping of fields');
   return receipt;
 }
@@ -335,7 +337,7 @@ function resolveRepoRoots(repoArg) {
 }
 
 /** Detect duplicate object keys in syntactically valid JSON text. */
-function assertNoDuplicateJsonKeys(text) {
+function assertNoDuplicateJsonKeys(text, label) {
   const stack = [];
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
@@ -365,7 +367,7 @@ function assertNoDuplicateJsonKeys(text) {
       const top = stack.at(-1);
       if (top?.kind === 'object' && top.expectKey) {
         const key = JSON.parse(text.slice(start, i + 1));
-        if (top.keys.has(key)) throw new Error(`audit JSON contains duplicate key "${key}"`);
+        if (top.keys.has(key)) throw new Error(`${label} JSON contains duplicate key "${key}"`);
         top.keys.add(key);
       }
     }
@@ -501,7 +503,7 @@ function readAuditFile(auditPath, repoRoots) {
   } catch (err) {
     throw new Error(`audit file is not valid JSON: ${err.message}`);
   }
-  assertNoDuplicateJsonKeys(text);
+  assertNoDuplicateJsonKeys(text, 'audit');
   return parsed;
 }
 

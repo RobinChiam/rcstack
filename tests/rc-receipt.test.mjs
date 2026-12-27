@@ -675,6 +675,50 @@ describe('receipt formats and CLI', () => {
     }
   });
 
+  test('a JSON receipt that repeats a field is rejected in either order, from a file and from stdin', () => {
+    const f = makeRepo();
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const json = JSON.stringify(receipt(f.base, f.head, audited), null, 2);
+    const flags = ['--repo', f.repo, '--audit', writeAudit(auditRecord(f.base, f.head)), '--contributor', 'Claude Opus 5.5'];
+    const run = (doc) => {
+      const file = path.join(SANDBOX, 'receipt-repeated.json');
+      fs.writeFileSync(file, doc);
+      const fromFile = cli(['--receipt', file, ...flags]);
+      assert.equal(cli(['--receipt', '-', ...flags], doc).stdout, fromFile.stdout);
+      return { exit: fromFile.status, ...JSON.parse(fromFile.stdout) };
+    };
+    const control = run(json);
+    assert.equal(control.exit, 0, control.reasons.join('\n'));
+    assert.equal(control.assurance, 'A3');
+    for (const [field, first, second] of [
+      ['verify_exit_code', '"verify_exit_code": 1', '"verify_exit_code": 0'],
+      ['verify_exit_code', '"verify_exit_code": 0', '"verify_exit_code": 1'],
+      ['verify_exit_code', '"verify\\u005fexit_code": 1', '"verify_exit_code": 0'],
+      ['audit_majors', '"audit_majors": 2', '"audit_majors": 0'],
+      ['audit_majors', '"audit_majors": 0', '"audit_majors": 2'],
+      ['audit_blockers', '"audit_blockers": 0', '"audit_blockers": 0'],
+    ]) {
+      const repeated = json.replace(new RegExp(`"${field}": 0`), () => `${first},\n  ${second}`);
+      for (const doc of [repeated, `Done.\n\n\`\`\`json\n${repeated}\n\`\`\`\n`]) {
+        const result = run(doc);
+        assert.equal(result.exit, 1, `admitted at ${result.assurance}: ${doc}`);
+        assert.equal(result.assurance, null);
+        assert.match(result.reasons.join('\n'), new RegExp(`schema_completeness: receipt JSON contains duplicate key "${field}"`));
+      }
+    }
+  });
+
+  test('field names and JSON punctuation inside string values are not repeated fields', () => {
+    const data = receipt('a'.repeat(40), 'b'.repeat(40), {
+      verify_cmd: 'echo "verify_exit_code": 1, {"slice": "x"} \\',
+      assumptions: ['"verify_exit_code": 1,', '{', '\\"', 'verify_exit_code', 'verify_exit_code'],
+    });
+    assert.deepEqual(parseReceipt(JSON.stringify(data)), data);
+    assert.deepEqual(parseReceipt(`\`\`\`receipt\n${JSON.stringify(data, null, 2)}\n\`\`\``), data);
+    assert.deepEqual(parseReceipt(toYaml(data)), data);
+    assert.throws(() => parseReceipt(`${toYaml(data)}verify_exit_code: 0\n`), /not valid strict YAML: .*duplicate/);
+  });
+
   test('an unquoted all-digit SHA is rejected with a hint to quote it', () => {
     const data = receipt('a'.repeat(40), 'b'.repeat(40));
     const yaml = toYaml(data).replace(`"${'a'.repeat(40)}"`, '1234567');
