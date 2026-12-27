@@ -1555,6 +1555,34 @@ describe('transition', () => {
     assert.deepEqual([fresh.rev, fresh.phase, fresh.achieved_assurance], [1, 'TRIAGE', 'A0']);
   });
 
+  test('each recovery keeps the copies that earlier ones set aside', () => {
+    const f = fixture();
+    init(f);
+    ok(f, 'close', '--expected-rev', '1', '--abandon');
+    const dir = path.dirname(stateFile(f));
+    fs.mkdirSync(dir, { recursive: true });
+    const recover = (text) => {
+      fs.writeFileSync(stateFile(f), text);
+      const res = run(f, 'transition', '--expected-rev', '1', '--next', 'x');
+      assert.match(res.stderr, /NO_STATE/);
+      return /set aside (\S+): a state file/.exec(res.stderr)[1];
+    };
+    const names = ['first', 'second', 'third'].map(recover);
+    assert.deepEqual(names, ['', '.1', '.2'].map((end) => `${stateRel(f)}.orphan${end}`), 'the note names the copy');
+    assert.deepEqual(names.map((name) => fs.readFileSync(path.join(f.runtime, name), 'utf8')), ['first', 'second', 'third']);
+    // A free name is not enough: a directory or a link that leads nowhere takes one too.
+    fs.symlinkSync('nowhere', path.join(dir, 'main.md.orphan.3'));
+    fs.mkdirSync(path.join(dir, 'main.md.orphan.4'));
+    assert.equal(recover('fourth'), `${stateRel(f)}.orphan.5`);
+    assert.equal(fs.readlinkSync(path.join(dir, 'main.md.orphan.3')), 'nowhere');
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'main.md.orphan.4')), []);
+    // They are not state, and a new task beside them works as usual.
+    assert.equal(init(f).rev, 1);
+    ok(f, 'close', '--expected-rev', '1', '--abandon');
+    assert.equal(fs.readFileSync(path.join(f.runtime, names[1]), 'utf8'), 'second');
+    assert.equal(git(f.runtime, 'ls-files'), '');
+  });
+
   test('a machine-wide git ignore file cannot make an uncommitted state file count', () => {
     const f = fixture();
     const ignore = path.join(path.dirname(f.repo), 'global-ignore');

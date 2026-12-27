@@ -1177,6 +1177,14 @@ function readWorkingFile(ctx, held) {
   return null;
 }
 
+/** A name no earlier recovery copy uses: "<file>.orphan", then "<file>.orphan.1" and so on. */
+function unusedOrphanPath(file) {
+  for (let i = 0; ; i += 1) {
+    const candidate = `${file}.orphan${i === 0 ? '' : `.${i}`}`;
+    if (!fs.lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
+  }
+}
+
 /**
  * Under the lock: make the working file equal the last commit, byte for byte. Anything else on
  * disk was left by a writer that died before committing, or was written by hand; it is not state.
@@ -1191,9 +1199,11 @@ function syncWithHistory(ctx, held) {
   held(); // again: git took its time, and what follows moves or creates files by path
   if (committed === null) {
     // Never committed: set it aside instead of adopting it or destroying what a human may want.
-    fs.renameSync(ctx.file, `${ctx.file}.orphan`);
+    const orphan = unusedOrphanPath(ctx.file);
+    held();
+    fs.renameSync(ctx.file, orphan);
     shadowGit(ctx.runtimeDir, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ctx.rel]);
-    note(`set aside ${ctx.rel}.orphan: a state file that was never committed is not state`);
+    note(`set aside ${path.posix.dirname(ctx.rel)}/${path.basename(orphan)}: a state file that was never committed is not state`);
   } else {
     fs.mkdirSync(path.dirname(ctx.file), { recursive: true });
     writeAtomic(ctx.file, committed, held);
