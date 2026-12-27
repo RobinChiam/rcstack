@@ -1140,6 +1140,45 @@ describe('receipt formats and CLI', () => {
     assert.equal(JSON.parse(closed.stdout).status, 'REJECTED');
   });
 
+  test('a receipt that is not valid UTF-8 is rejected, from a file and from stdin, in YAML and JSON', () => {
+    const f = makeRepo();
+    const file = path.join(SANDBOX, 'receipt-bytes');
+    const run = (bytes) => {
+      fs.writeFileSync(file, bytes);
+      const fromFile = cli(['--receipt', file, '--repo', f.repo]);
+      const fromStdin = cli(['--receipt', '-', '--repo', f.repo], bytes);
+      assert.equal(fromStdin.stdout, fromFile.stdout);
+      assert.equal(fromStdin.status, fromFile.status);
+      return { exit: fromFile.status, ...JSON.parse(fromFile.stdout) };
+    };
+    const data = receipt(f.base, f.head, { verify_cmd: 'node --test @@' });
+    for (const text of [toYaml(data), `Done.\n\n\`\`\`yaml\n${toYaml(data)}\`\`\`\n`, JSON.stringify(data)]) {
+      const withBytes = (bytes) => {
+        const [head, tail] = text.split('@@');
+        return Buffer.concat([Buffer.from(head), Buffer.from(bytes), Buffer.from(tail)]);
+      };
+      // A stray byte, Latin-1, an overlong slash, half a character, an encoded surrogate, and beyond U+10FFFF.
+      for (const bytes of [[0xff], [0xe9], [0xc0, 0xaf], [0xe2, 0x82], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80]]) {
+        const result = run(withBytes(bytes));
+        assert.equal(result.exit, 1, `admitted "${result.verify_cmd}"`);
+        assert.equal(result.assurance, null);
+        assert.equal(result.verify_cmd, null);
+        assert.deepEqual(result.reasons, ['schema_completeness: receipt is not valid UTF-8']);
+      }
+      // Valid text stays exact, including a replacement character the author wrote.
+      for (const written of ['\u00e9', '\ufffd', '\u20ac', '\u{1f600}']) {
+        const result = run(withBytes(Buffer.from(written)));
+        assert.equal(result.exit, 0, result.reasons.join('\n'));
+        assert.equal(result.verify_cmd, `node --test ${written}`);
+      }
+    }
+    // Bytes that are not in the receipt itself are part of the same document.
+    assert.equal(run(Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(`\`\`\`yaml\n${toYaml(data)}\`\`\`\n`)])).exit, 1);
+    // Valid UTF-8 split between two reads of the pipe is still one character.
+    fs.writeFileSync(file, JSON.stringify({ ...data, assumptions: ['x', '\u20ac'.repeat(100000)] }));
+    assert.equal(piped('cat "$1"', file, ['--repo', f.repo]).exit, 0);
+  });
+
   test('CLI exits 1 on REJECTED with exact reasons, and on usage errors', () => {
     const f = makeRepo();
     const rejected = cli(['--receipt', '-', '--repo', f.repo, '--allowed-paths', 'docs/**'], toYaml(receipt(f.base, f.head, { verify_exit_code: 3 })));

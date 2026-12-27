@@ -399,8 +399,19 @@ function holdsReceipt(text) {
     namedFields(loose.join('\n'), RECEIPT_FIELDS).length === RECEIPT_FIELDS.length;
 }
 
-/** Parse a receipt: a JSON object, a bare strict-YAML mapping, or Markdown with one fenced receipt. */
-export function parseReceipt(text) {
+/**
+ * Parse a receipt: a JSON object, a bare strict-YAML mapping, or Markdown with one fenced receipt.
+ * Pass the bytes as read: a decoded string can no longer show that an invalid byte was replaced (DEC-147).
+ */
+export function parseReceipt(input) {
+  let text = input;
+  if (input instanceof Uint8Array) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input);
+    } catch {
+      throw new Error('receipt is not valid UTF-8');
+    }
+  }
   if (typeof text !== 'string' || text.trim() === '') throw new Error('receipt is empty');
   let source = text.trim();
   let asJson = source.startsWith('{');
@@ -1034,7 +1045,7 @@ export function parseAllowedPaths(value) {
 }
 
 /**
- * Run the 4-point gate. `allowedPaths` is a list of globs or null; `auditPath` is a path to a
+ * Run the 4-point gate. `receiptText` is the receipt's bytes or text; `allowedPaths` is a list of globs or null; `auditPath` is a path to a
  * separate regular JSON audit record or null; `contributors` is an array of model identities.
  * Never throws for bad inputs: every problem becomes a reason on a REJECTED result.
  */
@@ -1330,7 +1341,7 @@ export function main(argv) {
 
   let receiptText;
   try {
-    receiptText = (opts.receipt === '-' ? readStdinBytes() : fs.readFileSync(opts.receipt)).toString('utf8');
+    receiptText = opts.receipt === '-' ? readStdinBytes() : fs.readFileSync(opts.receipt);
   } catch (err) {
     return rejectUsage(`cannot read receipt: ${err.message}`);
   }
