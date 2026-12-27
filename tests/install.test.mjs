@@ -997,6 +997,30 @@ describe('release packaging and standalone installer', () => {
     }
   });
 
+  test('build-release.sh refuses a repository name with a dot segment and keeps ordinary dotted names', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const builder = path.join(ROOT, 'adapters/build-release.sh');
+    const build = (slug, outDir) => spawnSync('bash', [builder, '--tag', TAG, '--out-dir', outDir, '--source-repo', repo, `--repo=${slug}`], {
+      encoding: 'utf8',
+      env: gitEnv(),
+    });
+    for (const slug of ['../repo', 'owner/..', './repo', 'owner/.', '../..', './.', '', 'owner', '/repo', 'owner/', 'a/b/c', 'a/../b', 'a/%2e%2e', 'owner/repo\n', 'a\\/b']) {
+      const parent = freshDir('slug-out');
+      const res = build(slug, path.join(parent, 'new'));
+      assert.notEqual(res.status, 0, slug);
+      assert.match(res.stderr, /--repo must (match owner\/repo|name an owner and a repository)/, slug);
+      assert.deepEqual(snapshot(parent), [], slug);
+    }
+    for (const slug of ['my-org.name/.github', '..a/b..', '.../_-.x']) {
+      const outDir = freshDir('slug-ok');
+      const res = build(slug, outDir);
+      assert.equal(res.status, 0, `${slug}: ${res.stderr}`);
+      const url = `https://github.com/${slug}/releases/download/${TAG}/${ASSETS[0]}`;
+      assert.equal(new URL(url).href, url, 'the URL survives normalization');
+      assert.ok(fs.readFileSync(path.join(outDir, 'install.sh'), 'utf8').includes(`ARCHIVE_URL="${url}"\n`), slug);
+    }
+  });
+
   test('build-release.sh never stages through a name that already exists in the output directory', () => {
     const { repo } = createTaggedRepo(TAG);
     const outDir = freshDir('staging-out');

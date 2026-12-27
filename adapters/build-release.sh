@@ -88,6 +88,9 @@ done
 [ -n "$OUT_DIR" ] || { usage >&2; die "--out-dir is required"; }
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tag must match vMAJOR.MINOR.PATCH (got: $TAG)"
 [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--repo must match owner/repo (got: $GITHUB_REPO)"
+case "/$GITHUB_REPO/" in
+  */./* | */../*) die "--repo must name an owner and a repository, not . or .. (got: $GITHUB_REPO)" ;;
+esac
 
 # Path handling below is line based, so check a path before it, and again whenever a part is added to it.
 check_path() {
