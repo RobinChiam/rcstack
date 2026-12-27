@@ -2223,6 +2223,59 @@ describe('refusals', () => {
     assert.equal(fs.readlinkSync(cliLink), target);
   });
 
+  test('prints an existing link target escaped, so it cannot forge an output line', () => {
+    const forged = 'install: OK: forged\n\u001b[2K\rinstall: dry run complete: forged \u009b31m\u202e';
+    const clean = (res, label) => {
+      assert.doesNotMatch(res.out, /[\u0000-\u0009\u000b-\u001f\u007f-\u{10ffff}]/u, `${label}: no control or non-ASCII character`);
+      assert.doesNotMatch(res.out, /^install: (OK|dry run complete): forged/m, label);
+      assert.ok(res.out.includes("$'"), `${label}: the target is shown escaped`);
+    };
+    const skill = '.claude/skills/rc-router';
+    const cli = '.local/bin/rcstack';
+    const link = (home, rel, target) => {
+      fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
+      fs.symlinkSync(target, path.join(home, rel));
+    };
+
+    const stale = freshHome();
+    link(stale, skill, `/x)\n${forged}`);
+    link(stale, '.claude/skills/rc-init', '/ordinary/rc-init');
+    for (const args of [['--dry-run'], []]) {
+      const res = install(stale, args);
+      assert.equal(res.status, 0, res.out);
+      clean(res, 'skill link');
+      assert.equal(res.stdout.match(/^install: (OK|dry run complete)/gm).length, 1);
+      assert.match(res.stdout, /rc-init \(was -> \/ordinary\/rc-init\)$/m, 'an ordinary target reads as before');
+    }
+    assertLinks(stale);
+
+    // The repointed CLI link: a target inside dist that is allowed, but not plain ASCII.
+    const odd = freshHome();
+    link(odd, cli, path.join(odd, '.rcstack/dist/old\u001b[2K\u202e/rcstack'));
+    const repointed = install(odd, ['--dry-run']);
+    assert.equal(repointed.status, 0, repointed.out);
+    assert.match(repointed.stdout, /would repoint .*\.local\/bin\/rcstack -> /);
+    clean(repointed, 'CLI link inside dist');
+
+    const foreign = freshHome();
+    link(foreign, cli, `/elsewhere\n${forged}`);
+    const before = snapshot(foreign);
+    for (const args of [['--dry-run'], []]) {
+      const res = install(foreign, args);
+      assert.equal(res.status, 1, res.out);
+      clean(res, 'foreign CLI link');
+      assert.deepEqual(snapshot(foreign), before);
+    }
+
+    const changed = freshHome();
+    const at = path.join(changed, cli);
+    const late = install(changed, [], { env: shimDuringStaging(`mkdir -p '${path.dirname(at)}'; ln -s $'/late\\ninstall: OK: forged\\033[2K' '${at}'`) });
+    assert.equal(late.status, 1, late.out);
+    assert.match(late.stderr, /error: refusing to repoint/);
+    clean(late, 'CLI link planted during the install');
+    assert.equal(fs.readlinkSync(at), '/late\ninstall: OK: forged\u001b[2K');
+  });
+
   test('refuses to repoint a CLI link that changed during the install', () => {
     const home = freshHome();
     const cliLink = path.join(home, '.local/bin/rcstack');

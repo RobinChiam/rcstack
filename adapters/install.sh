@@ -306,6 +306,9 @@ link_target() {
   LINK_TARGET="$(readlink "$1" && printf x)" || return 1
   LINK_TARGET="${LINK_TARGET%$'\n'x}"
 }
+# Print a link target on one line of plain ASCII: whoever made the link chose its text, and a newline or a
+# terminal escape in it could pass for a line of this installer. Ordinary targets print unchanged.
+escaped() { LC_ALL=C printf '%q' "$1"; }
 # True when following the absolute path $1 passes through one of the places in the newline-separated list
 # $2. Links are followed one hop at a time, so a place reached and left again on the way counts too. A
 # link loop ends the walk: the directory checks report it, because nothing usable is there.
@@ -380,7 +383,7 @@ cli_dest="$HOME_DIR/.local/bin/rcstack"
 if [ -L "$cli_dest" ]; then
   link_target "$cli_dest" || die "cannot read the link $cli_dest"
   owned_cli_target "$LINK_TARGET" ||
-    collide "$cli_dest is a symbolic link to an unrelated target ($LINK_TARGET); refusing to repoint it"
+    collide "$cli_dest is a symbolic link to an unrelated target ($(escaped "$LINK_TARGET")); refusing to repoint it"
 elif [ -e "$cli_dest" ]; then
   collide "$cli_dest exists and is not a symbolic link"
 fi
@@ -664,7 +667,7 @@ for harness in $HARNESSES; do
       if [ "$LINK_TARGET" = "$target" ]; then
         say "$DO keep $dest -> $target"
       else
-        say "$DO repoint $dest -> $target (was -> $LINK_TARGET)"
+        say "$DO repoint $dest -> $target (was -> $(escaped "$LINK_TARGET"))"
         if [ "$DRY_RUN" -eq 0 ]; then
           rm -f "$dest"
           ln -s "$target" "$dest"
@@ -688,8 +691,8 @@ if [ -L "$cli_dest" ]; then
   if [ "$LINK_TARGET" = "$cli_target" ]; then
     say "$DO keep $cli_dest -> $cli_target"
   else
-    owned_cli_target "$LINK_TARGET" || die "refusing to repoint $cli_dest -> $LINK_TARGET (it changed during the install)"
-    say "$DO repoint $cli_dest -> $cli_target (was -> $LINK_TARGET)"
+    owned_cli_target "$LINK_TARGET" || die "refusing to repoint $cli_dest -> $(escaped "$LINK_TARGET") (it changed during the install)"
+    say "$DO repoint $cli_dest -> $cli_target (was -> $(escaped "$LINK_TARGET"))"
     if [ "$DRY_RUN" -eq 0 ]; then
       rm -f "$cli_dest"
       ln -s "$cli_target" "$cli_dest"
