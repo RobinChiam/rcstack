@@ -772,6 +772,28 @@ describe('release packaging and standalone installer', () => {
     }
   });
 
+  test('release preview shows the forwarded arguments and the effect of profile synchronization', () => {
+    const { home, run } = stubRelease();
+    const rc = path.join(home, 'runtime');
+    const effect = '[dry-run] would overwrite machine-local profiles that share a shipped filename';
+    for (const paths of [['--home', home, '--rcstack-home', rc], ['--home', home]]) {
+      for (const sync of [['--sync-shipped-profiles'], []]) {
+        const label = JSON.stringify([...paths, ...sync]);
+        const preview = run([...sync, ...paths, '--dry-run']);
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.deepEqual([preview.downloaded, preview.promoted, preview.left], [false, null, []], label);
+        const real = run([...paths, ...sync]);
+        assert.equal(real.status, 0, real.stderr);
+        const forwarded = real.promoted.split(/[<>]+/).slice(2, -1);
+        assert.equal(forwarded.includes('--sync-shipped-profiles'), sync.length === 1, label);
+        assert.ok(preview.stdout.includes(` and run adapters/install.sh ${forwarded.join(' ')}\n`), `${label}\n${preview.stdout}`);
+        assert.equal(preview.stdout.includes(effect), sync.length === 1, `${label}\n${preview.stdout}`);
+        if (sync.length) assert.match(preview.stdout, /custom profiles are preserved/);
+        else assert.doesNotMatch(preview.stdout, /overwrit|sync/i);
+      }
+    }
+  });
+
   test('build-release.sh refuses missing tags, out-dir inside repo, and unverified commits', () => {
     const builder = path.join(ROOT, 'adapters/build-release.sh');
     const { repo } = createTaggedRepo(TAG);

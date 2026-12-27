@@ -98,6 +98,15 @@ case "$HOME_DIR$RC_HOME" in
 esac
 display_rc_home="${RC_HOME:-$HOME_DIR/.rcstack}"
 
+# The preview prints exactly the arguments that the real run forwards (DEC-226).
+install_args=(--from-release --release-commit "$RELEASE_COMMIT" --home "$HOME_DIR")
+if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
+  install_args+=(--sync-shipped-profiles)
+fi
+if [ -n "$RC_HOME" ]; then
+  install_args+=(--rcstack-home "$RC_HOME")
+fi
+
 # ---------------------------------------------------------------------------- read-only dry run
 if [ "$DRY_RUN" -eq 1 ]; then
   say "rcstack-beta $RELEASE_VERSION standalone release installer"
@@ -111,7 +120,10 @@ if [ "$DRY_RUN" -eq 1 ]; then
   say ""
   say "[dry-run] would download $ARCHIVE_URL over HTTPS into a private temporary directory"
   say "[dry-run] would verify SHA-256 of $ARCHIVE_NAME equals $ARCHIVE_SHA256 before extracting"
-  say "[dry-run] would extract rcstack-$RELEASE_VERSION/ and run adapters/install.sh --from-release --release-commit $RELEASE_COMMIT --home $HOME_DIR --rcstack-home $display_rc_home"
+  say "[dry-run] would extract rcstack-$RELEASE_VERSION/ and run adapters/install.sh ${install_args[*]}"
+  if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
+    say "[dry-run] would overwrite machine-local profiles that share a shipped filename but differ from the release (after a backup); custom profiles are preserved"
+  fi
   say "[dry-run] would remove the temporary directory on exit"
   say ""
   say "release-install: dry run complete: no network requests, temporary files, or destination checks were performed; nothing changed"
@@ -184,14 +196,6 @@ unpacked_root="$extract_dir/rcstack-$RELEASE_VERSION"
   die "archive did not extract expected directory rcstack-$RELEASE_VERSION; nothing was changed"
 [ -f "$unpacked_root/adapters/install.sh" ] && [ ! -L "$unpacked_root/adapters/install.sh" ] ||
   die "archive is missing adapters/install.sh; nothing was changed"
-
-install_args=(--from-release --release-commit "$RELEASE_COMMIT" --home "$HOME_DIR")
-if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
-  install_args+=(--sync-shipped-profiles)
-fi
-if [ -n "$RC_HOME" ]; then
-  install_args+=(--rcstack-home "$RC_HOME")
-fi
 
 # From here the promoter decides the outcome: a signal to this process alone must neither delete the
 # source under a running promotion nor report a finished one as failed (DEC-228).
