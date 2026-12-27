@@ -1805,6 +1805,38 @@ describe('audit evidence trust boundary and hardened checks', () => {
     }
   });
 
+  test('a provider or harness with its own number after a name never clears the model to review itself', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const run = (contributor, reviewer) => gate(f, recOverrides, null, {
+      auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: [contributor], reviewer })), contributors: [contributor],
+    });
+    for (const [a, b] of [
+      ['Claude Opus 5.5 Cursor 2', 'Claude Opus 5.5 Copilot 3'],
+      ['claude-opus-5.5-vertex-1', 'claude-opus-5.5-bedrock-2'],
+      ['GPT 6.2 Astra AWS 1', 'GPT 6.2 Astra Azure 2'],
+      ['claude-opus-5.5-us-1', 'claude-opus-5.5-eu-2'],
+      ['Gemini 4 Neon Google 1', 'Gemini 4 Neon Vertex 2'],
+      ['Claude Opus 5.5 T3 Code 2', 'Claude Opus 5.5 Claude Code 3'],
+      ['Cursor 2 Claude Opus 5.5', 'Claude Opus 5.5 Codex 3'],
+      ['Violet 4 Cursor 2', 'Violet 4 Copilot 3'],
+      ['Claude Opus 5.5 Azure 2 Cursor 1.4', 'Claude Opus 5.5 high Bedrock 3'],
+      ['gpt-6.2-astra-awq', 'gpt-6.2-astra-gptq'],
+    ]) {
+      for (const [author, reviewer] of [[a, b], [b, a]]) rejects(run(author, reviewer), /reviewer != builder/);
+    }
+    for (const [a, b] of [
+      ['Claude Opus 5.5 Cursor 2', 'Gemini 4 Neon Cursor 2'], ['Claude Opus 4 Cursor 2', 'Claude Opus 5 Cursor 2'],
+      ['GPT 5 Codex', 'GPT 5 Mini'], ['Violet 4 Cursor 2', 'Zinnia 4 Cursor 2'], ['Claude Code 4 Sonnet', 'Claude Code 5 Sonnet'],
+      ['Claude Opus 5.5 Codex', 'Claude Sonnet 5.5 Codex'],
+    ]) {
+      for (const [author, reviewer] of [[a, b], [b, a]]) {
+        const result = run(author, reviewer);
+        assert.equal(result.assurance, 'A3', `${author} / ${reviewer}: ${result.reasons.join('\n')}`);
+      }
+    }
+  });
+
   test('every spelling built from the word lists keeps one model one and different models apart', () => {
     const models = [
       ['Claude Opus 5.5', 'claude-5-5-opus'], ['GPT 6.2 Astra', 'gpt-6.2-astra'], ['GPT 6.2 Sol', 'gpt_6_2_sol'], ['Claude Sonnet 5.5', 'sonnet-5.5'],
@@ -1817,13 +1849,16 @@ describe('audit evidence trust boundary and hardened checks', () => {
     const prefixes = ['', ...wrappers.flatMap((w) => [`${w}/`, `${w}:`, `${w} `, `${w}-`, `${w}.`, `${w} 2 `, `${w}-2/`]),
       't3-code:', 'T3 Code ', 'claude-code:', 'aws-us-east-1/', 'azure-eastus2/', 'api-v2/', 'gateway-1/', 'proxy2:', 'openrouter/acme/'];
     const run = [...efforts, ...modes, ...tags];
-    const tails = [''];
+    const tails = ['', ' (Cursor 2)'];
     for (const w of run) {
       tails.push(` ${w}`, `-${w}`, `:${w}`, ` (${w})`, `-${w}-20250929`);
       for (const other of run) tails.push(` ${w} ${other}`, `-${other}_${w}`);
       tails.push(` ${w} thinking low latest`, `-free-${w}-high-preview`);
     }
     // Each step pairs a prefix and a tail with others far away in the lists; the strides share no factor with the lengths.
+    // Wrappers written after the name count like those before it, with or without a number of their own.
+    const trailing = [...wrappers, 'T3 Code', 'Claude Code'];
+    tails.push(...trailing.flatMap((w) => [` ${w}`, `-${w}`, ` ${w} 2`, `-${w}-1`, ` ${w} 2.1 high`, ` high ${w} v3`]));
     const spell = (m, i) => prefixes[(i * 7 + m) % prefixes.length] + models[m][i % 2] + tails[(i * 11 + m * 5) % tails.length];
     assert.notEqual(prefixes.length % 7, 0);
     assert.notEqual(tails.length % 11, 0);
@@ -1837,6 +1872,7 @@ describe('audit evidence trust boundary and hardened checks', () => {
     for (let m = 0; m < models.length; m += 1) {
       for (const prefix of prefixes) check(prefix + models[m][0], models[m][1], true);
       for (const x of run) for (const y of run) check(`${models[m][0]} ${x}`, `${models[m][1]}-${y}`, true);
+      for (const x of trailing) for (const y of trailing) check(`${models[m][0]} ${x} 2`, `${models[m][1]}-${y}-3`, true);
       for (let i = 0; i < tails.length; i += 1) {
         check(spell(m, i), spell(m, i * 3 + 1), true);
         const n = (m + 1 + (i % (models.length - 1))) % models.length;

@@ -40,8 +40,8 @@ Extend the existing suite with the identity reproduction, a valid control and th
 ## Implementation Note
 
 Both labels go through one pipeline in `scripts/rc-receipt.mjs`: wrappers off the text, run words
-(effort, mode, routing and release) off the end in a loop, providers off both ends, then words and
-version. `IDENTITY_WORDS` holds every list with its purpose. "/" is read as a path and ":" as an
+(effort, mode, routing and release) off the end in a loop, providers off both ends (each with a
+number of its own that follows a complete name), then words and version. `IDENTITY_WORDS` holds every list with its purpose. "/" is read as a path and ":" as an
 unordered separator. A word in no list belongs to the model name, so two labels that differ only in
 unlisted trailing words are read as different models. The generated test builds spellings from the lists
 around the models of the shipped review matrix, so a word added to a list is tested without further work.

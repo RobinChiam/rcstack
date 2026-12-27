@@ -66,7 +66,7 @@ const FORBIDDEN_IDENTITY_CHARS = /[,;|&<>?*\\`"'$!^{}]/;
  *             Need not be complete: "provider/model" and "harness:model" show by their separator.
  *   efforts   how hard the model was asked to think. The only list author matching ignores, at the end (DEC-037).
  *   modes     how the same model was run or which stage it was in.
- *   tags      routing, service and release tags of the same model.
+ *   tags      routing, service, release and packaging tags of the same model.
  *   tiers     sizes, tunings and packaging marks. They tell two models of one family apart, so they stay
  *             in the name, but alone they never show that two names are one model.
  *   families  names many providers serve, beside those verify.mjs already recognizes.
@@ -80,7 +80,7 @@ export const IDENTITY_WORDS = Object.freeze({
   modes: ['preview', 'thinking', 'reasoning', 'experimental', 'exp', 'effort', 'mode'],
   tags: [
     'free', 'nitro', 'extended', 'floor', 'online', 'fast', 'latest', 'stable', 'beta', 'canary', 'nightly', 'dev',
-    'default', 'standard', 'flex', 'priority', 'tier',
+    'default', 'standard', 'flex', 'priority', 'tier', 'awq', 'gptq', 'gguf',
   ],
   tiers: [
     'mini', 'nano', 'micro', 'tiny', 'small', 'large', 'lite', 'light', 'flash', 'turbo', 'pro', 'plus', 'base',
@@ -189,9 +189,11 @@ function withoutWrappers(name) {
     label = label.replace(/\([^()]*\)|\[[^[\]]*\]/g, ' ');
   }
   return label
+    // Two-word harnesses are handled like the listed ones, wherever they stand.
+    .replace(/(?<![a-z0-9])(?:t3|claude)[\s_-]*code(?![a-z0-9])/g, ' cursor ')
     .replace(/\s(?:via|in|on|using)\s.*$/, ' ')
     .replace(/@[^\s/:]*/g, ' ')
-    .replace(/(?<![a-z0-9])(?:(?:t3|claude)[\s_-]*code|(?:[a-z]{2}|europe|asia|australia)(?:-gov)?-(?:north|south|east|west|central)+-?\d|20\d\d-?\d\d-?\d\d|\d+[km]|\d+[\s_-]?bit|i?q\d(?:_[a-z0-9]+)*|(?:fp|bf|f|int)\d+)(?![a-z0-9])/g, ' ');
+    .replace(/(?<![a-z0-9])(?:(?:[a-z]{2}|europe|asia|australia)(?:-gov)?-(?:north|south|east|west|central)+-?\d|20\d\d-?\d\d-?\d\d|\d+[km]|\d+[\s_-]?bit|i?q\d(?:_[a-z0-9]+)*|(?:fp|bf|f|int)\d+)(?![a-z0-9])/g, ' ');
 }
 
 /**
@@ -222,7 +224,15 @@ function modelCore(tokens) {
     const next = rest.findIndex(isWord);
     if (next > 0 && isComplete(rest.slice(next))) rest.splice(0, next);
   }
-  while (rest.at(-1) !== 'codex' && PROVIDER_WORDS.has(rest.at(-1)) && rest.slice(0, -1).some(isWord)) rest = withoutTail(rest.slice(0, -1));
+  for (;;) {
+    const last = rest.findLastIndex(isWord);
+    const before = rest.slice(0, Math.max(last, 0));
+    // "<name> 5 <harness> 2": a number after a complete name and a wrapper belongs to the wrapper.
+    if (!PROVIDER_WORDS.has(rest[last]) || !(last === rest.length - 1 ? before.some(isWord) : isComplete(before))) break;
+    // "GPT 5 Codex" is a model of its own; after another family, or with its own number, codex is a harness.
+    if (rest.at(-1) === 'codex' && !before.some((t) => t !== 'gpt' && isWord(t) && namesModel(t))) break;
+    rest = withoutTail(before);
+  }
   const kept = rest.filter((t) => !RUN_WORDS.has(t) || SIZE_OR_EFFORT.has(t));
   const { words, version } = wordsAndVersion(kept.some((t) => isWord(t) && t !== 'v') ? kept : rest);
   if (MAKER_FAMILY.has(maker) && words.every((t) => GENERIC_WORDS.has(t))) words.unshift(MAKER_FAMILY.get(maker));
