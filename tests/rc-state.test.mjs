@@ -2437,7 +2437,7 @@ describe('locking', () => {
       const done = bounded(f, [], plant(f, 'commit', kind));
       assert.equal(done.status, 0, `${kind}: ${done.stderr}`);
       assert.equal(JSON.parse(done.stdout).rev, 2);
-      assert.match(done.stderr, /^rc-state: note: the state lock could not be released, which does not change the result of this command: [^\n]*\n$/, kind);
+      assert.match(done.stderr, /^rc-state: note: the state lock could not be released normally, which does not change the result of this command: [^\n]*\n$/, kind);
       assert.equal(shadowLog(f).length, 2);
       if (kind !== 'error') {
         assert.ok(done.stderr.includes(`${guardOf(f)} is a`), done.stderr);
@@ -2459,6 +2459,74 @@ describe('locking', () => {
       assert.ok(fs.lstatSync(guardOf(g)), `${kind} is left alone`);
       assert.equal(shadowLog(g).length, 1);
     }
+  });
+
+  test('a release blocked by a busy guard is reported with what is left, and leaves its own lock only if that may have changed hands', () => {
+    // Leaves a fresh, regular guard after the commit. FREE names the attempt to take it at which it is gone again.
+    const busy = (f, free) => {
+      const preload = path.join(path.dirname(f.repo), 'busy.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const child = require('node:child_process');
+        const { GUARD, FREE } = process.env;
+        const spawn = child.spawnSync;
+        const { openSync, unlinkSync, writeFileSync } = fs;
+        let attempts = 0;
+        child.spawnSync = (name, args, ...rest) => {
+          const result = spawn(name, args, ...rest);
+          if (args.includes('commit')) {
+            attempts = 1;
+            writeFileSync(GUARD, '');
+          }
+          return result;
+        };
+        fs.openSync = (file, ...rest) => {
+          if (attempts > 0 && file === GUARD && attempts++ === Number(FREE)) unlinkSync(GUARD);
+          return openSync(file, ...rest);
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      return { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, GUARD: guardOf(f), FREE: String(free) };
+    };
+    const saysHowTo = (stderr, file) => assert.ok(stderr.includes(`remove it: rm -- '${file}'`), stderr);
+    const f = fixture();
+    init(f);
+    const done = bounded(f, [], busy(f, 0));
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(JSON.parse(done.stdout).rev, 2);
+    assert.match(done.stderr, /^rc-state: note: the state lock could not be released normally, which does not change the result of this command: [^\n]*\n$/);
+    assert.ok(done.stderr.includes(`the lock guard ${guardOf(f)} is still there`), done.stderr);
+    saysHowTo(done.stderr, guardOf(f));
+    assert.ok(!done.stderr.includes(`the lock ${lockOf(f)} is`), 'its own lock is gone');
+    assert.deepEqual(leftovers(f), ['.rc-state.lock.guard']);
+    // The next writer is not held up by the lock, and says the same about the guard.
+    const next = run(f, 'transition', '--expected-rev', '2', '--next', 'y', '--lock-timeout-ms', '0');
+    assert.equal(next.status, 0, next.stderr);
+    saysHowTo(next.stderr, guardOf(f));
+    fs.rmSync(guardOf(f));
+    assert.equal(run(f, 'transition', '--expected-rev', '3', '--next', 'z').stderr, '');
+    assert.deepEqual(leftovers(f), []);
+
+    // Old enough for another host to have judged it stale: both files stay, and both are named.
+    const g = fixture();
+    init(g);
+    const kept = bounded(g, ['--stale-lock-ms', '0'], busy(g, 0));
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.deepEqual(leftovers(g), ['.rc-state.lock', '.rc-state.lock.guard']);
+    saysHowTo(kept.stderr, lockOf(g));
+    saysHowTo(kept.stderr, guardOf(g));
+    const waiting = bounded(g, ['--lock-timeout-ms', '50']);
+    assert.match(waiting.stderr, /^rc-state: LOCK_TIMEOUT: .*left by process \d+, which no longer runs, but the lock guard /);
+    saysHowTo(waiting.stderr, guardOf(g));
+    fs.rmSync(guardOf(g));
+    assert.equal(ok(g, 'transition', '--expected-rev', '2', '--next', 'y').rev, 3, 'without the guard the lock is reclaimed');
+
+    // A guard that another writer lets go of in time is nothing to report.
+    const h = fixture();
+    init(h);
+    const waited = bounded(h, [], busy(h, 3));
+    assert.deepEqual([waited.status, waited.stderr], [0, '']);
+    assert.deepEqual(leftovers(h), []);
   });
 
   test('an oversized lock file is not read whole and counts as a lock without an owner', () => {

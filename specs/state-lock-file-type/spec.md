@@ -20,8 +20,12 @@ are opened without following links or blocking, checked again on the open file a
 larger file has no usable owner, so it is never taken over (DEC-108). The age of a lock is its own.
 
 Nothing but a regular file is ever removed at the lock or guard path, however old it is. When such an
-object, or any error, stops the release after a command finished, the result of the command stands. A
-note on stderr reports it, and the lock left behind is reclaimed once its owner is gone.
+object, a guard that stays busy for two seconds, or any error stops the release after a command finished,
+the result of the command stands. A note on stderr names each file that is left and how to remove it.
+
+The writer then removes its own lock without the guard, but only while the lock is younger than the stale
+age. Its owner is alive, so until then nobody else may count it as stale, remove it or replace it. An older
+lock stays and is named. A later writer that finds it learns that its owner is gone and the guard is in the way.
 
 ## Non-Overlapping File Slices
 

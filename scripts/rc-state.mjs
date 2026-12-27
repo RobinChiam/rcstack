@@ -860,9 +860,10 @@ function writeAtomic(file, text, held) {
 // lock
 //
 // The lock is one file, created atomically with its owner record already inside (hard link from a
-// private temp file, so it is never visible half-written). The lock file is only ever deleted
-// while holding a second, short-lived guard file, and only after re-reading the owner token under
-// that guard. A release and a stale reclaim therefore cannot remove a lock that changed hands.
+// private temp file, so it is never visible half-written). The lock file is only deleted while
+// holding a second, short-lived guard file, and only after re-reading the owner token under that
+// guard. A release and a stale reclaim therefore cannot remove a lock that changed hands. The one
+// exception is releaseLock, for its own lock while nobody can count it as stale.
 //
 // Age never outranks a live owner: a delayed writer is still a writer. Age only decides about an
 // owner this process cannot check (another host or PID namespace), and an owner record that names no
@@ -1035,14 +1036,22 @@ function isStale(lockFile, owner, staleMs) {
 }
 
 /** Why a lock was not taken over, and what the operator can do about it. */
-function describeHolder(lockFile, staleMs) {
+function describeHolder({ lock: lockFile, guard }, staleMs) {
   const owner = readOwner(lockFile);
   const status = ownerStatus(owner);
   const remove = `remove the lock: ${printedCommand(`rm -- ${shellQuote(lockFile)}`)}`;
   if (status === 'alive') return `held by process ${owner.pid}, which is still running on this host; wait for it to finish. If that process is not an rc-state command, ${remove}`;
   if (status === 'elsewhere') return `held by process ${owner.pid} on host "${owner.host}", which cannot be checked from here; it is taken over once it is older than ${staleMs} ms`;
   if (status === 'unknown' && ageMs(lockFile) !== null) return `the lock does not say which process holds it, so it is never taken over. Once no other rc-state command is running, ${remove}`;
+  if (status === 'dead' && ageMs(guard) !== null) return `left by process ${owner.pid}, which no longer runs, but ${describeGuard(guard)}`;
   return 'held by another writer';
+}
+
+/** What is at the guard path, and what the operator can do about it. */
+function describeGuard(guard) {
+  const foreign = foreignObject(guard);
+  return foreign ? `${foreign}; once no other rc-state command is running, move it away` :
+    `the lock guard ${guard} is still there. Once no other rc-state command is running, remove it: ${printedCommand(`rm -- ${shellQuote(guard)}`)}`;
 }
 
 /** Remove a lock whose owner died, or that outlived `staleMs` where that cannot be checked, re-checking it under the guard. */
@@ -1067,7 +1076,7 @@ function acquireLock(paths, { timeoutMs, staleMs }) {
     reclaimIfStale(paths, staleMs);
     if (Date.now() >= deadline) {
       assertLockFiles(paths);
-      fail('LOCK_TIMEOUT', `could not acquire the state lock within ${timeoutMs} ms (${paths.lock}): ${describeHolder(paths.lock, staleMs)}`);
+      fail('LOCK_TIMEOUT', `could not acquire the state lock within ${timeoutMs} ms (${paths.lock}): ${describeHolder(paths, staleMs)}`);
     }
     sleep(20 + Math.floor(Math.random() * 40));
   }
@@ -1079,23 +1088,37 @@ function assertHeld(paths, token) {
 
 /**
  * Runs after the command succeeded or failed, so it never throws: that would replace the outcome.
- * A lock that cannot be released is left behind; its dead owner makes it reclaimable.
+ * Whatever it has to leave behind is named on stderr.
  */
 function releaseLock(paths, token, staleMs) {
   const deadline = Date.now() + 2000;
+  const owned = () => readOwner(paths.lock)?.token === token;
+  let problem = null;
   try {
-    for (;;) {
-      const released = withGuard(paths, staleMs, () => {
-        if (readOwner(paths.lock)?.token === token) removeLockFile(paths.lock);
-      });
-      if (released || Date.now() >= deadline) return;
-      const foreign = foreignObject(paths.guard);
-      if (foreign) throw new Error(`${foreign}; once no other rc-state command is running, move it away`);
+    while (!withGuard(paths, staleMs, () => { if (owned()) removeLockFile(paths.lock); })) {
+      // Waiting helps only while the guard is a file that another writer may be about to remove.
+      if (foreignObject(paths.guard) || Date.now() >= deadline) {
+        problem = 'its guard is in the way';
+        break;
+      }
       sleep(5 + Math.floor(Math.random() * 10));
     }
   } catch (err) {
-    note(`the state lock could not be released, which does not change the result of this command: ${err.message}`);
+    problem = err.message;
   }
+  if (problem === null) return;
+  try {
+    // The owner is alive, so another process can only judge this lock by its age. Until it is old enough
+    // for that, nobody else may remove or replace it, and it needs no guard.
+    if (owned() && ageMs(paths.lock) <= staleMs) removeLockFile(paths.lock);
+    const left = [];
+    if (owned()) left.push(`the lock ${paths.lock} is still there. Once no other rc-state command is running, remove it: ${printedCommand(`rm -- ${shellQuote(paths.lock)}`)}`);
+    if (ageMs(paths.guard) !== null) left.push(describeGuard(paths.guard));
+    if (left.length) problem = `${problem}: ${left.join('. Also, ')}`;
+  } catch (err) {
+    problem = `${problem}; ${err.message}; look at ${paths.lock} and ${paths.guard}`;
+  }
+  note(`the state lock could not be released normally, which does not change the result of this command: ${problem}`);
 }
 
 // ------------------------------------------------------------------------------------------
