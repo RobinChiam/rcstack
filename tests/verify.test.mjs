@@ -1349,6 +1349,36 @@ describe('repository validation', () => {
     assert.match(withCode(root, `${IMP} x from "\\x6codash";`), /imports "\\x6codash"/);
   });
 
+  test('the dependency scan reads a specifier or name that a line continuation splits', () => {
+    const [IMP, EXP] = [['imp', 'ort'].join(''), ['exp', 'ort'].join('')];
+    const root = copyRepo();
+    fs.writeFileSync(path.join(root, 'docs/helper.mjs'), `${EXP} default 1;\n`);
+    const module = path.join(root, 'continued.mjs');
+    for (const [name, end] of [['CRLF', '\r\n'], ['LF', '\n'], ['CR', '\r'], ['U+2028', '\u2028'], ['U+2029', '\u2029']]) {
+      const cut = `\\${end}`;
+      for (const [code, pattern] of [
+        [`${IMP} x from "lod${cut}ash";`, /imports "lodash" \(only/],
+        [`${IMP} x from 'lod${cut}${cut}ash';`, /imports "lodash" \(only/],
+        [`${IMP} "${cut}lodash";`, /imports "lodash" \(only/],
+        [`${IMP} { "a${cut}b" as x } from "lodash";`, /imports "lodash" \(only/],
+        [`${EXP} { 'a${cut}b' as x } from "lodash";`, /imports "lodash" \(only/],
+        [`await ${IMP}("lod${cut}ash");`, /imports "lodash" \(only/],
+        [`await ${IMP}(\`lod${cut}ash\`);`, /computed specifier/],
+        [`${IMP} x from "node:no${cut}pe";`, /imports "node:nope", which is not a built-in/],
+        [`${IMP} x from "../docs/hel${cut}per.mjs";`, /imports "\.\.\/docs\/helper\.mjs", which is outside scripts\//],
+      ]) {
+        fs.writeFileSync(module, code);
+        const valid = spawnChild(process.execPath, ['--check', module], { encoding: 'utf8' });
+        assert.equal(valid.status, 0, `${name}: ${JSON.stringify(code)} is valid: ${valid.stderr}`);
+        assert.match(withCode(root, code), pattern, `${name}: ${JSON.stringify(code)}`);
+      }
+      // A split built-in or local file is the same module as the unsplit one.
+      assert.equal(withCode(root, `${IMP} * as é from "node:o${cut}s";\n${IMP} "./ver${cut}ify.mjs";`), '', name);
+    }
+    // Only a continuation is dropped: an escaped backslash before a separator that a string may hold stays.
+    assert.match(withCode(root, `${IMP} "lod\\\\\u2028ash";`), /imports "lod\\\\\u2028ash"/);
+  });
+
   test('only a built-in that this Node provides counts as one', () => {
     const [IMP, REQ] = [['imp', 'ort'].join(''), ['requ', 'ire'].join('')];
     const root = copyRepo();
@@ -1371,6 +1401,7 @@ describe('repository validation', () => {
       [`${IMP} m from "node:module";\nm.${LOAD}("lodash");`, LOAD],
       [`process.${BUILTIN}("module");`, BUILTIN],
       [`const u = ${IMP}.meta.resolve("lodash");`, `${IMP}.meta.resolve`],
+      [`const u = ${IMP}.meta?.resolve("lodash");`, `${IMP}.meta.resolve`],
       [`const u = ${IMP} /* c */ . meta\n.resolve("lodash");`, `${IMP}.meta.resolve`],
     ]) assert.match(withCode(root, code), new RegExp(`scripts/rc-log\\.mjs uses ${name.replaceAll('.', '\\.')}, which loads modules the scan cannot follow`), code);
   });

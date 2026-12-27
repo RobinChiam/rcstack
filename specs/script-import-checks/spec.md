@@ -33,6 +33,7 @@ Recognize valid Unicode identifiers in static import forms and check built-in na
 2. Keep valid built-ins and local relative imports, harmless comment text and string examples working. Run against supported Node versions.
 3. A rejection leaves every unrelated file and the last committed task history unchanged.
 4. Every import statement the earlier scan reported is still reported, and comments between its tokens never hide it, whatever regex, string or template surrounds it.
+5. A line continuation inside a specifier or an export name, with any line end the language allows, hides nothing: the specifier is judged without it.
 
 ## Verification Plan
 

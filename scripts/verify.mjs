@@ -1618,7 +1618,8 @@ function checkDecisions(text) {
 // the grammar: stripping comments first would need to know strings, templates and regexes apart.
 const JS_COMMENT = String.raw`\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])`;
 const JS_GAP = String.raw`(?:\s|${JS_COMMENT})*`;
-const JS_STRING = String.raw`"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'`;
+// A backslash takes CR LF as one line end, as the language does.
+const JS_STRING = String.raw`"(?:[^"\\\n\r]|\\(?:\r\n|[^]))*"|'(?:[^'\\\n\r]|\\(?:\r\n|[^]))*'`;
 /** Everything that can stand between the keyword and "from": names in any script, "*", braces, commas and string names. */
 const JS_BINDINGS = String.raw`(?:[\p{ID_Continue}$\u200c\u200d\\*{},\s]|${JS_COMMENT}|${JS_STRING})*?`;
 const JS_LOADS = Object.freeze([
@@ -1628,7 +1629,7 @@ const JS_LOADS = Object.freeze([
   `(?:import|require)${JS_GAP}\\(${JS_GAP}(?:(${JS_STRING})${JS_GAP}\\))?`,
 ].map((source) => new RegExp(source, 'uy')));
 /** Ways to load a module, or reach a loader, that name nothing this scan could check. */
-const JS_LOADERS = new RegExp(`\\b(?:create[R]equire|getBuiltin[M]odule|_loa[d]|import${JS_GAP}\\.${JS_GAP}meta${JS_GAP}\\.${JS_GAP}resolve)\\b`, 'gu');
+const JS_LOADERS = new RegExp(`\\b(?:create[R]equire|getBuiltin[M]odule|_loa[d]|import${JS_GAP}\\.${JS_GAP}meta${JS_GAP}\\??\\.${JS_GAP}resolve)\\b`, 'gu');
 
 /**
  * Module specifiers a source file loads; null stands for a specifier that is computed and so cannot
@@ -1641,7 +1642,8 @@ function importSpecifiers(source) {
     for (const re of JS_LOADS) {
       re.lastIndex = index;
       const m = re.exec(source);
-      if (m) specs.add(m[1]?.slice(1, -1) || null);
+      // An escaped line end is not part of the string; other escapes stay as they are written.
+      if (m) specs.add(m[1]?.slice(1, -1).replace(/\\(?:\r\n|[^])/g, (escape) => (/[\n\r\u2028\u2029]/.test(escape) ? '' : escape)) || null);
     }
   }
   return [...specs];
