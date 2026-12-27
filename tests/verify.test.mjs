@@ -944,6 +944,65 @@ describe('repository validation', () => {
     expectFailure((root) => fs.writeFileSync(path.join(root, 'docs/decisions.md'), '# Decisions\n'), /no "## DEC-NNN" entry found/, 1);
   });
 
+  /** Run `check` with `rel` at `mode`, restoring the old permissions afterwards. */
+  function withMode(root, rel, mode, check) {
+    const target = path.join(root, rel);
+    const old = fs.statSync(target).mode & 0o777;
+    fs.chmodSync(target, mode);
+    try {
+      check();
+    } finally {
+      fs.chmodSync(target, old);
+    }
+  }
+
+  test('an unreadable owned file or directory fails validation instead of hiding what it holds', (t) => {
+    if (process.getuid?.() === 0) return t.skip('root can read everything');
+    const root = copyRepo();
+    const unreadable = (rel) => new RegExp(`every owned file and directory the checks need can be read[\\s\\S]*^${rel.replaceAll('.', '\\.')} cannot be read: EACCES`, 'm');
+
+    // A malformed decisions log, first readable and then not.
+    const decisions = path.join(root, 'docs/decisions.md');
+    const log = fs.readFileSync(decisions, 'utf8');
+    fs.writeFileSync(decisions, '# Decisions\n');
+    assert.match(failures(root, 1), /no "## DEC-NNN" entry found/);
+    withMode(root, 'docs/decisions.md', 0o000, () => {
+      assert.match(failures(root, 1), unreadable('docs/decisions.md'));
+      const res = cli(root, ['--slice=1', '--include-ignored', '--quiet']);
+      assert.equal(res.status, 1, res.stdout);
+    });
+    fs.writeFileSync(decisions, log);
+
+    // A root that can be searched but not listed hides a forbidden entry and a link.
+    fs.writeFileSync(path.join(root, 'SPEC.md'), 'x\n');
+    fs.symlinkSync('decisions.md', path.join(root, 'docs/copy.md'));
+    withMode(root, '.', 0o311, () => assert.match(failures(root, 1), unreadable('.')));
+    fs.rmSync(path.join(root, 'SPEC.md'));
+
+    // So does a nested directory, whether it cannot be listed or only cannot be searched.
+    fs.mkdirSync(path.join(root, 'docs/guide/inner'), { recursive: true });
+    fs.renameSync(path.join(root, 'docs/copy.md'), path.join(root, 'docs/guide/inner/copy.md'));
+    assert.match(failures(root, 1), /docs\/guide\/inner\/copy\.md is a symbolic link/);
+    for (const mode of [0o000, 0o311]) withMode(root, 'docs/guide', mode, () => assert.match(failures(root, 1), unreadable('docs/guide')));
+    withMode(root, 'docs/guide', 0o444, () => assert.match(failures(root, 1), unreadable('docs/guide/inner')));
+    fs.rmSync(path.join(root, 'docs/guide'), { recursive: true });
+
+    withMode(root, 'rules/study.md', 0o000, () => assert.match(failures(root, 2), unreadable('rules/study.md')));
+    withMode(root, 'tests/rc-log.test.mjs', 0o000, () => assert.match(failures(root, 1), unreadable('tests/rc-log.test.mjs')));
+    assert.equal(failures(root), '', 'the restored copy passes');
+  });
+
+  test('a missing optional file passes, an unreadable one fails, and custom root entries stay unread', (t) => {
+    if (process.getuid?.() === 0) return t.skip('root can read everything');
+    const root = copyRepo();
+    assert.equal(fs.existsSync(path.join(root, 'package.json')), false);
+    fs.mkdirSync(path.join(root, 'custom/inner'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'notes.txt'), 'x\n');
+    withMode(root, 'custom', 0o000, () => withMode(root, 'notes.txt', 0o000, () => assert.equal(failures(root), '')));
+    fs.writeFileSync(path.join(root, 'package.json'), '{"dependencies":{"lodash":"1"}}\n');
+    withMode(root, 'package.json', 0o000, () => assert.match(failures(root, 1), /^package\.json cannot be read: EACCES/m));
+  });
+
   test('fails when AGENTS.md grows to 100 lines or drops the verify command', () => {
     expectFailure((root) => fs.appendFileSync(path.join(root, 'AGENTS.md'), '\n- filler'.repeat(20)), /must be < 100/, 1);
     expectFailure((root) => edit(root, 'AGENTS.md', (t) => t.replaceAll('node scripts/verify.mjs', 'the validator')), /does not name `node scripts\/verify\.mjs`/, 1);

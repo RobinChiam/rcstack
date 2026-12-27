@@ -1158,10 +1158,17 @@ export class Report {
   }
 }
 
+/**
+ * Paths the current runVerify() could not inspect, with the reason, or null outside a run. A failed
+ * read is not an absent file: the helpers below still return null for it, and the run then fails.
+ */
+let unreadable = null;
+
 function lstat(p) {
   try {
     return fs.lstatSync(p);
-  } catch {
+  } catch (err) {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') unreadable?.set(p, err.message);
     return null;
   }
 }
@@ -1200,13 +1207,15 @@ function isDir(root, rel) {
 /**
  * The text of a regular file inside `root`, or null. It never opens anything else: reading a pipe
  * would block forever, and following a link would read a file from outside the checkout. Like
- * entryKind(), it treats an ignored, untracked path as absent unless `evenIfIgnored` is set.
+ * entryKind(), it treats an ignored, untracked path as absent unless `evenIfIgnored` is set. A
+ * regular file that cannot be read is null too, and fails the run.
  */
 function read(root, rel, options) {
   if (!isFile(root, rel, options)) return null;
   try {
     return fs.readFileSync(path.join(root, rel), 'utf8');
-  } catch {
+  } catch (err) {
+    unreadable?.set(path.join(root, rel), err.message);
     return null;
   }
 }
@@ -1249,7 +1258,8 @@ function isIgnoredPath(root, rel) {
  * The entries of a real directory inside `root` (or of `root` itself), or null. A directory
  * reached through a symbolic link is never listed: its files live outside the checkout, and
  * judging them would let outside content pass a check or show up in the report. Entries that git
- * ignores are left out unless the run asked for them (`--include-ignored`).
+ * ignores are left out unless the run asked for them (`--include-ignored`). A directory that
+ * cannot be listed fails the run.
  */
 function listDir(root, rel) {
   if (rel !== '' && !isDir(root, rel)) return null;
@@ -1257,7 +1267,8 @@ function listDir(root, rel) {
     return fs
       .readdirSync(path.join(root, rel), { withFileTypes: true })
       .filter((ent) => !isIgnored(root, rel ? `${rel}/${ent.name}` : ent.name));
-  } catch {
+  } catch (err) {
+    unreadable?.set(path.join(root, rel), err.message);
     return null;
   }
 }
@@ -1507,8 +1518,8 @@ function sliceOne(root, r) {
   let rootNames = [];
   try {
     rootNames = fs.readdirSync(root);
-  } catch {
-    // an unreadable root is reported by the required-file checks above
+  } catch (err) {
+    unreadable?.set(root, err.message);
   }
   const forbidden = Object.entries(FORBIDDEN_ROOT_ENTRIES)
     .filter(([name]) => rootNames.includes(name))
@@ -1917,9 +1928,16 @@ export function runVerify({ root, slice = 3, includeIgnored = false }) {
   const r = new Report();
   if (includeIgnored) IGNORED.delete(root);
   else IGNORED.set(root, gitIgnoredPaths(root));
+  unreadable = new Map();
   try {
-    return runSlices(root, slice, r);
+    runSlices(root, slice, r);
+    r.check(
+      'S1 every owned file and directory the checks need can be read',
+      [...unreadable].map(([p, why]) => `${path.relative(root, p) || '.'} cannot be read: ${why}`),
+    );
+    return r;
   } finally {
+    unreadable = null;
     IGNORED.delete(root);
   }
 }
