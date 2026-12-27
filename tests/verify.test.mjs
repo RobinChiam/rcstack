@@ -497,6 +497,32 @@ describe('markdown helpers', () => {
     const body = '## One\n\ntext\n\n```md\n## Not A Heading\n```\n\n## Two\n\nmore';
     assert.deepEqual(parseSections(body).map((s) => s.heading), ['One', 'Two']);
   });
+  test('a fenced example ends only at a closing fence of its own kind and at least its own length', () => {
+    const scan = (lines) => {
+      const text = ['## Before', ...lines, '## After', '`scripts/after.mjs`'].join('\n');
+      return [parseSections(text).map((s) => s.heading), extractPathRefs(text)];
+    };
+    const hidden = ['## Hidden', '`scripts/hidden.mjs`'];
+    const outside = [['Before', 'After'], ['scripts/after.mjs']];
+    const closed = {
+      'a shorter nested fence': ['````md', '```js', ...hidden, '```', ...hidden, '````'],
+      'a shorter nested tilde fence': ['~~~~', '~~~', ...hidden, '~~~', ...hidden, '~~~~'],
+      'the other fence character': ['```', '~~~', ...hidden, '~~~', ...hidden, '```'],
+      'a fence line with an info string': ['```', '```js', ...hidden, '```'],
+      'a longer closer': ['```', ...hidden, '``````'],
+      'a closer with trailing space': ['~~~ text `a`', ...hidden, '~~~ \t'],
+      'a list item': ['1. Run:', '     ```text', ...hidden.map((l) => `     ${l}`), '     ```'],
+      'a fence indented inside the example': ['```md', '1. Run:', '    ```', ...hidden, '    ```', ...hidden, '```'],
+    };
+    for (const [name, lines] of Object.entries(closed)) {
+      assert.deepEqual(scan(lines), outside, name);
+      assert.deepEqual(parseSections(['## Before', ...lines, '## After'].join('\r\n')).map((s) => s.heading), outside[0], `${name}, CRLF`);
+    }
+    // An example that is never closed runs to the end of the document, as a reader sees it.
+    for (const lines of [['````', ...hidden, '```'], ['```', ...hidden, '~~~'], ['~~~', ...hidden, '~~~ end']]) assert.deepEqual(scan(lines), [['Before'], []], lines[0]);
+    // Two backticks open nothing, and neither does a line whose code span is closed on the line.
+    for (const line of ['``', '``` one ``` two', '`````x`````']) assert.deepEqual(scan(['', line, '', '## Shown']), [['Before', 'Shown', 'After'], ['scripts/after.mjs']], line);
+  });
   test('extractPathRefs resolves repo paths, dist paths, script names and playbook refs', () => {
     const text = 'See `contracts/spec.md`, `~/.rcstack/dist/scripts/rc-log.mjs`, `rc-state.mjs transition`, `study/topic-deep-dive`, `~/.rcstack/dist/defaults/profiles/schema.json`, `skills/<name>/SKILL.md`, `tests/*.test.mjs`, `~/.claude/skills/x`, and `auth/**`.';
     assert.deepEqual(extractPathRefs(text), [
@@ -1445,6 +1471,17 @@ describe('repository validation', () => {
     withMode(root, 'custom', 0o000, () => withMode(root, 'notes.txt', 0o000, () => assert.equal(failures(root), '')));
     fs.writeFileSync(path.join(root, 'package.json'), '{"dependencies":{"lodash":"1"}}\n');
     withMode(root, 'package.json', 0o000, () => assert.match(failures(root, 1), /^package\.json cannot be read: EACCES/m));
+  });
+
+  test('a required section or a missing reference is judged by where the fenced example really ends', () => {
+    const skill = 'skills/rc-retro/SKILL.md';
+    const example = '\n````md\n```js\n## Not A Section\n`scripts/not-a-reference.mjs`\n```\n````\n';
+    const root = copyRepo();
+    fs.appendFileSync(path.join(root, skill), example);
+    assert.equal(failures(root), '');
+    fs.appendFileSync(path.join(root, skill), '\nSee `scripts/missing.mjs`.\n');
+    assert.match(failures(root), /rc-retro\/SKILL\.md refers to scripts\/missing\.mjs/);
+    expectFailure((r) => edit(r, skill, (t) => t.replace('## Definition of Done', '````md\n```\n```\n## Definition of Done')), /headings must be exactly/);
   });
 
   test('fails when AGENTS.md grows to 100 lines or drops the verify command', () => {

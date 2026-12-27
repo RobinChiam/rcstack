@@ -833,17 +833,32 @@ export function globToRegExp(glob) {
 // Markdown helpers
 // ------------------------------------------------------------------------------------------
 
+/**
+ * The lines of a Markdown document, each marked as inside a fenced code block (its fence lines
+ * included) or not. A block ends at a bare fence of the character that opened it, at least as long
+ * and not indented as code, or at the end of the document. Every document scan uses this, so they
+ * agree about what is an example. Any indentation may open a block, because a list item indents it.
+ */
+function markdownLines(text) {
+  let fence = null;
+  return text.split(/\r\n?|\n/).map((line) => {
+    const f = /^([ \t]*)(`{3,}(?=[^`]*$)|~{3,})(.*)$/.exec(line);
+    const indent = f ? f[1].replace(/\t/g, '    ').length : 0;
+    if (fence === null) {
+      if (f) fence = { char: f[2][0], length: f[2].length, indent };
+      return { line, fenced: f !== null };
+    }
+    if (f && f[2][0] === fence.char && f[2].length >= fence.length && f[3].trim() === '' && indent <= fence.indent + 3) fence = null;
+    return { line, fenced: true };
+  });
+}
+
 /** Level-2 sections of a Markdown body, ignoring anything inside fenced code blocks. */
 export function parseSections(body) {
   const sections = [];
   let current = null;
-  let fence = null;
-  for (const line of body.split('\n')) {
-    const f = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (f) {
-      if (fence === null) fence = f[1][0];
-      else if (f[1][0] === fence) fence = null;
-    } else if (fence === null) {
+  for (const { line, fenced } of markdownLines(body)) {
+    if (!fenced) {
       const h = /^## (.+?)\s*$/.exec(line);
       if (h) {
         current = { heading: h[1], lines: [] };
@@ -895,18 +910,7 @@ export function findModelNames(text, extraNames = []) {
  * across lines but never across a blank line, so backticks are paired within one paragraph.
  */
 function inlineCodeSpans(text) {
-  const kept = [];
-  let fence = null;
-  for (const line of text.split('\n')) {
-    const f = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (f) {
-      if (fence === null) fence = f[1][0];
-      else if (f[1][0] === fence) fence = null;
-      kept.push('');
-    } else {
-      kept.push(fence === null ? line : '');
-    }
-  }
+  const kept = markdownLines(text).map(({ line, fenced }) => (fenced ? '' : line));
   const spans = [];
   for (const paragraph of kept.join('\n').split(/\n[ \t]*\n/)) {
     for (const m of paragraph.matchAll(/`([^`]+)`/g)) spans.push(m[1]);
