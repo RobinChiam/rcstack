@@ -1777,14 +1777,38 @@ esac
       relink(link, path.join(dist, link.endsWith('bin/rcstack') ? 'bin/rcstack' : `skills/${path.basename(link)}`));
     }
     fs.symlinkSync(rc, local);
-    assert.equal(run(['doctor'], { RCSTACK_HOME: '' }).status, 1, 'doctor does not pass a root that uninstall refuses');
-    assert.equal(run(['uninstall', '--dry-run'], { RCSTACK_HOME: '' }).status, 1);
+    const relinkAll = root => {
+      for (const harness of HARNESSES) for (const skill of SKILLS) relink(at(harness, skill), path.join(root, 'dist/skills', skill));
+      relink(path.join(home, '.local/bin/rcstack'), path.join(root, 'dist/bin/rcstack'));
+    };
+    const expectRefused = () => {
+      for (const [args, env] of [[[], { RCSTACK_HOME: '' }], ...[local, `${local}/`, `${local}//.`, path.relative(home, local)].map(root => [['--rcstack-home', root], {}])]) {
+        const doctor = run(['doctor', ...args], env);
+        assert.equal(doctor.status, 1, `${args}\n${doctor.stdout}`);
+        assert.ok(doctor.stdout.includes(`[FAIL] rcstack home ${local} is a symbolic link`), doctor.stdout);
+        assert.match(doctor.stdout, / 1 failed -> FAIL/);
+        const plan = run(['uninstall', '--dry-run', ...args], env);
+        assert.equal(plan.status, 1, plan.stdout);
+        assert.match(plan.stderr, /refusing to uninstall symlinked rcstack home/);
+      }
+    };
+    relinkAll(local);
+    expectRefused(); // Every link is spelled exactly as doctor expects it.
+    expectHealthy(['--rcstack-home', rc]); // The way out that doctor names.
+    relinkAll(rc);
+    expectRefused(); // Every link names the directory behind the linked root.
+    relinkAll(local);
     fs.unlinkSync(local);
     fs.renameSync(rc, local);
-    for (const harness of HARNESSES) for (const skill of SKILLS) relink(at(harness, skill), path.join(local, 'dist/skills', skill));
-    relink(path.join(home, '.local/bin/rcstack'), path.join(local, 'dist/bin/rcstack'));
     fs.symlinkSync(local, rc); // Keeps the command this fixture runs reachable.
     expectHealthy(['--home', linkTo(home)], { RCSTACK_HOME: '' });
+
+    // A second hard link outside dist is not the installed command, although it is the same file.
+    const twin = path.join(freshDir('hard-link'), 'rcstack');
+    const command = path.join(home, '.local/bin/rcstack');
+    fs.linkSync(path.join(local, 'dist/bin/rcstack'), twin);
+    relink(command, twin);
+    assert.ok(run(['doctor'], { RCSTACK_HOME: '' }).stdout.includes(`link misdirected: ${command} -> ${twin} (`));
   });
 
   test('rcstack uninstall removes every owned link whichever way the runtime is spelled', () => {

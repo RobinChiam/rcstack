@@ -544,14 +544,14 @@ NODE
 }
 
 # ---------------------------------------------------------------------------- doctor
-# True when link $1, whose text is $2, names the entry $3 under $4 through another spelling of the same
-# place, such as a linked parent directory. A linked runtime root $4 is never accepted (DEC-230).
+# True when link $1, whose text is $2, names the entry $3 through another spelling of the same place,
+# such as a linked parent directory (DEC-230).
 link_names_entry() {
   case "$2" in
     /*) ;;
     *) return 1 ;;
   esac
-  [ ! -L "$4" ] && [ ! -L "$2" ] && [ "$1" -ef "$3" ]
+  [ ! -L "$2" ] && [ "${2%/*}" -ef "${3%/*}" ] && [ "$1" -ef "$3" ]
 }
 
 cmd_doctor() {
@@ -603,6 +603,11 @@ cmd_doctor() {
     failures=$((failures + 1))
     say "[FAIL] $*"
   }
+
+  # Uninstall refuses a linked root, so doctor may not call it healthy however its links are spelled.
+  if [ -L "$rc_home" ]; then
+    fail "rcstack home $rc_home is a symbolic link, which uninstall refuses (fix: select the directory it points to)"
+  fi
 
   # 1. install-meta.json
   local meta_file="$rc_home/install-meta.json"
@@ -681,7 +686,7 @@ NODE
       target="$dist/skills/$skill"
       if [ -L "$dest" ]; then
         current="$(readlink "$dest")"
-        if [ "$current" != "$target" ] && ! link_names_entry "$dest" "$current" "$target" "$rc_home"; then
+        if [ "$current" != "$target" ] && ! link_names_entry "$dest" "$current" "$target"; then
           fail "harness link misdirected: $dest -> $current (expected -> $target; fix: re-run bash adapters/install.sh)"
           link_errors=$((link_errors + 1))
         elif [ ! -e "$dest" ]; then
@@ -708,7 +713,7 @@ NODE
   local cli_target="$dist/bin/rcstack"
   if [ -L "$cli_dest" ]; then
     current="$(readlink "$cli_dest")"
-    if [ "$current" != "$cli_target" ] && ! link_names_entry "$cli_dest" "$current" "$cli_target" "$rc_home"; then
+    if [ "$current" != "$cli_target" ] && ! link_names_entry "$cli_dest" "$current" "$cli_target"; then
       fail "CLI link misdirected: $cli_dest -> $current (expected -> $cli_target; fix: re-run bash adapters/install.sh)"
     elif [ ! -e "$cli_dest" ]; then
       fail "CLI link dangling: $cli_dest -> $current (fix: re-run bash adapters/install.sh)"
