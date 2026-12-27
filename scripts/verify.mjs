@@ -1421,11 +1421,26 @@ function read(root, rel, options) {
 const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_PREFIX'];
 
 /**
+ * Whether each part of `rel` is the name of exactly one entry of its directory. Bytes that are not
+ * valid UTF-8 all decode to U+FFFD, so two entries can share a decoded name; a directory whose own
+ * name has such bytes cannot be opened by its decoded name, and counts as ambiguous.
+ */
+function namesOneEntry(dir, rel) {
+  const segments = rel.split('/').filter(Boolean);
+  try {
+    return segments.every((name, i) => fs.readdirSync(path.join(dir, ...segments.slice(0, i))).filter((entry) => entry === name).length === 1);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The paths under `dir` that git ignores and does not track, relative to `dir`; an ignored
  * directory is one entry ending in "/". Git decides, so every ignore source it honours counts
  * (`.gitignore`, `.git/info/exclude`, the user's excludes file) and none is parsed here. A
  * tracked file is never in the set, even when an ignore pattern matches it: only untracked paths
- * are listed. Outside a git worktree, or when git fails for any reason, the set is empty, which
+ * are listed. A name that could also stand for another entry is left out, so it hides nothing.
+ * Outside a git worktree, or when git fails for any reason, the set is empty, which
  * means nothing is skipped and every path is judged.
  */
 export function gitIgnoredPaths(dir) {
@@ -1434,7 +1449,7 @@ export function gitIgnoredPaths(dir) {
   const args = ['-c', 'core.fsmonitor=false', '-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'];
   const res = spawnSync('git', args, { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 });
   if (res.error || res.status !== 0) return new Set();
-  return new Set(res.stdout.split('\0').filter(Boolean));
+  return new Set(res.stdout.split('\0').filter((rel) => rel !== '' && (!rel.includes('\ufffd') || namesOneEntry(dir, rel))));
 }
 
 /** Ignored-path sets of the repositories being verified, keyed by root. Set and cleared by runVerify(). */

@@ -2378,6 +2378,80 @@ describe('custom top-level paths and git-ignored paths (DEC-015)', () => {
     assert.match(failures(linked), /skills\/rc-setup\/alias\.md is a symbolic link/);
   });
 
+  test('an ignored name never hides a tracked one that decodes to the same text', (t) => {
+    // "\xff" and "\xfe" are not valid UTF-8 and both read as U+FFFD, which is also a valid name itself.
+    const bytes = (...parts) => Buffer.concat(parts.map((part) => (Buffer.from(typeof part === 'number' ? [part] : part))));
+    const names = [bytes('note', 0xff, '.md'), bytes('note', 0xfe, '.md'), bytes('note\ufffd.md')];
+    const place = (root, dir, name, asDirectory) => {
+      const at = bytes(`${root}/${dir}/`, name);
+      if (!asDirectory) return fs.writeFileSync(at, 'x\n');
+      fs.mkdirSync(at);
+      return fs.writeFileSync(bytes(at, '/file.txt'), 'x\n');
+    };
+    const ignore = (root, dir, name) => fs.appendFileSync(path.join(root, '.git/info/exclude'), bytes(`/${dir}/`, name, '\n'));
+    const fresh = (dir) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-bytes-'));
+      tmpDirs.push(root);
+      git(root, 'init', '-q');
+      write(root, `${dir}/spec.md`, '# Spec\n');
+      return root;
+    };
+    try {
+      place(fresh('specs/pay'), 'specs/pay', names[0], false);
+    } catch (err) {
+      if (err.code !== 'EILSEQ' && err.code !== 'EINVAL') throw err;
+      t.skip('the filesystem accepts only valid UTF-8 names');
+      return;
+    }
+    const specErrors = (root) => runSpecsCheck({ specsPath: path.join(root, 'specs'), label: 'specs' }).failures.flatMap((f) => f.errors);
+    for (const asDirectory of [false, true]) {
+      for (const tracked of names) {
+        for (const ignored of names.filter((name) => name !== tracked)) {
+          // A loose file, or a directory without a spec.md, is an error whether or not it has a neighbour.
+          const root = fresh('specs/pay');
+          place(root, 'specs', tracked, asDirectory);
+          git(root, 'add', '-A');
+          const alone = specErrors(root);
+          assert.ok(alone.some((e) => e.startsWith('specs/note\ufffd.md')), JSON.stringify(alone));
+          ignore(root, 'specs', ignored);
+          assert.deepEqual(specErrors(root), alone);
+          place(root, 'specs', ignored, asDirectory);
+          const both = specErrors(root);
+          // Each of the two is reported by its name; what else is said about a directory depends on which one opens.
+          const byName = both.filter((e) => /is a loose file|is not a lowercase kebab-case name/.test(e));
+          assert.equal(byName.length, 2, `${ignored.toString('hex')} beside ${tracked.toString('hex')}: ${JSON.stringify(both)}`);
+          assert.deepEqual([...gitIgnoredPaths(path.join(root, 'specs'))], []);
+        }
+      }
+    }
+    // An ignored entry that has the name to itself is skipped as before, and other ignored names are untouched.
+    for (const name of names) {
+      const root = fresh('specs/pay');
+      ignore(root, 'specs', name);
+      ignore(root, 'specs', bytes('caf\u00e9.txt'));
+      place(root, 'specs', name, false);
+      place(root, 'specs', bytes('caf\u00e9.txt'), false);
+      assert.deepEqual(specErrors(root), []);
+      assert.deepEqual([...gitIgnoredPaths(path.join(root, 'specs'))].sort(), ['caf\u00e9.txt', 'note\ufffd.md']);
+    }
+    // The same text further up the path: the ignored file sits in one directory, the tracked one in its double.
+    const nested = fresh('specs/pay');
+    place(nested, 'specs', names[2], true);
+    git(nested, 'add', '-A');
+    place(nested, 'specs', names[0], true);
+    fs.appendFileSync(path.join(nested, '.git/info/exclude'), bytes('/specs/', names[0], '/file.txt\n'));
+    fs.writeFileSync(bytes(`${nested}/specs/`, names[0], '/kept.txt'), 'x\n');
+    git(nested, 'add', '-A');
+    assert.deepEqual([...gitIgnoredPaths(path.join(nested, 'specs'))], []);
+    // The repository check reads the same set.
+    const root = gitRepo();
+    place(root, 'skills/rc-setup', names[0], false);
+    git(root, 'add', '-A');
+    ignore(root, 'skills/rc-setup', names[1]);
+    place(root, 'skills/rc-setup', names[1], false);
+    assert.match(failures(root), /skills\/rc-setup\/note\ufffd\.md is not part of the system spec's tree/);
+  });
+
   test('an ignore rule cannot hide a required file from the missing-file checks', () => {
     const root = gitRepo();
     fs.rmSync(path.join(root, 'skills/rc-retro'), { recursive: true });
