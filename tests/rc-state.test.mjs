@@ -465,6 +465,73 @@ describe('init', () => {
     assert.equal(init({ ...f, runtime: near('plain r\u00fcntime') }).rev, 1, 'other characters are fine');
   });
 
+  test('--repo selects the checkout git opens, not a sibling its collapsed path names', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    // near/link/../widgets: the file system opens far/widgets, the collapsed text names f.repo.
+    fs.mkdirSync(near('far/deep'), { recursive: true });
+    fs.symlinkSync(near('far/deep'), near('link'));
+    git(near(''), 'clone', '-q', '--no-hardlinks', f.repo, near('far/widgets'));
+    const head = commitFile(near('far/widgets'), 'sub/x', 'x\n', 'only here');
+    fs.writeFileSync(path.join(near('far/widgets'), 'scratch.txt'), 'uncommitted\n');
+    const supplied = `${near('link')}/../widgets`;
+    for (const [i, repo] of [supplied, `${path.relative(process.cwd(), near('link'))}/../widgets`, `${supplied}/sub`, `${supplied}/sub/..`].entries()) {
+      const at = { ...f, repo, runtime: near(`runtime-${i}`) };
+      assert.equal(init(at).head_sha, head, repo);
+      const seen = run(at, 'reconcile').json;
+      assert.deepEqual([seen.git.head_sha, seen.git.dirty_paths], [head, 1], repo);
+      assert.equal(ok({ ...at, repo: near('far/widgets') }, 'show', '--json').rev, 1, 'the plain name finds the same task');
+      assert.match(run({ ...at, repo: f.repo }, 'show').stderr, /NO_STATE/, 'the sibling has none');
+    }
+    // Ordinary spellings, an empty one included, still select the same repository.
+    init(f);
+    fs.mkdirSync(path.join(f.repo, 'sub'));
+    for (const repo of ['', '.', './', 'sub/..', '../widgets', `${f.repo}/`, `${f.repo}/sub/../sub`]) {
+      const res = spawnSync(process.execPath, [SCRIPT, 'show', `--repo=${repo}`, '--runtime-dir', f.runtime, '--json'], { cwd: f.repo, encoding: 'utf8', env: ENV });
+      assert.equal(res.status, 0, `${repo}: ${res.stderr}`);
+      assert.equal(JSON.parse(res.stdout).head_sha, f.base, repo);
+    }
+    assert.match(run({ ...f, repo: `${near('missing')}/../widgets` }, 'show').stderr, /NOT_A_REPO/);
+  });
+
+  test('--base-sha takes a commit ID or a unique prefix of one, never a branch or tag that looks like it', () => {
+    const f = fixture();
+    const head = commitFile(f.repo, 'a.txt', 'a\n', 'second');
+    const attempt = (sha) => run(f, 'init', ...START, 'g', '--base-sha', sha);
+    const refused = (sha, code) => {
+      const res = attempt(sha);
+      assert.equal(res.status, 1, res.stdout);
+      assert.ok(res.stderr.startsWith(`rc-state: ${code}: --base-sha ${sha} `), res.stderr);
+      assert.equal(fs.existsSync(f.runtime), false, 'a rejected init creates nothing');
+    };
+    const accepted = (sha) => {
+      const res = attempt(sha);
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(ok(f, 'show', '--json').base_sha, f.base, sha);
+      fs.rmSync(f.runtime, { recursive: true });
+    };
+    const ids = git(f.repo, 'cat-file', '--batch-all-objects', '--batch-check=%(objectname)').split('\n');
+    for (const name of ['deadbeef', 'abcdef0123', 'c'.repeat(64)]) {
+      assert.equal(ids.some((id) => id.startsWith(name)), false);
+      for (const kind of ['heads', 'tags']) {
+        git(f.repo, 'update-ref', `refs/${kind}/${name}`, f.base);
+        refused(name, 'UNKNOWN_COMMIT');
+        git(f.repo, 'update-ref', '-d', `refs/${kind}/${name}`);
+      }
+    }
+    git(f.repo, 'tag', '-a', 'v1', '-m', 'release', f.base);
+    for (const rev of ['refs/tags/v1', `${f.base}^{tree}`]) refused(git(f.repo, 'rev-parse', rev), 'UNKNOWN_COMMIT');
+
+    const short = f.base.slice(0, 10);
+    accepted(f.base);
+    accepted(short);
+    git(f.repo, 'update-ref', `refs/heads/${short}`, f.base);
+    accepted(short);
+    git(f.repo, 'update-ref', `refs/heads/${short}`, head);
+    refused(short, 'AMBIGUOUS_COMMIT');
+    accepted(f.base);
+  });
+
   test('a task recorded by name only is neither adopted, hidden nor overwritten', () => {
     const f = fixture("it's/4.x");
     // Exactly what the older version wrote: the folder name and branch, and no owner.

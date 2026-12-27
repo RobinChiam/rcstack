@@ -262,8 +262,9 @@ function physicalCommonDir(repo, printed) {
 
 /** Identity of the target repository: its name, git directory, branch, HEAD, and whether the tree is dirty. */
 function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = {}) {
-  const repo = path.resolve(repoArg);
-  assertUsablePath(repo, 'repository path');
+  // As supplied: collapsing "link/.." here could select another checkout than git opens.
+  const repo = repoArg || '.';
+  assertUsablePath(path.resolve(repo), 'repository path');
   const top = runGit(repo, ['rev-parse', '--show-toplevel']);
   if (!top.ok) fail('NOT_A_REPO', `${repo} is not a git work tree`);
   const topDir = printedPath(top, 'work tree', repo);
@@ -299,9 +300,13 @@ function requireCheckedOut(id) {
 
 function resolveCommit(repo, sha, label) {
   if (!SHA.test(sha)) fail('USAGE', `${label} must be a commit SHA (7-64 lowercase hex characters)`);
-  const res = runGit(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
-  if (!res.ok) fail('UNKNOWN_COMMIT', `${label} ${sha} is not a commit in the repository`);
-  return res.stdout.trim();
+  // Look among the objects first: revision lookup alone also accepts a branch or tag of that name.
+  const commits = runGit(repo, ['rev-parse', `--disambiguate=${sha}`]).stdout.split('\n')
+    .filter((id) => id.startsWith(sha) && runGit(repo, ['cat-file', '-t', id]).stdout.trim() === 'commit');
+  if (commits.length === 0) fail('UNKNOWN_COMMIT', `${label} ${sha} is not a commit in the repository`);
+  const named = runGit(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).stdout.trim();
+  if (commits.length > 1 || named !== commits[0]) fail('AMBIGUOUS_COMMIT', `${label} ${sha} does not identify one commit; use the full commit SHA`);
+  return commits[0];
 }
 
 // ------------------------------------------------------------------------------------------
