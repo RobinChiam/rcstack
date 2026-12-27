@@ -3559,6 +3559,168 @@ describe('deterministic v2 enforcement', () => {
     assert.deepEqual(updated.receipts, ['historical']);
   });
 
+  /** Change the committed record without any check, as an older version with other rules may have written it. */
+  function recorded(f, change) {
+    const state = parseState(fs.readFileSync(stateFile(f), 'utf8'));
+    change(state.meta, state);
+    const bytes = renderState(state);
+    fs.writeFileSync(stateFile(f), bytes);
+    git(f.runtime, 'commit', '-qam', 'recorded under older rules');
+    return bytes;
+  }
+  /** An audited task in `phase`, and its integrated receipt. */
+  function audited(phase, counts = { audit_blockers: 0, audit_majors: 0 }, ...options) {
+    const f = fixture();
+    init(f, ...options);
+    let rev = 1;
+    for (const to of ['RESEARCHING', 'PLANNING', 'EXECUTING']) rev = move(f, to, rev).rev;
+    const head = commitFile(f.repo, 'x', 'change', 'work');
+    const receipt = writeReceipt(f, f.base, head, ['x'], counts);
+    rev = move(f, 'VERIFYING', rev, ...auditArgs(receipt)).rev;
+    for (const to of ['AUDITING', 'AWAITING_REVIEW', 'SHIPPED']) {
+      if (ok(f, 'show', '--json').phase === phase) break;
+      rev = move(f, to, rev).rev;
+    }
+    return { f, head, receipt, rev };
+  }
+  const selfReviewed = (meta) => { meta.audit.reviewer = 'builder 1 high'; };
+
+  test('a stored audit that the identity rules refuse now caps the task at A1 and holds it until a fresh audit', () => {
+    const { f, head, receipt, rev } = audited('AUDITING');
+    const bytes = recorded(f, selfReviewed);
+    const log = shadowLog(f);
+    assert.throws(() => parseState(bytes), (err) => err.code === 'CORRUPT_STATE', 'a new record gets no such allowance');
+
+    const why = /stored audit by builder 1 high no longer counts: reviewer "builder 1 high" overlaps contributor "builder 1"/;
+    const shown = run(f, 'show', '--json');
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stderr, why);
+    assert.deepEqual([shown.json.achieved_assurance, shown.json.historical_assurance, shown.json.audit, shown.json.degraded_single_harness], ['A1', 'A2', null, false]);
+    assert.deepEqual([shown.json.stale_evidence.achieved_assurance, shown.json.stale_evidence.audit.reviewer], ['A2', 'builder 1 high'], 'the original credit is shown apart');
+    assert.equal(shown.json.blockers.length, 1);
+    assert.match(shown.json.blockers[0], why);
+    const text = run(f, 'show');
+    assert.match(text.stdout, /^achieved_assurance: "A1"$/m);
+    assert.match(text.stdout, /^stale_evidence: .*builder 1 high/m);
+    const reconciled = run(f, 'reconcile');
+    assert.equal(reconciled.status, 0, reconciled.stderr);
+    assert.match(reconciled.stderr, why);
+    assert.equal(reconciled.json.state.achieved_assurance, 'A1');
+    assert.match(reconciled.json.state.stale_evidence.reason, /overlaps contributor/);
+    const gate = stateGate(f);
+    assert.equal(gate.json.status, 'FAIL');
+    assert.match(gate.json.reasons.join('\n'), why);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8'), bytes, 'reading rewrites nothing');
+    assert.deepEqual(shadowLog(f), log);
+
+    const step = (n, ...args) => run(f, 'transition', '--expected-rev', String(n), ...args);
+    for (const extra of [[], ['--ack-assurance-gap'], ['--resolve-blockers']]) {
+      assert.match(step(rev, '--to', 'AWAITING_REVIEW', ...extra).stderr, /OPEN_BLOCKERS: stored audit by builder 1 high/);
+    }
+    assert.match(run(f, 'close', '--expected-rev', String(rev)).stderr, /NOT_SHIPPED/);
+    const indexLock = path.join(f.runtime, '.git', 'index.lock');
+    fs.writeFileSync(indexLock, '');
+    assert.match(step(rev, '--next', 'x').stderr, /COMMIT_FAILED/);
+    fs.rmSync(indexLock);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8'), bytes, 'a failed commit restores the original bytes');
+
+    // Once written back, the record keeps the finding under the strict rules too, whatever else changes.
+    assert.equal(ok(f, 'transition', '--expected-rev', String(rev), '--resolve-blockers').achieved_assurance, 'A1');
+    assert.equal(parseState(fs.readFileSync(stateFile(f), 'utf8')).meta.stale_evidence.open, true);
+    assert.equal(ok(f, 'transition', '--expected-rev', String(rev + 1), '--admit-receipt', receipt).achieved_assurance, 'A1');
+    ok(f, 'transition', '--expected-rev', String(rev + 2), '--degraded-reason', 'no-reviewer');
+    assert.match(step(rev + 3, '--to', 'AWAITING_REVIEW', '--ack-assurance-gap').stderr, /OPEN_BLOCKERS: stored audit/);
+    // Admission is as strict as before.
+    assert.match(step(rev + 3, '--restore-review', ...auditArgs(receipt, ['builder 1'], { reviewer: 'builder 1 high' })).stderr, /RECEIPT_REJECTED/);
+    const fresh = move(f, 'AWAITING_REVIEW', rev + 3, '--restore-review', ...auditArgs(receipt));
+    assert.deepEqual([fresh.achieved_assurance, fresh.stale_evidence, fresh.head_sha], ['A2', undefined, head]);
+    assert.deepEqual(ok(f, 'show', '--json').blockers, []);
+    assert.equal(stateGate(f).json.status, 'PASS');
+    assert.equal(move(f, 'SHIPPED', fresh.rev).phase, 'SHIPPED');
+  });
+
+  test('stale evidence holds in every phase, also after new commits, and never blocks closing', () => {
+    const waiting = audited('AWAITING_REVIEW');
+    recorded(waiting.f, selfReviewed);
+    assert.match(run(waiting.f, 'transition', '--to', 'SHIPPED', '--expected-rev', String(waiting.rev)).stderr, /OPEN_BLOCKERS: stored audit/);
+    commitFile(waiting.f.repo, 'x', 'more', 'later work');
+    let rev = move(waiting.f, 'EXECUTING', waiting.rev).rev;
+    rev = move(waiting.f, 'VERIFYING', rev).rev;
+    rev = move(waiting.f, 'AUDITING', rev).rev;
+    assert.match(run(waiting.f, 'transition', '--to', 'AWAITING_REVIEW', '--ack-assurance-gap', '--expected-rev', String(rev)).stderr, /OPEN_BLOCKERS: stored audit/);
+    assert.equal(ok(waiting.f, 'close', '--expected-rev', String(rev), '--abandon').phase, 'ABANDONED');
+
+    const abandoned = audited('AUDITING');
+    recorded(abandoned.f, selfReviewed);
+    assert.equal(ok(abandoned.f, 'close', '--expected-rev', String(abandoned.rev), '--abandon').phase, 'ABANDONED');
+    const shipped = audited('SHIPPED');
+    recorded(shipped.f, selfReviewed);
+    assert.equal(ok(shipped.f, 'show', '--json').achieved_assurance, 'A1');
+    assert.equal(ok(shipped.f, 'close', '--expected-rev', String(shipped.rev)).phase, 'CLOSED');
+
+    // An adverse audit does not disappear with its reviewer.
+    const adverse = audited('AUDITING', { audit_blockers: 1, audit_majors: 0 });
+    recorded(adverse.f, selfReviewed);
+    assert.match(run(adverse.f, 'transition', '--to', 'AWAITING_REVIEW', '--ack-assurance-gap', '--expected-rev', String(adverse.rev)).stderr, /OPEN_BLOCKERS: stored audit/);
+    const kept = ok(adverse.f, 'show', '--json').stale_evidence.audit;
+    assert.deepEqual([kept.verdict, kept.audit_blockers], ['CHANGES_REQUESTED', 1]);
+
+    // A disclosed gap belonged to the old credit.
+    const gapped = audited('AUDITING', { checks_passed: ['mechanical'], audit_blockers: 0, audit_majors: 0 });
+    rev = move(gapped.f, 'AWAITING_REVIEW', gapped.rev, '--ack-assurance-gap').rev;
+    const reason = ok(gapped.f, 'show', '--json').gap.reason;
+    recorded(gapped.f, selfReviewed);
+    assert.equal(ok(gapped.f, 'show', '--json').gap, null);
+    assert.match(run(gapped.f, 'transition', '--to', 'SHIPPED', '--expected-rev', String(rev), '--accept-gap-for', gapped.head, '--gap-reason', reason).stderr, /OPEN_BLOCKERS: stored audit/);
+  });
+
+  test('a stored contributor name that is refused now neither blocks the task nor becomes its reviewer', () => {
+    const { f, receipt, rev } = audited('AUDITING');
+    recorded(f, (meta) => {
+      meta.contributors.push('Builder 1 high', 'nameless');
+      meta.audit.contributors.push('Builder 1 high', 'nameless');
+    });
+    const shown = ok(f, 'show', '--json');
+    assert.deepEqual([shown.contributors, shown.stale_evidence.refused_contributors, shown.achieved_assurance], [['builder 1'], ['Builder 1 high', 'nameless'], 'A1']);
+    const audit = (reviewer) => run(f, 'transition', '--expected-rev', String(rev), ...auditArgs(receipt, ['author 7', 'builder 1'], { reviewer }));
+    assert.match(audit('nameless 2').stderr, /REVIEWER_CONFLICT/, 'an incomplete name may be any version of it');
+    assert.equal(audit('reviewer 1').status, 0);
+    const cleared = ok(f, 'show', '--json');
+    assert.deepEqual([cleared.achieved_assurance, cleared.stale_evidence.open, cleared.blockers], ['A2', false, []]);
+
+    // Without an audit there is nothing to hold, and the name still cannot review.
+    const g = fixture();
+    const at = toExecuting(g);
+    const head = commitFile(g.repo, 'x', 'change', 'work');
+    const whole = writeReceipt(g, g.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 });
+    const next = move(g, 'VERIFYING', at, '--admit-receipt', whole, '--contributor', 'builder 1');
+    recorded(g, (meta) => { meta.contributors.push('acme / helper 3'); });
+    const open = ok(g, 'show', '--json');
+    assert.deepEqual([open.blockers, open.stale_evidence.refused_contributors, open.achieved_assurance], [[], ['acme / helper 3'], 'A1']);
+    const own = (reviewer) => run(g, 'transition', '--expected-rev', String(next.rev), ...auditArgs(whole, ['builder 1'], { reviewer }));
+    assert.match(own('helper 3').stderr, /REVIEWER_CONFLICT/);
+    assert.equal(own('reviewer 1').json?.achieved_assurance, 'A2');
+    assert.match(run(g, 'transition', '--expected-rev', String(next.rev + 1), ...auditArgs(whole, ['builder 1'], { reviewer: 'helper 3' })).stderr, /REVIEWER_CONFLICT/, 'also after a fresh audit');
+  });
+
+  test('a recorded slice finding holds the task even when its names are refused now, and broken evidence stays corrupt', () => {
+    const { f, receipt, rev } = audited('AUDITING');
+    recorded(f, (meta) => {
+      meta.achieved_assurance = 'A1';
+      meta.slice_findings = [{ ...meta.audit, reviewer: 'nameless', verdict: 'CHANGES_REQUESTED', audit_blockers: 1 }];
+    });
+    assert.match(ok(f, 'show', '--json').blockers.join(), /^audit of slice .* by nameless requested changes/);
+    assert.equal(ok(f, 'transition', '--expected-rev', String(rev), '--next', 'x').slice_findings.length, 1);
+    assert.equal(ok(f, 'transition', '--expected-rev', String(rev + 1), ...auditArgs(receipt)).slice_findings, undefined);
+    const good = fs.readFileSync(stateFile(f), 'utf8');
+    for (const change of [(m) => { m.audit = 'x'; }, (m) => { m.audit = { ...m.audit, reviewer: 7 }; }, (m) => { m.contributors = [1]; }, (m) => { m.audit = null; },
+      (m) => { m.stale_evidence = {}; }, (m) => { m.stale_evidence = { open: true, reason: 'r', achieved_assurance: 'A2', audit: m.audit, refused_contributors: [] }; }]) {
+      const state = parseState(good);
+      change(state.meta);
+      assert.throws(() => parseState(renderState(state), { stored: true }), (err) => err.code === 'CORRUPT_STATE', String(change));
+    }
+  });
+
   test('gap acceptance requires the exact disclosure and never increases assurance', () => {
     const f = fixture();
     const rev = toExecuting(f);

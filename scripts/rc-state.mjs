@@ -41,7 +41,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
-import { evaluateReceipt, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject } from './rc-receipt.mjs';
+import { evaluateReceipt, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
   'TRIAGE',
@@ -91,9 +91,10 @@ const META_FIELDS = Object.freeze([
 ]);
 /**
  * Present only while they carry information: where BLOCKED returns to, the pre-escalation tier, and
- * the slice audits that requested changes or left Majors open at the recorded head.
+ * the slice audits that requested changes or left Majors open at the recorded head, and stored
+ * evidence that today's rules no longer accept.
  */
-const OPTIONAL_META = Object.freeze(['blocked_from', 'escalated_from_tier', 'slice_findings']);
+const OPTIONAL_META = Object.freeze(['blocked_from', 'escalated_from_tier', 'slice_findings', 'stale_evidence']);
 const BODY_HEADINGS = Object.freeze(['## Active Goal', '## Admitted Receipts', '## Next Step', '## Open Blockers']);
 const NONE = '_None._';
 /** Labels the one entry a transition to BLOCKED adds. It means nothing in any other phase. */
@@ -382,6 +383,8 @@ function normalizeLoadedState(state) {
 // Reads project v1 into an effective view. Only a successful transition commits that view.
 const STRUCTURED = ['contributors', 'audit', 'gap'];
 const DEGRADATION = ['single-harness', 'no-reviewer', 'legacy-unknown'];
+/** Optional fields that hold JSON too. Version 1 never had them. */
+const OPTIONAL_STRUCTURED = ['slice_findings', 'stale_evidence'];
 const evidenceFields = ['degraded_single_harness', 'degraded_reason', 'historical_assurance',
   'overridden', ...STRUCTURED];
 
@@ -397,15 +400,22 @@ function capped(level) {
 
 function evidenceSummary(meta) {
   const out = Object.fromEntries(evidenceFields.map((k) => [k, meta[k]]));
-  if (meta.slice_findings) out.slice_findings = meta.slice_findings;
+  for (const k of OPTIONAL_STRUCTURED) if (meta[k]) out[k] = meta[k];
   return out;
 }
 
-/** Slice audits that hold the task, as open blockers; Tier 3 allows no open Major. They are derived, so no flag can resolve them. */
-function sliceBlockers(meta) {
+/** Why a stored audit stopped counting, naming its reviewer, or null while there is no such audit. */
+function staleAudit(meta) {
+  const stale = meta.stale_evidence;
+  return stale?.open ? `stored audit by ${stale.audit.reviewer} no longer counts: ${stale.reason}` : null;
+}
+
+/** Audits that hold the task, as open blockers; Tier 3 allows no open Major. They are derived, so no flag can resolve them. */
+function auditBlockers(meta) {
+  const stale = staleAudit(meta);
   const holding = (meta.slice_findings ?? []).filter((a) => a.verdict === 'CHANGES_REQUESTED' || meta.risk_tier === 3);
-  return holding.map((a) => `audit of slice ${a.base_sha.slice(0, 12)}..${a.head_sha.slice(0, 12)} by ${a.reviewer} ${a.verdict === 'CHANGES_REQUESTED' ? 'requested changes' : 'left Majors open'} ` +
-    `(${a.audit_blockers} Blocker(s), ${a.audit_majors} Major(s)); only a fresh audit of the whole task or a new commit clears it`);
+  return [...(stale ? [`${stale}; only a fresh audit of the whole task clears it`] : []), ...holding.map((a) => `audit of slice ${a.base_sha.slice(0, 12)}..${a.head_sha.slice(0, 12)} by ${a.reviewer} ${a.verdict === 'CHANGES_REQUESTED' ? 'requested changes' : 'left Majors open'} ` +
+    `(${a.audit_blockers} Blocker(s), ${a.audit_majors} Major(s)); only a fresh audit of the whole task or a new commit clears it`)];
 }
 
 function migrate(meta) {
@@ -417,14 +427,84 @@ function migrate(meta) {
   return true;
 }
 
-function validateEvidence(m, bad) {
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isNames = (v) => Array.isArray(v) && v.every((name) => typeof name === 'string');
+
+/**
+ * The shape of a recorded slice audit. Its names were judged when it was admitted, and it can only
+ * hold a task back, so a later identity rule does not cancel it.
+ */
+function isFinding(a) {
+  return isPlainObject(a) && AUDIT_FIELDS.every((k) => Object.hasOwn(a, k)) && Object.keys(a).length === AUDIT_FIELDS.length &&
+    a.schema_version === 1 && [a.base_sha, a.head_sha].every((sha) => typeof sha === 'string' && FULL_SHA.test(sha)) &&
+    a.verified_head === a.head_sha && a.fresh_context === true && typeof a.cross_family === 'boolean' &&
+    typeof a.reviewer === 'string' && isNames(a.contributors) && a.contributors.length > 0 &&
+    AUDIT_VERDICTS.includes(a.verdict) && [a.audit_blockers, a.audit_majors].every((n) => Number.isSafeInteger(n) && n >= 0) &&
+    (a.verdict === 'APPROVE' ? a.audit_blockers === 0 : a.audit_blockers + a.audit_majors > 0);
+}
+
+/** Why the stored audit is not acceptable evidence for this task, or null when it is. */
+function auditProblem(m) {
+  const a = m.audit;
+  if (a === null) return null;
+  const { errors } = validateAuditObject(a);
+  if (errors.length) return errors.join('; ');
+  if (m.degraded_single_harness) return 'the task is marked as degraded';
+  if (a.base_sha !== m.base_sha || a.head_sha !== m.head_sha) return 'it covers another range than the task';
+  const overlap = m.contributors.find((c) => contributorConflict(c, a.reviewer));
+  if (overlap !== undefined) return `reviewer "${a.reviewer}" overlaps contributor "${overlap}" (reviewer != builder)`;
+  if (a.contributors.length !== m.contributors.length ||
+      !m.contributors.every((c) => a.contributors.some((x) => sameContributor(c, x)))) return 'its contributors are not those of the task';
+  return null;
+}
+
+/**
+ * The rules for evidence can be tightened after it was recorded. What they refuse now earns nothing,
+ * but it does not make the task unreadable: the audit is set aside and holds the task until a fresh
+ * one is admitted, and refused contributor names stay on record so none of them can become the reviewer.
+ */
+function setAsideStaleEvidence(m) {
+  const kept = [];
+  const refused = [];
+  let reason = null;
+  for (const c of m.contributors) {
+    try {
+      validateContributors([...kept, c]);
+      kept.push(c);
+    } catch (err) {
+      refused.push(c);
+      reason ??= err.message;
+    }
+  }
+  reason = auditProblem(m) ?? reason;
+  if (reason === null) return;
+  const old = m.stale_evidence;
+  const audit = m.audit ?? old?.audit ?? null;
+  m.stale_evidence = {
+    open: m.audit !== null || old?.open === true,
+    reason: m.audit === null && old?.open ? old.reason : reason,
+    achieved_assurance: m.audit === null && old ? old.achieved_assurance : m.achieved_assurance,
+    audit,
+    refused_contributors: [...new Set([...(old?.refused_contributors ?? []), ...refused])],
+  };
+  m.contributors = kept;
+  if (m.audit === null) return;
+  m.audit = null;
+  m.historical_assurance ??= m.achieved_assurance;
+  m.achieved_assurance = capped(m.achieved_assurance);
+  // Nothing about a task that shipped can change any more, so its accepted gap stays on record.
+  if (m.phase !== 'SHIPPED') m.gap = null;
+}
+
+/** `stored`: the record was committed earlier, perhaps under older rules. A new record gets no such allowance. */
+function validateEvidence(m, bad, stored) {
   try {
-    for (const k of [...STRUCTURED, ...(m.slice_findings === undefined ? [] : ['slice_findings'])]) {
+    for (const k of [...STRUCTURED, ...OPTIONAL_STRUCTURED.filter((name) => m[name] !== undefined)]) {
       if (typeof m[k] !== 'string') bad('expected a JSON string for ' + k);
       m[k] = JSON.parse(m[k]);
     }
-    if (!Array.isArray(m.contributors)) bad('invalid contributors');
-    if (m.contributors.length) validateContributors(m.contributors);
+    if (!isNames(m.contributors)) bad('invalid contributors');
+    if (m.contributors.length && !stored) validateContributors(m.contributors);
   } catch (err) {
     bad('invalid evidence: ' + err.message);
   }
@@ -432,16 +512,15 @@ function validateEvidence(m, bad) {
   if (m.degraded_reason !== null && !DEGRADATION.includes(m.degraded_reason)) bad('invalid degraded reason');
   if (m.degraded_single_harness !== (m.degraded_reason !== null)) bad('inconsistent degradation');
   const a = m.audit;
-  if (a !== null) {
-    if (validateAuditObject(a).errors.length || m.degraded_single_harness ||
-        a.base_sha !== m.base_sha || a.head_sha !== m.head_sha ||
-        a.contributors.length !== m.contributors.length ||
-        !m.contributors.every(c => a.contributors.some(x => sameContributor(c, x))) ||
-        m.contributors.some(c => contributorConflict(c, a.reviewer))) bad('invalid stored audit');
-  }
+  if (a !== null && (!isPlainObject(a) || typeof a.reviewer !== 'string' || (!stored && auditProblem(m) !== null))) bad('invalid stored audit');
+  const stale = m.stale_evidence;
+  if (stale !== undefined && !(isPlainObject(stale) && typeof stale.open === 'boolean' && typeof stale.reason === 'string' &&
+      ASSURANCE_LEVELS.includes(stale.achieved_assurance) && isNames(stale.refused_contributors) &&
+      (stale.audit === null ? !stale.open : isPlainObject(stale.audit) && typeof stale.audit.reviewer === 'string') &&
+      !(stale.open && (a !== null || rank(m.achieved_assurance) >= 2)))) bad('invalid stale evidence');
   const findings = m.slice_findings;
   if (findings !== undefined && (!Array.isArray(findings) || findings.length === 0 || m.achieved_assurance === 'A3' ||
-      findings.some(x => validateAuditObject(x).errors.length || x.head_sha !== m.head_sha ||
+      findings.some(x => !isFinding(x) || x.head_sha !== m.head_sha ||
         (x.verdict === 'CHANGES_REQUESTED' ? rank(m.achieved_assurance) >= 2 : !x.audit_majors)))) bad('invalid slice findings');
   if (rank(m.achieved_assurance) >= 2 && (!a || a.verdict !== 'APPROVE' || a.audit_blockers !== 0)) bad('missing independent approval');
   if (m.achieved_assurance === 'A3' && (a.cross_family !== true || a.audit_majors !== 0)) bad('missing hardened approval');
@@ -451,6 +530,14 @@ function validateEvidence(m, bad) {
       m.phase !== (m.overridden ? 'SHIPPED' : 'AWAITING_REVIEW') ||
       m.gap.status !== (m.overridden ? 'accepted' : 'disclosed') ||
       !matchesGap(m, m.gap))) bad('stale gap');
+  if (stored) setAsideStaleEvidence(m);
+}
+
+/** A refused name may be incomplete, so it matches whenever one of the two names holds every word and number of the other. */
+function refusedNameMatches(name, reviewer) {
+  const parts = (text) => text.normalize('NFKC').toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
+  const within = (a, b) => a.length > 0 && a.every((part) => b.includes(part));
+  return contributorConflict(name, reviewer) || within(parts(name), parts(reviewer)) || within(parts(reviewer), parts(name));
 }
 
 function updateEvidence(m, admission, integrated, head, flags) {
@@ -484,6 +571,10 @@ function updateEvidence(m, admission, integrated, head, flags) {
   if (integrated && admission.audit && m.contributors.some(c => contributorConflict(c, admission.audit.reviewer))) {
     fail('REVIEWER_CONFLICT', 'reviewer contributed to this task');
   }
+  const refused = m.stale_evidence?.refused_contributors ?? [];
+  if (integrated && admission.audit && refused.some((c) => refusedNameMatches(c, admission.audit.reviewer))) {
+    fail('REVIEWER_CONFLICT', 'reviewer contributed to this task under a name that is no longer accepted');
+  }
   if (integrated && admission.audit && !m.contributors.every(c => roster.some(x => sameContributor(c, x)))) {
     fail('MISSING_CONTRIBUTOR', 'integrated audit omits a known contributor');
   }
@@ -497,7 +588,11 @@ function updateEvidence(m, admission, integrated, head, flags) {
   if (integrated) {
     m.audit = admission.audit;
     m.achieved_assurance = admission.assurance;
-    if (admission.audit) delete m.slice_findings;
+    if (admission.audit) {
+      delete m.slice_findings;
+      if (refused.length) m.stale_evidence.open = false;
+      else delete m.stale_evidence;
+    }
   } else if (admission.audit && admission.head_sha === head) {
     // A slice earns no credit, but what it found at this head is part of the whole task.
     const adverse = admission.audit.verdict === 'CHANGES_REQUESTED';
@@ -534,7 +629,7 @@ function reviewGate(m, state, id, flags) {
   if (to !== 'AWAITING_REVIEW' && to !== 'SHIPPED') return '';
   if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
   if (state.blockers.length) fail('OPEN_BLOCKERS', state.blockers.length + ' open blocker(s) remain');
-  const held = sliceBlockers(m);
+  const held = auditBlockers(m);
   if (held.length) fail('OPEN_BLOCKERS', held.join('; '));
   if (m.audit && (m.audit.audit_blockers || m.audit.verdict !== 'APPROVE' ||
       (m.risk_tier === 3 && m.audit.audit_majors))) fail('OPEN_BLOCKERS', 'ASSURANCE_GAP: audit findings prevent approval');
@@ -562,14 +657,14 @@ function reviewGate(m, state, id, flags) {
   fail('ASSURANCE_GAP', 'achieved ' + m.achieved_assurance + ' is below the required ' + m.required_assurance);
 }
 
-function validateMeta(meta) {
+function validateMeta(meta, stored) {
   const bad = (msg) => fail('CORRUPT_STATE', `state file frontmatter: ${msg}`);
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) bad('not a mapping');
   if (![1, 2].includes(meta.schema_version)) bad(`unsupported schema_version ${JSON.stringify(meta.schema_version)} (expected 1 or 2)`);
   const fields = meta.schema_version === 1 ? META_FIELDS : [...META_FIELDS, ...evidenceFields];
   for (const key of fields) if (!Object.hasOwn(meta, key)) bad(`missing "${key}"`);
   for (const key of Object.keys(meta)) {
-    if (!fields.includes(key) && (!OPTIONAL_META.includes(key) || (key === 'slice_findings' && meta.schema_version === 1))) bad(`unknown key "${key}"`);
+    if (!fields.includes(key) && (!OPTIONAL_META.includes(key) || (OPTIONAL_STRUCTURED.includes(key) && meta.schema_version === 1))) bad(`unknown key "${key}"`);
   }
   const int = (key, min, max = Number.MAX_SAFE_INTEGER) => {
     if (!Number.isInteger(meta[key]) || meta[key] < min || meta[key] > max) bad(`"${key}" must be an integer in ${min}..${max}`);
@@ -596,11 +691,12 @@ function validateMeta(meta) {
   } else if (meta.blocked_from !== undefined) {
     bad('"blocked_from" is only valid while the phase is BLOCKED');
   }
-  if (meta.schema_version === 2) validateEvidence(meta, bad);
+  if (meta.schema_version === 2) validateEvidence(meta, bad, stored);
   if (meta.escalated_from_tier !== undefined) int('escalated_from_tier', 0, 3);
 }
 
-export function parseState(text) {
+/** `stored` is for a record read back from history: evidence that newer rules refuse is set aside, not an error. */
+export function parseState(text, { stored = false } = {}) {
   const parts = splitFrontmatter(text);
   if (!parts) fail('CORRUPT_STATE', 'state file has no frontmatter');
   let meta;
@@ -609,7 +705,7 @@ export function parseState(text) {
   } catch (err) {
     fail('CORRUPT_STATE', `state file frontmatter: ${err.message}`);
   }
-  validateMeta(meta);
+  validateMeta(meta, stored);
   const lines = parts.body.split('\n');
   const at = BODY_HEADINGS.map((h) => lines.indexOf(h));
   if (at.some((v, i) => v === -1 || (i > 0 && v <= at[i - 1]))) {
@@ -629,7 +725,7 @@ export function renderState(state) {
   const out = ['---'];
   for (const key of [...META_FIELDS, ...OPTIONAL_META, ...evidenceFields]) {
     if (meta[key] === undefined) continue;
-    const value = STRUCTURED.includes(key) || key === 'slice_findings' ? JSON.stringify(meta[key]) : meta[key];
+    const value = STRUCTURED.includes(key) || OPTIONAL_STRUCTURED.includes(key) ? JSON.stringify(meta[key]) : meta[key];
     out.push(`${key}: ${JSON.stringify(value)}`);
   }
   const list = (entries) => (entries.length > 0 ? entries.map((e) => `- ${e}`) : [NONE]);
@@ -1054,13 +1150,13 @@ function loadState(ctx) {
     if (old) refuseLegacy(ctx, old);
     return null;
   }
-  const state = parseState(committed);
+  const state = parseState(committed, { stored: true });
   // An owned path proves the repository, whose worktrees may carry different folder names.
   if ((ctx.legacy === null && state.meta.repo !== ctx.id.name) || state.meta.branch !== ctx.id.branch) {
     fail('SLUG_COLLISION', `${ctx.rel} belongs to ${state.meta.repo}/${state.meta.branch}, not ${ctx.id.name}/${ctx.id.branch}`);
   }
   const migrated = migrate(state.meta);
-  const normalized = normalizeLoadedState(state) || migrated;
+  const normalized = normalizeLoadedState(state) || migrated || state.meta.stale_evidence !== undefined;
   return { state, text: normalized ? renderState(state) : committed, committedText: committed };
 }
 
@@ -1366,8 +1462,10 @@ function cmdTransition(flags) {
 function cmdShow(flags) {
   const ctx = context(flags);
   const { state, text } = requireState(ctx);
+  const stale = staleAudit(state.meta);
+  if (stale) note(`${stale}; effective assurance is ${state.meta.achieved_assurance}`);
   if (flags['--json']) {
-    console.log(JSON.stringify({ ...state.meta, goal: state.goal, receipts: state.receipts, next: state.next, blockers: [...state.blockers, ...sliceBlockers(state.meta)] }, null, 2));
+    console.log(JSON.stringify({ ...state.meta, goal: state.goal, receipts: state.receipts, next: state.next, blockers: [...state.blockers, ...auditBlockers(state.meta)] }, null, 2));
   } else {
     process.stdout.write(text);
   }
@@ -1383,6 +1481,8 @@ function cmdReconcile(flags) {
     return 0;
   }
   const meta = loaded.state.meta;
+  const stale = staleAudit(meta);
+  if (stale) note(`${stale}; effective assurance is ${meta.achieved_assurance}`);
   const drift = [];
   const isAncestor = (a, b) => runGit(ctx.id.top, ['merge-base', '--is-ancestor', a, b]).ok;
   if (meta.head_sha !== ctx.id.head) {
