@@ -1064,6 +1064,146 @@ describe('release packaging and standalone installer', () => {
     assert.notEqual(res.status, 0);
     assert.deepEqual(snapshot(repo), before, 'nothing is written into the source');
   });
+
+
+  /**
+   * Shims that run `body` once, when the builder moves an asset (by mv or by node) to a final name that
+   * matches `asset`. "$tool" is the mover; moves into the builder's own staging directory do not count.
+   */
+  function moveShims(asset, body) {
+    const once = path.join(freshDir('once'), 'fired');
+    const hook = (tool) => `tool=${tool}
+for last in "$@"; do :; done
+case "$tool $*" in mv\\ *|*renameSync*)
+  case "$last" in
+    *.rcstack-release*) ;;
+    */${asset}) if [ ! -e '${once}' ]; then : >'${once}'; ${body}
+      fi ;;
+  esac ;;
+esac`;
+    return { PATH: toolShims({ mv: hook('mv'), node: hook('node') }), once };
+  }
+
+  function contents(dir) {
+    return fs.readdirSync(dir).sort().map((name) => {
+      const file = path.join(dir, name);
+      const st = fs.lstatSync(file);
+      return [name, st.mode, st.isFile() ? sha256File(file) : null];
+    });
+  }
+
+  function twoReleases() {
+    const first = createTaggedRepo(TAG).repo;
+    const second = createTaggedRepo(TAG, (dir) => fs.appendFileSync(path.join(dir, 'README.md'), '\nsecond\n')).repo;
+    return [first, second];
+  }
+
+  test('build-release.sh leaves one matching pair when another build publishes at the same time', () => {
+    const [first, second] = twoReleases();
+    const outDir = freshDir('overlap-out');
+    const log = path.join(freshDir('overlap-log'), 'second.log');
+    const builder = path.join(ROOT, 'adapters/build-release.sh');
+    const { PATH, once } = moveShims(ASSETS[0], `"$tool" "$@" || exit 1
+      bash '${builder}' --tag ${TAG} --out-dir '${outDir}' --source-repo '${second}' >'${log}' 2>&1; echo "second exit $?" >>'${log}'
+      exit 0`);
+    const res = buildRelease(first, outDir, { PATH });
+    assert.equal(res.status, 0, res.out);
+    assert.ok(fs.existsSync(once), 'the second build ran between the two moves');
+    assertPair(outDir);
+    assert.match(fs.readFileSync(log, 'utf8'), /another build is publishing[^]*second exit 1/);
+  });
+
+  test('build-release.sh restores the prior pair when the second move fails', () => {
+    const [first, second] = twoReleases();
+    const outDir = freshDir('second-move-out');
+    assert.equal(buildRelease(first, outDir).status, 0);
+    const before = contents(outDir);
+    const { PATH, once } = moveShims('install.sh', 'exit 1');
+    const res = buildRelease(second, outDir, { PATH });
+    assert.ok(fs.existsSync(once), 'the second move was attempted');
+    assert.notEqual(res.status, 0);
+    assert.deepEqual(contents(outDir), before);
+
+    const empty = freshDir('second-move-empty');
+    assert.notEqual(buildRelease(second, empty, { PATH: moveShims('install.sh', 'exit 1').PATH }).status, 0);
+    assert.deepEqual(snapshot(empty), [], 'no partial pair without a prior one');
+  });
+
+  test('build-release.sh restores the prior pair when interrupted or when the published bytes differ', () => {
+    const [first, second] = twoReleases();
+    const outDir = freshDir('interrupt-out');
+    assert.equal(buildRelease(first, outDir).status, 0);
+    const before = contents(outDir);
+    for (const [signal, status] of [['INT', 130], ['TERM', 143], ['HUP', 129]]) {
+      for (const asset of ASSETS) {
+        const res = buildRelease(second, outDir, { PATH: moveShims(asset, `kill -${signal} "$PPID"`).PATH });
+        assert.equal(res.status, status, `${signal} at ${asset}: ${res.out}`);
+        assert.deepEqual(contents(outDir), before, `${signal} at ${asset}`);
+      }
+    }
+    const altered = buildRelease(second, outDir, {
+      PATH: moveShims('install.sh', `"$tool" "$@"; echo altered >>'${path.join(outDir, ASSETS[0])}'; exit 0`).PATH,
+    });
+    assert.notEqual(altered.status, 0);
+    assert.match(altered.stderr, /published assets do not match/);
+    assert.deepEqual(contents(outDir), before);
+  });
+
+  test('build-release.sh keeps the prior pair and blocks later builds when it cannot restore', () => {
+    const [first, second] = twoReleases();
+    const outDir = freshDir('stuck-out');
+    assert.equal(buildRelease(first, outDir).status, 0);
+    const digests = ASSETS.map((name) => sha256File(path.join(outDir, name)));
+    // From the second move on, every rename fails, including those of the restore.
+    const { PATH, once } = moveShims('install.sh', 'exit 1');
+    const node = path.join(PATH.split(':')[0], 'node');
+    const script = fs.readFileSync(node, 'utf8');
+    fs.writeFileSync(node, script.replace('tool=node', `tool=node\ncase "$*" in *renameSync*) [ ! -e '${once}' ] || exit 1 ;; esac`));
+    const res = buildRelease(second, outDir, { PATH });
+    assert.notEqual(res.status, 0);
+    const kept = /prior assets are in (.+\/prior)$/m.exec(res.stderr)?.[1];
+    assert.ok(kept, res.stderr);
+    assert.deepEqual(ASSETS.map((name) => sha256File(path.join(kept, name))), digests);
+    assert.equal(fs.existsSync(path.join(outDir, 'install.sh')), false, 'no installer without its archive');
+    const stuck = snapshot(outDir);
+    const next = buildRelease(second, outDir);
+    assert.notEqual(next.status, 0);
+    assert.match(next.stderr, /another build is publishing/);
+    assert.deepEqual(snapshot(outDir), stuck);
+  });
+
+  test('build-release.sh never leaves an installer beside another archive when it is killed', () => {
+    const [first, second] = twoReleases();
+    for (const asset of ASSETS) {
+      const outDir = freshDir('killed-out');
+      assert.equal(buildRelease(first, outDir).status, 0);
+      const digest = sha256File(path.join(outDir, ASSETS[0]));
+      const { PATH, once } = moveShims(asset, 'kill -KILL "$PPID"');
+      const res = buildRelease(second, outDir, { PATH, TMPDIR: freshDir('killed-tmp') });
+      assert.ok(fs.existsSync(once), asset);
+      assert.equal(res.status, null, 'the builder was killed');
+      if (fs.existsSync(path.join(outDir, 'install.sh'))) {
+        const pin = `ARCHIVE_SHA256="${sha256File(path.join(outDir, ASSETS[0]))}"`;
+        assert.ok(fs.readFileSync(path.join(outDir, 'install.sh'), 'utf8').includes(pin), asset);
+      }
+      const stage = fs.readdirSync(outDir).find((name) => /^\.rcstack-release\.(?!lock$)/.test(name));
+      assert.equal(sha256File(path.join(outDir, stage, 'prior', ASSETS[0])), digest, 'the prior archive can be recovered');
+      assert.match(buildRelease(second, outDir).stderr, /or one was killed there/);
+    }
+  });
+
+  test('build-release.sh keeps pairs whole under truly parallel builds', () => {
+    const [first, second] = twoReleases();
+    const outDir = freshDir('parallel-out');
+    const script = `for repo in "$2" "$3" "$2" "$3"; do bash "$0" --tag ${TAG} --out-dir "$1" --source-repo "$repo" & pids="$pids $!"; done
+ok=0; for pid in $pids; do if wait "$pid"; then ok=$((ok + 1)); fi; done; [ "$ok" -ge 1 ]`;
+    const res = spawnSync('bash', ['-c', script, path.join(ROOT, 'adapters/build-release.sh'), outDir, first, second], {
+      encoding: 'utf8',
+      env: gitEnv(),
+    });
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+    assertPair(outDir);
+  });
 });
 
 describe('refusals', () => {

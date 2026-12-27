@@ -128,7 +128,7 @@ case "$OUT_PHYSICAL/" in
 esac
 
 # ---------------------------------------------------------------------------- preflight
-for tool in git node tar gzip chmod cp rm mkdir mktemp find sed bash tr; do
+for tool in git node tar gzip chmod cp rm mkdir rmdir mktemp find sed bash tr; do
   command -v "$tool" >/dev/null 2>&1 || die "required command not found: $tool"
 done
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' ||
@@ -237,9 +237,37 @@ done
 # ---------------------------------------------------------------------------- private temp workspace
 WORKDIR=""
 OUT_STAGE=""
+OUT_LOCK="./.rcstack-release.lock"
+out_locked=0
+publishing=0
+
+present() { [ -e "$1" ] || [ -L "$1" ]; }
+
+# Undo a publication from whatever state it stopped in. A staged file that is gone has been published. The
+# old installer returns last, so an installer never stands beside an archive it does not pin.
+restore_prior_pair() {
+  local name
+  for name in install.sh "$ARCHIVE_NAME"; do
+    present "$OUT_STAGE/new/$name" || rename_entry "./$name" "$OUT_STAGE/new/$name" || return 1
+  done
+  for name in "$ARCHIVE_NAME" install.sh; do
+    ! present "$OUT_STAGE/prior/$name" || rename_entry "$OUT_STAGE/prior/$name" "./$name" || return 1
+  done
+}
+
 cleanup() {
+  trap '' INT TERM HUP
+  if [ "$publishing" = 1 ] && ! restore_prior_pair; then
+    printf 'build-release: error: could not undo the publication; any prior assets are in %s\n' \
+      "$(pwd -P)/${OUT_STAGE#./}/prior" >&2
+    OUT_STAGE="" # keep it, and keep the lock, until someone has recovered the files
+    out_locked=0
+  fi
   if [ -n "$OUT_STAGE" ]; then
     rm -rf "$OUT_STAGE" || true
+  fi
+  if [ "$out_locked" = 1 ]; then
+    rmdir "$OUT_LOCK" || true
   fi
   if [ -n "$WORKDIR" ] && [ -d "$WORKDIR" ]; then
     chmod -R u+w "$WORKDIR" 2>/dev/null || true
@@ -247,8 +275,12 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+trap_signals
 
 old_umask="$(umask)"
 umask 077
@@ -365,20 +397,52 @@ fi
 
 # ---------------------------------------------------------------------------- 4. write release outputs
 enter_out_dir
+# One publisher per directory. Ignore signals for this one step, so that a lock is never left unrecorded.
+trap '' INT TERM HUP
+if mkdir "$OUT_LOCK" 2>/dev/null; then out_locked=1; fi
+trap_signals
+if [ "$out_locked" != 1 ]; then
+  present "$OUT_LOCK" || die "cannot write to --out-dir: $OUT_DIR"
+  die "another build is publishing to $OUT_DIR, or one was killed there. If none is running, recover any prior assets from $OUT_DIR/.rcstack-release.*/prior, then remove $OUT_DIR/${OUT_LOCK#./}"
+fi
+
 # A new private directory on the output filesystem: no name in it can already exist or be a link.
 OUT_STAGE="$(mktemp -d "./.rcstack-release.XXXXXX")"
-cp "$archive_tmp" "$OUT_STAGE/$ARCHIVE_NAME"
-chmod 644 "$OUT_STAGE/$ARCHIVE_NAME"
-cp "$script_tmp" "$OUT_STAGE/install.sh"
-chmod 755 "$OUT_STAGE/install.sh"
-for name in "$ARCHIVE_NAME" install.sh; do
-  { [ -f "$OUT_STAGE/$name" ] && [ ! -L "$OUT_STAGE/$name" ]; } || die "staged asset is not a regular file: $name"
-done
+mkdir "$OUT_STAGE/new" "$OUT_STAGE/prior"
+cp "$archive_tmp" "$OUT_STAGE/new/$ARCHIVE_NAME"
+chmod 644 "$OUT_STAGE/new/$ARCHIVE_NAME"
+cp "$script_tmp" "$OUT_STAGE/new/install.sh"
+chmod 755 "$OUT_STAGE/new/install.sh"
+script_sha256="$(sha256_file "$script_tmp" | tr '[:upper:]' '[:lower:]')"
+
+# The pair in directory $1 is two regular files with the bytes that were built and validated.
+is_built_pair() {
+  local name
+  for name in "$ARCHIVE_NAME" install.sh; do
+    { [ -f "$1/$name" ] && [ ! -L "$1/$name" ]; } || return 1
+  done
+  [ "$(sha256_file "$1/$ARCHIVE_NAME" | tr '[:upper:]' '[:lower:]')" = "$archive_sha256" ] &&
+    [ "$(sha256_file "$1/install.sh" | tr '[:upper:]' '[:lower:]')" = "$script_sha256" ]
+}
+is_built_pair "$OUT_STAGE/new" || die "staged assets do not match the build"
 check_asset_slot "./$ARCHIVE_NAME"
 check_asset_slot ./install.sh
 check_out_dir
-rename_entry "$OUT_STAGE/$ARCHIVE_NAME" "./$ARCHIVE_NAME"
-rename_entry "$OUT_STAGE/install.sh" ./install.sh
+
+# The old installer leaves first and the new one arrives last, so at no moment, even after a kill, does an
+# installer stand beside an archive it does not pin. Until publishing is 0 again, cleanup restores the prior pair.
+publishing=1
+for name in install.sh "$ARCHIVE_NAME"; do
+  if present "./$name"; then
+    rename_entry "./$name" "$OUT_STAGE/prior/$name"
+    check_asset_slot "$OUT_STAGE/prior/$name"
+  fi
+done
+rename_entry "$OUT_STAGE/new/$ARCHIVE_NAME" "./$ARCHIVE_NAME"
+rename_entry "$OUT_STAGE/new/install.sh" ./install.sh
+is_built_pair . || die "published assets do not match the build"
+check_out_dir
+publishing=0
 
 say "build-release: OK"
 say "  tag:      $TAG"
