@@ -2043,3 +2043,195 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** A profile is invalid when Tier 2 or Tier 3 sets any of the seven gate flags to anything but `true`, or when Tier 1 does so for `require_verify` (DEC-158). This adds `require_spec`, `require_review_map` and `log_telemetry` to the four gates already held. The rule covers consolidated and legacy files, in `--profile` mode and in full validation. Tier 0 has no required gate, and a profile may switch any gate on for a lower tier.
 - **Rejected Alternative:** Pinning exact values per tier would also refuse a stricter profile. Holding only the gates behind A2 and A3 evidence lets a machine-local file drop the spec, the Review Map or the telemetry row that the tier promises.
 - **Guardrail:** `tests/verify.test.mjs` lowers every required gate at every tier in both formats and raises every optional one, against a table written out in the test.
+
+## DEC-104 — Task identity reads the full branch ref
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` reads the checked-out branch as the full symbolic ref of `HEAD` and removes only the literal `refs/heads/` prefix. No tag, remote-tracking ref or other ref with the same short name can change which task a checkout finds. A `HEAD` outside `refs/heads/` counts as detached. A task that an older version filed under `heads/<name>` while such a tag existed is not moved; an explicit `--branch heads/<name>` still shows or closes it.
+- **Rejected Alternative:** Keeping git's short form and stripping a leading `heads/`, which would merge a branch that is really named `heads/<name>` with the branch `<name>`.
+- **Guardrail:** `tests/rc-state.test.mjs` adds a same-named tag, a `heads/<branch>` tag, a remote-tracking ref and other refs to a blocked Tier 3 task on plain and slashed branches, and requires unchanged `show`, `reconcile` and gate output and a refused second `init`.
+
+## DEC-105 — An unreadable runtime is an error, never an idle repository
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` reports no active task only when the runtime path does not exist, holds no `.git`, or holds a shadow repository that provably never had a commit (unborn `HEAD`, no ref, no commit object), or when a readable history has no record for the branch. A missing or damaged commit or ref, a permission error, a regular file in the path, a link loop or a dangling link is `GIT_FAILED` with exit 1 and names the runtime. This applies to every command, before any file is written, renamed or set aside. A first commit interrupted between its object and its ref is also refused, because it cannot be told from a lost ref.
+- **Rejected Alternative:** Treating any failed lookup of `HEAD` or of the runtime directory as an empty history, or accepting a missing ref as proof that nothing was ever committed.
+- **Guardrail:** `tests/rc-state.test.mjs` damages the commit, the ref and `HEAD`, and makes the runtime unusable, then requires a refusal from all five commands and the state gate, an untouched task file and the original task after repair. Absent, empty and unborn runtimes stay idle.
+
+## DEC-106 — Publish only complete task state records
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` counts the bytes each write stores and continues until the whole UTF-8 record is in the temporary file. Only then is it synced, renamed into place and committed. A write that stores nothing or fails removes the temporary file and stops with `WRITE_FAILED` and exit 1, before the shadow history, the revision or any counter changes.
+- **Rejected Alternative:** Ignoring the returned byte count, or detecting a truncated record only when it is next read, when an open blocker at the end of the record is already gone.
+- **Guardrail:** `tests/rc-state.test.mjs` simulates partial, empty and failing writes and requires the previous record, its blocker and the shadow history to be unchanged, no partial file left behind, and a slow but complete write to store every byte.
+
+## DEC-107 — Task state belongs to one local repository
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** By default `scripts/rc-state.mjs` files a task under `state/<folder-slug>@<digest>/<branch-slug>.md`, where the digest is the SHA-256 of the physical path of the repository's shared git directory. All linked worktrees share it, and two clones never do, even with the same name, branch and commits. Only the digest is recorded, never the path. `--repo-name <name>` still selects the plain `state/<name-slug>/` namespace. When a repository has no task of its own on a branch but a record filed by name only exists there, every default command and the state gate stop with `LEGACY_STATE` and print the command that shows it. The operator continues or closes that task with an explicit `--repo-name`; it is never adopted, moved or overwritten. The repository's name comes from its physical directory, however it was reached. Older versions could take the name of a symbolic link instead, so a command run through that link also looks for a record under that name. Identity is checked again under the lock before any recovery or write. A repository moved to a new path starts with no task. This amends the path in DEC-005.
+- **Rejected Alternative:** Deciding ownership from commit ancestry, which cannot separate copies of one history, or from a remote URL, which joins clones and excludes offline repositories. Adopting old records automatically, which could hand one repository's task to another.
+- **Guardrail:** `tests/rc-state.test.mjs` runs all five commands and the state gate for two copies of one repository, for worktrees, symbolic links to the root and to subdirectories, and bare repositories, for records filed by name only, and for a repository replaced while a writer waits for the lock.
+
+## DEC-108 — A live writer keeps the state lock
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` never takes the lock from a process that is running on this host, however old the lock is. A lock whose process has ended is reclaimed at once. An owner on another host, or in another PID namespace, cannot be checked, so `--stale-lock-ms` still decides about it. A lock whose record names no process is never taken over: the command stops with `LOCK_TIMEOUT` and prints the command that removes it. The same message covers a crashed writer whose process number now belongs to another program. A writer checks that it still owns the lock right before it renames its record and right before the shadow commit, and stops with `LOCK_LOST` when it does not.
+- **Rejected Alternative:** Judging every lock by age, which cannot tell a crashed writer from a delayed one and let two writers commit the same revision. Taking over an unidentifiable lock after a timeout, which guesses in the one case where nothing is known.
+- **Guardrail:** `tests/rc-state.test.mjs` pauses a live writer after its record is synced while another waits past the stale interval, and requires one commit for the revision. It also covers lock loss before the rename and before the commit, unusable owner records, a foreign PID namespace, dead owners and the stale interval for other hosts.
+
+## DEC-109 — An adverse slice audit holds the whole task
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When an admitted slice receipt ends at the current head and its audit requests changes, `scripts/rc-state.mjs` stores that audit in the optional state field `slice_findings`, apart from the integrated approval, and caps achieved assurance at `A1`. While such an audit is stored, review and shipping stop with `OPEN_BLOCKERS`, and `show --json` lists each finding as an open blocker, so `rcstack gate` fails too. Only an audit of the whole range or a new head clears it: no flag, further slice, unaudited receipt, degradation or suspension does. An approved slice with open Majors is stored in the same field and lowers `A3` to `A2`, with the gap reason `open-majors`. At Tier 3, where an open Major blocks approval, it holds the task in the same way, also when the task is escalated after the slice; below Tier 3 it does not. A slice still earns no credit, and a finding about an older head changes nothing. An older copy of the script refuses a state that carries the field. This extends DEC-056 to slices.
+- **Rejected Alternative:** Refusing the adverse receipt, which leaves the approval in force and the finding unrecorded. Only lowering assurance for an open Major, which loses the finding on escalation and misstates the gap. Recording a finding as an ordinary blocker, which `--resolve-blockers` would remove without an audit.
+- **Guardrail:** `tests/rc-state.test.mjs` admits adverse slices before and after an integrated approval, tries every other way past the hold, checks `rcstack gate`, admits approved slices with open Majors at Tier 2, at Tier 3 and before an escalation, checks the disclosed gap reason, and restores assurance with a full audit and after a new commit. As before, a full audit record is a declaration: the script cannot tell a fresh one from an identical earlier one.
+
+## DEC-110 — The suspension label belongs to suspensions only
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` gives `[BLOCKED] ` a meaning only while the task is in `BLOCKED`. Everywhere else every listed blocker counts at the review and shipping gates, whatever its text, and `--resolve-blockers` clears all of them. `--blocker` text that starts with the label is refused unless it is the reason for entering `BLOCKED`. Returning from `BLOCKED` removes the one marker the suspension added. When an older state holds several entries with the label, nothing says which is the marker, so all are kept as open blockers until the operator passes `--resolve-blockers`.
+- **Rejected Alternative:** Skipping every blocker that starts with the label, which let unresolved work ship. Escaping the text, which changes what the user wrote and leaves older records ambiguous.
+- **Guardrail:** `tests/rc-state.test.mjs` refuses the label in new blockers, blocks review and shipping on labelled entries recorded by an older version, and checks that user blockers survive a suspension while its own marker does not.
+
+## DEC-111 — A suspension keeps the restrictions of review
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A task that entered `BLOCKED` from `AWAITING_REVIEW` stays under the rules of review in `scripts/rc-state.mjs`. Admitting a receipt, recording degradation and escalating the tier are refused while it is suspended and on its return to review. An unchanged task returns to review as before. Because changed work can no longer be re-approved on the way back, such a task may also go from `BLOCKED` to `EXECUTING`, the step review itself always allows, and must then pass verification and audit again. From any other phase `BLOCKED` still returns only to the phase it left. This amends DEC-009.
+- **Rejected Alternative:** Checking only the literal current phase, which let a suspension launder a change that review refuses. Keeping the return to review as the only exit, which would strand a task whose head moved.
+- **Guardrail:** `tests/rc-state.test.mjs` tries each evidence change on entry, during the suspension and on return, resumes and ships an unchanged task, takes a changed one through `EXECUTING` to a new review, and checks that other phases gain no exit.
+
+## DEC-112 — Task state git calls ignore inherited repository locations
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every git call in `scripts/rc-state.mjs`, for the shadow repository and for the target, runs in a copy of the caller's environment without the variables that select a repository, index, object store, namespace, shallow file or search limit. The directory given to the script alone selects the repository, and each repository uses its own index. A temporary index set by a hook is therefore ignored: the target is judged by its ordinary index. Replace refs and grafts are ignored as well, so a substitute commit, tree or parent cannot hide drift or change a recorded task. Identity and configuration variables pass through. Neither the parent environment nor any git configuration changes.
+- **Rejected Alternative:** Refusing to run when such a variable is set, which breaks every use from a git hook. Relying on `git -C`, which does not override an inherited index, work tree or object store.
+- **Guardrail:** `tests/rc-state.test.mjs` runs init, reconcile, a failed and a successful transition and close under each variable, under all of them, and in a linked worktree, compares every byte of the target and of a clean sibling, and tests replace refs and grafts in both repositories.
+
+## DEC-113 — Task state is never written through a link below the runtime directory
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** While it holds the lock, `scripts/rc-state.mjs` requires every existing component from `state/` to the task's own file to be a real directory or a regular file. It checks before recovery and again before each write, rename, shadow commit, rollback and removal. Anything else stops the command with `STATE_PATH_INVALID`, which names the component and says how to recover. This includes links a user made on purpose, even to a place outside every target repository. The runtime directory itself may still be reached through a link. `show` and `reconcile` read only the shadow history, so they keep working. Every git call takes time, so recovery checks the path again directly before each read, rename and new directory; the remaining window is the one system call after the check, which Node cannot close.
+- **Rejected Alternative:** Allowing links whose target lies outside the current target repository, which can point into another repository and can change between check and use. Checking only the state file, which lets a linked directory redirect recovery. Relying on git, which rejects such a path only after files were moved or replaced.
+- **Guardrail:** `tests/rc-state.test.mjs` links each component into a tracked note of the target for init, transition and close, with and without existing tasks, and compares every byte of target and runtime. It also swaps the directory for a link at three points of a running writer, and tests a pipe and a directory in place of the file, a linked runtime root and ordinary crash recovery.
+
+## DEC-114 — Runtime containment compares whole path segments
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` treats a runtime directory as outside the target repository only when the relative path between them is `..` or begins with a complete `..` segment. A directory in the target whose name merely starts with two dots, such as `..sandbox`, is inside it, and every command refuses it with `RUNTIME_IN_REPO` before anything is created. Links are resolved first, including for a path that does not exist yet.
+- **Rejected Alternative:** Forbidding names that start with two dots anywhere, which would refuse valid directories beside the target.
+- **Guardrail:** `tests/rc-state.test.mjs` runs all five commands with direct, nested, existing, missing and linked children whose names start with dots and checks that nothing is created, and starts tasks in dotted, longer-named and parent directories outside the target.
+
+## DEC-115 — Paths keep their whitespace, and unprintable ones are refused
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` removes only git's line terminator from a printed path, for the runtime directory as well as for the target (DEC-107), so a name that begins or ends in a space selects its own directory. A repository or runtime path that contains a control character, including a tab or line break, or that is not valid UTF-8 stops every command with `UNSUPPORTED_PATH` before git or the runtime is used. The message carries the exact path, and `rcstack gate` shows it escaped. The runtime directory is checked as supplied, before `..` cancels a component, in its absolute form and as it resolves, by the command line and the exported `ensureRuntime` alike.
+- **Rejected Alternative:** Trimming both sides of the comparison, which can confuse two neighboring directories. Accepting control characters and escaping them wherever they are printed, which leaves printed commands that do not work when copied. Passing undecodable names on, which selects the directory whose name really contains the replacement character.
+- **Guardrail:** `tests/rc-state.test.mjs` runs repositories, subdirectories, linked worktrees and runtimes whose names differ only in spaces, compares the head and dirty count of each, and refuses tabs, line breaks, DEL and non-UTF-8 names, also through a link and beside a neighbor with the decoded name.
+
+## DEC-116 — A task starts only on the checked-out branch
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rc-state.mjs init` refuses a `--branch` that is not the checked-out branch (`BRANCH_MISMATCH`), and any start on a detached HEAD (`DETACHED_HEAD`), with or without `--branch`. The message says to check the branch out first. The check runs before the runtime is created and again under the lock. `show`, `reconcile` and `close` still accept the name of a branch that is not checked out, and the detached-HEAD hint says so. A transition stops with `BASE_NOT_ANCESTOR` when the recorded base commit is not in the history of HEAD, as `reconcile` already reported: the task can be read and abandoned, then started again.
+- **Rejected Alternative:** Resolving the named branch without checking it out, which records commits that are not the ones on disk. Keeping detached initialization under a chosen name, which records an arbitrary commit for a branch and creates a task that cannot move until that branch is checked out.
+- **Guardrail:** `tests/rc-state.test.mjs` tries other, missing and fully spelled branch names and detached and foreign HEADs, changes the branch between the first look and the lock, follows the printed advice, reads and closes tasks by name, and refuses to advance a task whose base was rewritten while a rewrite above the base still advances.
+
+## DEC-117 — A lock that is not a regular file is reported at once
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When the state lock or its guard is a link, named pipe, directory or other special file, `scripts/rc-state.mjs` stops immediately with `LOCK_INVALID`, names the object and leaves it in place for a human to move. Owner records are read without following links, without blocking, and up to 4 KiB; a larger file counts as a lock without an identifiable owner, which is never taken over (DEC-108). A lock replaced by such an object while a writer works stops that writer before its rename or commit. Only regular files are ever removed at the lock and guard paths, and a failed release never replaces the result of the command. The lock is never removed without the guard, not even by its owner (DEC-108). When the guard stays busy or is such an object, the lock stays, and stderr names both files and how to remove each.
+- **Rejected Alternative:** Letting an owner remove its own lock without the guard while it is young. A writer with a smaller stale age may already have taken it over, and two writers would then commit one revision. Waiting for the lock timeout, which cannot help because no writer creates such objects. Removing the object automatically, which could destroy something a human put there. A type check before an ordinary read, which a substitution in between defeats.
+- **Guardrail:** `tests/rc-state.test.mjs` puts a pipe, a link to a dead owner's record, a dangling link and a directory at both paths under a ten-minute lock timeout, substitutes a pipe and a link to a true copy of the record during a write, leaves a busy guard during a release, lets a second writer take the lock over in the middle of one and checks that a third cannot commit the same revision, and keeps the ordinary timeout, dead-owner recovery and guard tests.
+
+## DEC-118 — Keep every recovery copy of an uncommitted state file
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A state file that was never committed is set aside as `<file>.orphan`, or as `<file>.orphan.1`, `.2` and so on when earlier names are taken, by anything including a dangling link. The note names the copy.
+- **Rejected Alternative:** A timestamp or random suffix, which makes the first copy harder to find and changes its documented name.
+- **Guardrail:** `tests/rc-state.test.mjs` recovers four files in a row and compares the bytes of every copy, with a link and a directory at two of the names.
+
+## DEC-119 — Refuse the empty-section marker as a goal or next step
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` refuses `--goal` and `--next` when the text is exactly `_None._` after whitespace is collapsed. The state file format is unchanged, and a blocker with that text stays valid.
+- **Rejected Alternative:** A reversible escape, which changes the file format and needs compatibility rules for one literal that carries no information.
+- **Guardrail:** `tests/rc-state.test.mjs` checks both flags, unchanged history, longer text that contains the marker, a blocker with it, and empty sections.
+
+## DEC-120 — State admits receipt text of any length
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The Work Receipt contract sets no length for `verify_cmd` or `slice`, and neither do the receipt script and the gate, so `scripts/rc-state.mjs` no longer refuses more than 300 characters. The receipt entry shows the first 300, then the original length and the first 16 digits of the SHA-256 of the exact text.
+- **Rejected Alternative:** A 300-character limit in every consumer, which narrows a documented input. Cutting the text without a mark, which hides that the entry is incomplete.
+- **Guardrail:** `tests/rc-state.test.mjs` admits 300, 301 and 200,000 characters at both the gate and state, checks the digest, and keeps the limit for text typed on the command line.
+
+## DEC-121 — State messages show untrusted text escaped
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every human-readable line of `scripts/rc-state.mjs` passes through one helper that shows control characters, line separators and bidirectional controls as `\uXXXX` and doubles a backslash, in the form `rcstack` uses. JSON output is unchanged. `UNSUPPORTED_PATH` alone is written raw when stderr is not a terminal, because `rcstack gate` passes it on and must name the exact path. An unforeseen error prints as `UNEXPECTED` in the same form.
+- **Rejected Alternative:** Escaping only receipt reasons, which leaves branch names, recorded text and lock owners. Refusing such text, which would reject honest file names.
+- **Guardrail:** `tests/rc-state.test.mjs` puts forged lines, terminal sequences and separators into receipt fields, audit keys, file names, branches, recorded text and a lock record, compares JSON byte for byte, and checks the terminal form of the raw message.
+
+## DEC-122 — Refuse a detached shadow history
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every command of `scripts/rc-state.mjs` that reads state fails with `RUNTIME_DETACHED` when HEAD of the shadow repository is detached, even at the newest commit, and changes nothing. The message names the branches and the repair. Another attached branch is not detected.
+- **Rejected Alternative:** Requiring the branch `main`, which refuses runtimes that started on another default branch. Reattaching HEAD automatically, which could abandon commits made meanwhile.
+- **Guardrail:** `tests/rc-state.test.mjs` detaches HEAD at an old and at the newest commit, with a branch of another name and a tag of the same name, runs every command and the gate, and follows the printed repair.
+
+## DEC-123 — State admission waits for receipt input on stdin
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` reads `--admit-receipt -` in a loop until the input ends, sleeping 20 ms while no data is ready, and decodes the complete bytes once. This is the behavior of the CLI gate and the telemetry logger.
+- **Rejected Alternative:** Removing the `node:process` import, which works only while no imported module has it either.
+- **Guardrail:** `tests/rc-state.test.mjs` admits a receipt that arrives in delayed parts and one of 400 KiB, splits a multi-byte character between reads, and refuses empty and cut-off input.
+
+## DEC-125 — Task state is private to its user
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` creates the runtime directory, its missing parents, the state directories and the shadow repository without access for group and others, whatever the umask or a shared-repository setting of git says. This holds for the exported `ensureRuntime` as well, and the umask of the calling process is restored on return and on failure. The mode of a runtime directory that already exists is not changed; `show` and `init` report an open one on stderr with the command that closes it.
+- **Rejected Alternative:** Changing the mode of an existing directory, which may be shared on purpose. Setting the umask when the module is imported or for the rest of the process, which changes unrelated files of a caller. Protecting only the runtime root, which leaves its contents open when the root is opened later.
+- **Guardrail:** `tests/rc-state.test.mjs` creates runtimes under four umasks and a world-shared git setting and looks for any path open to others, checks that an existing directory keeps its mode and is reported, and creates runtimes through the exported function under umask 000 and 022.
+
+## DEC-126 — Task state names the exact commit and checkout
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rc-state.mjs init --base-sha` accepts only a commit object's full ID or a prefix that belongs to one commit, the rule the receipt gate uses. A branch or tag whose name looks like an ID never stands in for a commit, and a prefix that is also a ref for another commit needs the full ID. `--repo` is passed to git as supplied, so a path through a linked directory and a parent step selects the checkout the file system opens, not a sibling that the collapsed text names. The repository path is checked as supplied and in its absolute form.
+- **Rejected Alternative:** Refusing every path with a parent step after a link, although git resolves it without doubt. Accepting a name that resolves to an ancestor, which records a base nobody confirmed.
+- **Guardrail:** `tests/rc-state.test.mjs` tries hexadecimal branch and tag names, tag and tree IDs, a prefix shared with a ref for the same and for another commit, and full IDs. It places two checkouts so that the supplied and the collapsed path differ, and keeps empty, relative and linked spellings working.
+
+## DEC-127 — Set refused stored evidence aside instead of failing the task
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** When `scripts/rc-state.mjs` reads a committed record whose stored audit or contributor names the current identity rules refuse, the task loads. The audit moves to `stale_evidence` with its reviewer, the reason and the original credit, effective assurance is capped at A1, and a derived blocker stops review and shipping in every phase until a fresh audit of the whole task is admitted. A new commit alone does not clear it. Only refused names are set aside: an audit with missing, extra or invalid fields, another range or a degraded task is `CORRUPT_STATE`, and `close --abandon` is the way out. So is an audit whose authors do not pair off one to one with those of the task. That is decided before any name is judged, by the equality of DEC-057 on the plain part of a name, while its letters and digits outside ASCII must be the same. Refused contributor names stay on record and cannot become the reviewer. They are compared without the identity rules, which decide nothing about them: case, accents, invisible characters and compatibility forms are ignored; in a word with plain letters a foreign character matches any one character, and a word without plain letters matches only itself and its look-alikes; two names match when all words of one are in the other, or the joined words are equal, and one version begins with the other. A name without a version stands for every version. Only a plain, complete spelling also goes through the ordinary overlap check. Recorded slice findings keep holding. Reads write nothing, and new records and admission stay strict.
+- **Rejected Alternative:** Deciding with the overlap check whether the authors match, which accepts related and unreadable names as equal. Marking the task `legacy-unknown` like a version 1 record, which reports a missing reviewer that was never missing and lets a task with an A1 floor ship without the audit it had. Handing a refused name to the overlap check, which either rejects every reviewer or misses an accented spelling. Dropping the refused audit silently, which would also drop an adverse verdict.
+- **Guardrail:** `tests/rc-state.test.mjs` records refused reviewers, refused contributors, an adverse audit and a slice finding, runs every command and `rcstack gate` on them, and checks that the same bytes are still refused as a new record. It loads twelve author lists that do not match and five that do, thirteen structural defects and eight damaged stale records, and tries look-alike and unrelated reviewers against thirteen refused names, with the current and the tightened receipt script.
+
+## DEC-128 — Let `close --abandon` remove a record that cannot be read
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rc-state.mjs close --expected-rev <N> --abandon` removes a committed state file that fails with `CORRUPT_STATE`, and commits the removal as `UNREADABLE -> ABANDONED`. The commit body and stderr say that the content was unreadable and name the commit that still holds it. `--expected-rev` stays mandatory and must match when the text still has one usable `rev:` line. Every other command keeps refusing, and its message names this way out.
+- **Rejected Alternative:** Letting `init` replace an unreadable record, which discards a task without the explicit `--abandon` of DEC-009. Dropping `--expected-rev` for this case, which adds a second form of the command.
+- **Guardrail:** `tests/rc-state.test.mjs` abandons garbage, an unknown schema version and invalid UTF-8, checks that all other commands refuse and change nothing, and that a wrong revision is refused while one can be read.
