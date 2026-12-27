@@ -1857,6 +1857,57 @@ describe('refusals', () => {
     }
   });
 
+  test('refuses an rcstack home whose path runs through a planned link or a non-directory', () => {
+    const conflict = /COLLISION: .* must be a directory, but the install also places a link there/;
+    const blocked = /COLLISION: .* exists and is not a directory, so .* cannot be created/;
+    const staleLink = (home) => {
+      fs.mkdirSync(path.join(home, 'old-skill'));
+      fs.mkdirSync(path.join(home, '.cursor/skills'), { recursive: true });
+      fs.symlinkSync(path.join(home, 'old-skill'), path.join(home, '.cursor/skills/rc-init'));
+    };
+    for (const [rel, pattern, make] of [
+      ['.local/bin/rcstack', conflict],
+      ['.local/bin/rcstack/data', conflict],
+      ['.cursor/skills/rc-init', conflict],
+      ['.cursor/skills/rc-init/a/b', conflict],
+      // The link already exists and will be repointed, so a home reached through it would move.
+      ['.cursor/skills/rc-init/data', conflict, staleLink],
+      // The same place spelled through an alias.
+      ['alias/rc-init/data', conflict, (home) => {
+        fs.mkdirSync(path.join(home, '.claude/skills'), { recursive: true });
+        fs.symlinkSync(path.join(home, '.claude/skills'), path.join(home, 'alias'));
+      }],
+      ['parent/inside', blocked, (home) => fs.writeFileSync(path.join(home, 'parent'), 'keep\n')],
+      ['parent/a/b', blocked, (home) => fs.symlinkSync(path.join(home, 'missing'), path.join(home, 'parent'))],
+    ]) {
+      const home = freshHome();
+      make?.(home);
+      const before = snapshot(home);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, ['--rcstack-home', path.join(home, rel), ...args]);
+        assert.equal(res.status, 1, `${rel} ${args.join(' ')}\n${res.out}`);
+        assert.match(res.stderr, pattern, rel);
+        assert.deepEqual(snapshot(home), before, `${rel}: nothing changed`);
+      }
+    }
+  });
+
+  test('accepts an rcstack home beside the planned links and below parents that do not exist yet', () => {
+    for (const rel of ['.local/share/rcstack', '.local/bin/rcstack-data', '.cursor/skills/rc-init-data/x', '.claude', 'a/b/c']) {
+      const home = freshHome();
+      const rc = path.join(home, rel);
+      const preview = install(home, ['--rcstack-home', rc, '--dry-run']);
+      assert.equal(preview.status, 0, `${rel}\n${preview.out}`);
+      assert.match(preview.stdout, /dry run complete: 25 link\(s\) planned, 0 collisions/);
+      assert.deepEqual(snapshot(home), [], rel);
+      const res = install(home, ['--rcstack-home', rc]);
+      assert.equal(res.status, 0, `${rel}\n${res.out}`);
+      assert.equal(fs.readlinkSync(path.join(home, '.local/bin/rcstack')), path.join(rc, 'dist/bin/rcstack'));
+      assert.ok(fs.existsSync(path.join(home, '.cursor/skills/rc-init/SKILL.md')), rel);
+      assert.equal(install(home, ['--rcstack-home', rc]).status, 0, `${rel}: re-running stays clean`);
+    }
+  });
+
   test('refuses a runtime/.git that is a symlink or a file, and never initializes through it', () => {
     const dangling = freshHome();
     fs.mkdirSync(path.join(dangling, '.rcstack', 'runtime'), { recursive: true });

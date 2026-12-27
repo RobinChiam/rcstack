@@ -275,6 +275,42 @@ for harness in $HARNESSES; do
     if [ -e "$dest" ] && [ ! -L "$dest" ]; then collide "$dest exists and is not a symbolic link"; fi
   done
 done
+# Where a path itself sits: its parent resolved, its own name not followed.
+slot() {
+  local parent
+  parent="$(physical "$(dirname "$1")")" || return 1
+  printf '%s/%s\n' "${parent%/}" "$(basename "$1")"
+}
+# The plan must fit together: no directory the install needs, or an ancestor of one, may sit where a
+# planned link goes, and every ancestor of the rcstack home that exists must be a directory.
+check_graph() {
+  local harness skill parent dir at links=$'\n'
+  for harness in $HARNESSES; do
+    parent="$(physical "$HOME_DIR/$harness/skills")" || continue # already reported by check_dirs
+    for skill in $SKILLS; do links="$links$parent/$skill"$'\n'; done
+  done
+  if parent="$(physical "$HOME_DIR/.local/bin")"; then links="$links$parent/rcstack"$'\n'; fi
+  local -a dirs
+  dirs=("${DEST_DIRS[@]}")
+  dir="$(dirname "$RC_HOME")"
+  while [ "$dir" != "/" ]; do
+    if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory, so $RC_HOME cannot be created"; fi
+    dirs+=("$dir")
+    dir="$(dirname "$dir")"
+  done
+  dir="$(dirname "$HOME_DIR")"
+  while [ "$dir" != "/" ]; do
+    dirs+=("$dir")
+    dir="$(dirname "$dir")"
+  done
+  for dir in "${dirs[@]}"; do
+    at="$(slot "$dir")" || continue
+    case "$links" in
+      *$'\n'"$at"$'\n'*) collide "$dir must be a directory, but the install also places a link there; choose another --rcstack-home" ;;
+    esac
+  done
+}
+check_graph
 for parent in "$HOME_DIR/.local" "$HOME_DIR/.local/bin"; do
   if present "$parent" && [ ! -d "$parent" ]; then collide "$parent exists and is not a directory"; fi
 done
