@@ -210,7 +210,8 @@ function realpathOrSelf(p) {
 
 function isInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // Only a whole ".." step leads out: "..name" is an ordinary child.
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 /** Make sure the runtime directory is a local-only git repository of its own. */

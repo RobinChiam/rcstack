@@ -424,6 +424,34 @@ describe('init', () => {
     assert.equal(fs.existsSync(f.runtime), false);
   });
 
+  test('a runtime directory is inside the target whatever dots its name starts with', () => {
+    const f = fixture();
+    fs.mkdirSync(path.join(f.repo, '..kept'));
+    commitFile(f.repo, 'sub/file', 'x\n', 'sub');
+    const link = path.join(path.dirname(f.repo), 'link');
+    fs.symlinkSync(path.join(f.repo, 'sub'), link);
+    const before = fs.readdirSync(f.repo, { recursive: true }).sort();
+    for (const runtime of ['..sandbox', '..sandbox/deep/runtime', '...', '..kept', '..kept/runtime', 'sub/..sandbox', '.'].map((name) => path.join(f.repo, name)).concat(path.join(link, '..sandbox'))) {
+      for (const command of [['init', ...START, 'x'], ['show'], ['reconcile'], ['transition', '--expected-rev', '1', '--next', 'x'], ['close', '--expected-rev', '1', '--abandon']]) {
+        const res = run({ ...f, runtime }, ...command);
+        assert.equal(res.status, 1, `${command[0]} ${runtime}`);
+        assert.match(res.stderr, /^rc-state: RUNTIME_IN_REPO: /, `${command[0]} ${runtime}`);
+      }
+      assert.deepEqual(fs.readdirSync(f.repo, { recursive: true }).sort(), before, `${runtime}: nothing was created`);
+    }
+    assert.equal(git(f.repo, 'status', '--porcelain', '--ignored'), '');
+  });
+
+  test('a runtime directory beside or above the target stays usable, also with a dotted or longer name', () => {
+    const f = fixture();
+    const parent = path.dirname(f.repo);
+    for (const runtime of [`${f.repo}-runtime`, path.join(parent, '..sandbox'), path.join(parent, '...'), path.join(f.repo, '..', 'beside'), parent]) {
+      assert.equal(init({ ...f, runtime }).rev, 1, runtime);
+      assert.equal(ok({ ...f, runtime }, 'show', '--json').rev, 1, runtime);
+    }
+    assert.equal(git(f.repo, 'status', '--porcelain', '--ignored'), '');
+  });
+
   test('refuses a shadow repository that has a remote', () => {
     const f = fixture();
     fs.mkdirSync(f.runtime, { recursive: true });
