@@ -457,7 +457,7 @@ function parseScalar(text, line) {
     return n;
   }
   if (
-    /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(text) ||
+    /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(text) ||
     /^[-+]?0[xXoObB][0-9a-fA-F_]+$/.test(text) ||
     /^[-+]?\.(?:inf|nan)$/i.test(text)
   ) {
@@ -890,7 +890,13 @@ function outlineLines(text) {
     comment = false;
     let rest = line.trim();
     let column = indentOf(line);
-    const depth = items.filter((start) => start <= column).length;
+    // The columns only grow, so halving finds the depth; counting would cost every line the whole list.
+    let depth = 0;
+    for (let above = items.length; depth < above; ) {
+      const middle = (depth + above) >> 1;
+      if (items[middle] <= column) depth = middle + 1;
+      else above = middle;
+    }
     // A line left of the open item's content ends the item, unless it goes on with its paragraph.
     const inside = depth === items.length;
     if (paragraph === null) items.length = depth;
@@ -1036,6 +1042,27 @@ function inlineCodeSpans(text) {
   return spans;
 }
 
+/** `text` without the run of `chars` it ends with. A pattern for this rescans every run that is not at the end. */
+function trimTrailing(text, chars) {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+
+/** path.posix.normalize(), which itself takes quadratic time for a long run of "../". */
+function normalizePath(text) {
+  const rooted = text.startsWith('/');
+  const kept = [];
+  for (const segment of text.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment !== '..') kept.push(segment);
+    else if (kept.length > 0 && kept.at(-1) !== '..') kept.pop();
+    else if (!rooted) kept.push(segment);
+  }
+  const joined = kept.join('/') || (rooted ? '' : '.');
+  return `${rooted ? '/' : ''}${joined}${text.endsWith('/') && (kept.length > 0 || !rooted) ? '/' : ''}`;
+}
+
 /**
  * Repo-relative paths a document refers to. Only inline code spans count: prose such as
  * "engineering/product decisions" and examples inside fenced blocks are not references.
@@ -1046,7 +1073,7 @@ export function extractPathRefs(text) {
   for (const span of inlineCodeSpans(text)) {
     for (const m of span.matchAll(/[A-Za-z0-9_.~<>*?{}$\/-]+/g)) {
       // "./x" names what x names; under "./" a "~" is an ordinary character, not the home directory.
-      let token = m[0].replace(/[.,;:]+$/, '').replace(/^(?:\.\/+)+(?!~)/, '');
+      let token = trimTrailing(m[0], '.,;:').replace(/^(?:\.\/+)+(?!~)/, '');
       if (!token.includes('/')) {
         if (/^(?:verify|rc-state|rc-receipt|rc-log|rc-cli)\.mjs$/.test(token)) refs.add(`scripts/${token}`);
         continue;
@@ -1055,7 +1082,7 @@ export function extractPathRefs(text) {
         // dist holds rules/, defaults/profiles/, contracts/, scripts/ and skills/, nothing else.
         // The first segment decides: a path into anything else is broken even when its later
         // segments are placeholders, and ".." may not be used to climb out of an installed tree.
-        const rest = path.posix.normalize(token.slice('~/.rcstack/dist/'.length));
+        const rest = normalizePath(token.slice('~/.rcstack/dist/'.length));
         const first = rest.split('/')[0];
         if (rest === '.' || /[<>*?{}$~]/.test(first)) continue;
         const installed = /^(?:rules|contracts|scripts|skills)(?:\/|$)/.test(rest)
@@ -1072,7 +1099,7 @@ export function extractPathRefs(text) {
         continue;
       }
       if (/[<>*?{}$~]/.test(token)) continue;
-      token = token.replace(/\/+$/, '');
+      token = trimTrailing(token, '/');
       if (/^(?:engineering|study|research)\/[a-z0-9-]+$/.test(token)) {
         refs.add(`skills/rc-router/playbooks/${token}.md`);
       } else if (/^(?:skills|contracts|scripts|profiles|rules|adapters|tests|docs|specs)\//.test(token)) {
@@ -1629,39 +1656,100 @@ function checkDecisions(text) {
   return errors;
 }
 
-// Source text for the import scan. A comment may stand anywhere between two tokens, so it is part of
-// the grammar: stripping comments first would need to know strings, templates and regexes apart.
-const JS_COMMENT = String.raw`\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029])`;
-const JS_GAP = String.raw`(?:\s|${JS_COMMENT})*`;
-// A backslash takes CR LF as one line end, as the language does.
-const JS_STRING = String.raw`"(?:[^"\\\n\r]|\\(?:\r\n|[^]))*"|'(?:[^'\\\n\r]|\\(?:\r\n|[^]))*'`;
-/** Everything that can stand between the keyword and "from": names in any script, "*", braces, commas and string names. */
-const JS_BINDINGS = String.raw`(?:[\p{ID_Continue}$\u200c\u200d\\*{},\s]|${JS_COMMENT}|${JS_STRING})*?`;
-const JS_LOADS = Object.freeze([
-  `import${JS_BINDINGS}\\bfrom${JS_GAP}(${JS_STRING})`,
-  `export${JS_GAP}(?=[*{])${JS_BINDINGS}\\bfrom${JS_GAP}(${JS_STRING})`,
-  `import${JS_GAP}(${JS_STRING})`,
-  `(?:import|require)${JS_GAP}\\(${JS_GAP}(?:(${JS_STRING})${JS_GAP}\\))?`,
-].map((source) => new RegExp(source, 'uy')));
-/** Ways to load a module, or reach a loader, that name nothing this scan could check. */
-const JS_LOADERS = new RegExp(`\\b(?:create[R]equire|getBuiltin[M]odule|_loa[d]|import${JS_GAP}\\.${JS_GAP}meta${JS_GAP}\\??\\.${JS_GAP}resolve)\\b`, 'gu');
+/** What can stand between the keyword and "from" besides comments and strings: names in any script, "*", braces, commas. */
+const JS_BINDING = /[\p{ID_Continue}$\u200c\u200d\\*{},\s]/u;
 
 /**
- * Module specifiers a source file loads; null stands for a specifier that is computed and so cannot
- * be verified. The scan is deliberately broad and fails safe: it tries every keyword in the text,
- * also inside comments and strings, and needs no statement boundary or whitespace.
+ * Where the tokens the import scan needs end, for every position of `source`. Each table is filled
+ * from the end of the text, so an entry is one step from a later one and the whole takes linear
+ * time however often a keyword repeats. A comment may stand anywhere between two tokens, so it is
+ * part of the grammar: stripping comments first would need to know strings, templates and regexes apart.
+ *   gap[p]     the first position at or after p that is neither whitespace nor in a comment
+ *   string(p)  the end of the string literal that starts at p, or -1
+ *   clause[p]  the start of the specifier in the first `from "x"` that only bindings separate from p, or -1
  */
-function importSpecifiers(source) {
-  const specs = new Set();
-  for (const { index } of source.matchAll(/\b(?:import|export|require)\b/g)) {
-    for (const re of JS_LOADS) {
-      re.lastIndex = index;
-      const m = re.exec(source);
-      // An escaped line end is not part of the string; other escapes stay as they are written.
-      if (m) specs.add(m[1]?.slice(1, -1).replace(/\\(?:\r\n|[^])/g, (escape) => (/[\n\r\u2028\u2029]/.test(escape) ? '' : escape)) || null);
+function scanTokens(source) {
+  const size = source.length;
+  const table = () => new Int32Array(size + 1).fill(-1);
+  const [gap, clause, single, double, close] = [table(), table(), table(), table(), table()];
+  gap[size] = size;
+  let lineEnd = size;
+  let lineEndAfterNext = size; // The first line end at or after p + 2.
+  const string = (p) => (source[p] === '"' ? double[p + 1] : source[p] === "'" ? single[p + 1] : -1);
+  for (let p = size - 1; p >= 0; p -= 1) {
+    const c = source[p];
+    const next = source[p + 1];
+    if (c === '\\') {
+      // A backslash takes one character with it, and CR LF as one line end, as the language does.
+      const taken = (next === '\r' && source[p + 2] === '\n') || source.codePointAt(p + 1) > 0xffff ? 2 : 1;
+      if (p + taken < size) [single[p], double[p]] = [single[p + 1 + taken], double[p + 1 + taken]];
+    } else if (c !== '\n' && c !== '\r') {
+      single[p] = c === "'" ? p + 1 : single[p + 1];
+      double[p] = c === '"' ? p + 1 : double[p + 1];
+    }
+    close[p] = c === '*' && next === '/' ? p + 2 : close[p + 1];
+    const comment = c !== '/' ? -1 : next === '/' ? lineEndAfterNext : next === '*' ? close[p + 2] : -1;
+    lineEndAfterNext = lineEnd;
+    if (/[\n\r\u2028\u2029]/.test(c)) lineEnd = p;
+    gap[p] = comment !== -1 ? gap[comment] : /\s/.test(c) ? gap[p + 1] : p;
+
+    if (c === 'f' && source.startsWith('from', p) && !/\w/.test(source[p - 1] ?? '') && string(gap[p + 4]) !== -1) {
+      clause[p] = gap[p + 4];
+      continue;
+    }
+    const wide = source.codePointAt(p) > 0xffff;
+    const end = comment !== -1 ? comment : string(p) !== -1 ? string(p) : JS_BINDING.test(wide ? source.slice(p, p + 2) : c) ? p + (wide ? 2 : 1) : -1;
+    if (end !== -1) clause[p] = clause[end];
+  }
+  return { gap, clause, string };
+}
+
+/**
+ * What a source file loads. `specifiers` are module specifiers; null stands for one that is computed
+ * and so cannot be verified. `loaders` are ways to load a module, or reach a loader, that name
+ * nothing this scan could check. The scan is deliberately broad and fails safe: it tries every
+ * keyword in the text, also inside comments and strings, and needs no statement boundary or whitespace.
+ */
+function moduleLoads(source) {
+  const specifiers = new Set();
+  const loaders = new Set();
+  const { gap, clause, string } = scanTokens(source);
+  const starts = new Set();
+  // An escaped line end is not part of the string; other escapes stay as they are written.
+  const add = (start) => {
+    if (starts.has(start)) return;
+    starts.add(start);
+    specifiers.add(source.slice(start + 1, string(start) - 1).replace(/\\(?:\r\n|[^])/g, (escape) => (/[\n\r\u2028\u2029]/.test(escape) ? '' : escape)) || null);
+  };
+  /** The position after `text` when it stands at `p` or behind a gap there, or -1. */
+  const after = (p, text) => (p !== -1 && source.startsWith(text, gap[p]) ? gap[p] + text.length : -1);
+  for (const { 0: word, index } of source.matchAll(/\b(?:import|export|require|create[R]equire|getBuiltin[M]odule|_loa[d])\b/g)) {
+    const end = index + word.length;
+    const next = gap[end];
+    // The first letter tells the words apart; a quoted keyword here would itself be read as a load.
+    const kind = word[0];
+    if (/[cg_]/.test(kind)) {
+      loaders.add(word);
+      continue;
+    }
+    if (kind === 'e') {
+      if (/[*{]/.test(source[next] ?? '') && clause[next] !== -1) add(clause[next]);
+      continue;
+    }
+    if (kind === 'i') {
+      if (clause[end] !== -1) add(clause[end]);
+      if (string(next) !== -1) add(next);
+      const meta = after(after(end, '.'), 'meta');
+      const resolve = after(Math.max(after(meta, '.'), after(meta, '?.')), 'resolve');
+      if (resolve !== -1 && !/\w/.test(source[resolve] ?? '')) loaders.add(`${word}.meta.resolve`);
+    }
+    if (source[next] === '(') {
+      const first = gap[next + 1];
+      if (string(first) !== -1 && source[gap[string(first)]] === ')') add(first);
+      else specifiers.add(null);
     }
   }
-  return [...specs];
+  return { specifiers, loaders };
 }
 
 function checkImports(root, all) {
@@ -1672,10 +1760,11 @@ function checkImports(root, all) {
       if (!ent.isFile() || !/\.(?:mjs|cjs|js)$/.test(ent.name)) continue;
       const rel = `${dir}/${ent.name}`;
       const source = read(root, rel) ?? '';
-      for (const name of new Set([...source.matchAll(JS_LOADERS)].map(([text]) => (/^import/.test(text) ? 'import.meta' + '.resolve' : text)))) {
+      const { specifiers, loaders } = moduleLoads(source);
+      for (const name of loaders) {
         errors.push(`${rel} uses ${name}, which loads modules the scan cannot follow (reword it if this is prose)`);
       }
-      for (const spec of importSpecifiers(source)) {
+      for (const spec of specifiers) {
         if (spec === null) {
           // The scan is deliberately dumb: it also reads comments and strings, so it fails safe.
           errors.push(`${rel} loads a module through a computed specifier, which cannot be verified (reword it if this is prose)`);
@@ -1683,7 +1772,7 @@ function checkImports(root, all) {
           // This scheme never reaches outside Node, so quotes or brackets in the name only mean quoted test source.
           if (!isBuiltin(spec) && !/["'[\]]/.test(spec)) errors.push(`${rel} imports "${spec}", which is not a built-in of Node.js ${process.version}`);
         } else if (spec.startsWith('./') || spec.startsWith('../')) {
-          const target = path.posix.normalize(`${dir}/${spec}`);
+          const target = normalizePath(`${dir}/${spec}`);
           if (!allowed.some((top) => target.startsWith(`${top}/`))) errors.push(`${rel} imports "${spec}", which is outside ${allowed.map((top) => `${top}/`).join(' and ')}`);
           else if (!isFile(root, target)) errors.push(`${rel} imports "${spec}", which does not exist`);
         } else {

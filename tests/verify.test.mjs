@@ -620,6 +620,39 @@ describe('markdown helpers', () => {
     // Literal paths beside a pattern, and a pattern below a directory that is not installed, are still checked.
     assert.deepEqual(extractPathRefs('`cp scripts/rc-l?g.mjs scripts/missing.mjs`, `rules/gone.md`? `~/.rcstack/dist/nope/x?`'), ['rules/gone.md', 'scripts/missing.mjs', '~/.rcstack/dist/nope/x?']);
   });
+  test('a long run of one character or token cannot stall the heading, reference or scalar scan', () => {
+    // In a child, so that a stalled scan is killed and reported. Every input needs well under a second.
+    const child = `
+      import { parseSections, extractPathRefs, parseYaml } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts/verify.mjs')).href)};
+      const n = 200000;
+      const expect = (label, ok) => { if (!ok) throw new Error(label); };
+      expect('spaces in a heading', parseSections('## a' + ' '.repeat(n) + 'b').length === 1);
+      expect('lines below open lists', parseSections('- '.repeat(n) + 'a\\n' + 'b\\n'.repeat(n) + '\\n## End')[0].heading === 'End');
+      const refs = (text) => extractPathRefs('\`' + text + '\`').length;
+      expect('dots', refs('docs/' + '.'.repeat(n) + 'a') === 1);
+      expect('slashes', refs('docs/' + '/'.repeat(n) + 'a') === 1);
+      expect('trailing marks', refs('docs/a' + '.,;:'.repeat(n)) === 1);
+      expect('climbing', refs('~/.rcstack/dist/' + '../'.repeat(n) + 'a') === 1);
+      for (const text of ['1'.repeat(n) + 'x', '-' + '1'.repeat(n) + 'e', '1.' + '1'.repeat(n) + 'x', '1e' + '1'.repeat(n) + 'x']) {
+        expect('a plain scalar', parseYaml('a: ' + text).a === text);
+      }
+      for (const text of ['1'.repeat(n), '1'.repeat(n) + '.5']) {
+        let refused = false;
+        try { parseYaml('a: ' + text); } catch { refused = true; }
+        expect('a number out of range', refused);
+      }
+      console.log('done');`;
+    const res = spawnChild(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(res.signal, null, 'a scan was still running after 60 seconds');
+    assert.equal(res.stdout, 'done\n', res.stderr);
+  });
+  test('extractPathRefs trims and folds a path the way it always did', () => {
+    for (const [span, refs] of [
+      ['docs/a.md.', ['docs/a.md']], ['docs/a.md.,;:.', ['docs/a.md']], ['docs/a..b', ['docs/a..b']], ['docs/a//', ['docs/a']], ['docs//a', ['docs//a']], ['docs/', []], ['docs/...', []],
+      ['~/.rcstack/dist/rules/../scripts/x.mjs', ['scripts/x.mjs']], ['~/.rcstack/dist/./scripts//x.mjs', ['scripts/x.mjs']],
+      ['~/.rcstack/dist/rules/../../x', ['~/.rcstack/dist/rules/../../x']], ['~/.rcstack/dist/rules/..', []], ['~/.rcstack/dist//scripts/x.mjs', ['~/.rcstack/dist//scripts/x.mjs']],
+    ]) assert.deepEqual(extractPathRefs(`\`${span}\``), refs, span);
+  });
   test('extractPathRefs follows an inline code span that wraps across lines', () => {
     const wrapped = 'Run `rc-state.mjs init --repo <repo>\n   --tier 2` and then `scripts/missing.mjs\n--flag`.';
     assert.deepEqual(extractPathRefs(wrapped), ['scripts/missing.mjs', 'scripts/rc-state.mjs']);
@@ -1377,6 +1410,25 @@ describe('repository validation', () => {
     }
     // Only a continuation is dropped: an escaped backslash before a separator that a string may hold stays.
     assert.match(withCode(root, `${IMP} "lod\\\\\u2028ash";`), /imports "lod\\\\\u2028ash"/);
+  });
+
+  test('a repeated keyword, comment or quote cannot stall the dependency scan, or hide a load behind it', () => {
+    const [IMP, EXP] = [['imp', 'ort'].join(''), ['exp', 'ort'].join('')];
+    const root = copyRepo();
+    const file = path.join(root, 'tests/rc-log.test.mjs');
+    const original = fs.readFileSync(file, 'utf8');
+    const runs = {
+      'the keyword': `${IMP} `, 'a re-export': `${EXP} {`, 'an open comment': `${IMP} /* `, 'a line comment': `${IMP} //\n`, 'an open string': `${IMP} " `,
+      'an escaped quote': `${IMP} \\" `, 'a clause without a name': `${IMP} from `, 'a loader': `${IMP} . /* `, 'non-Latin names': `${IMP} é, `,
+    };
+    const load = `\n/* " */\n${IMP} x from "lodash";\n`;
+    for (const [label, run] of Object.entries(runs)) {
+      fs.writeFileSync(file, `${original}\n${run.repeat(60000)}${load}`);
+      // A generous limit in a child that is killed: the scan itself needs well under a second.
+      const res = spawnChild(process.execPath, [path.join(root, 'scripts/verify.mjs'), '--slice=1', '--quiet'], { encoding: 'utf8', timeout: 60000 });
+      assert.equal(res.signal, null, `${label}: the scan was still running after 60 seconds`);
+      assert.match(res.stdout, /tests\/rc-log\.test\.mjs imports "lodash"/, label);
+    }
   });
 
   test('only a built-in that this Node provides counts as one', () => {
