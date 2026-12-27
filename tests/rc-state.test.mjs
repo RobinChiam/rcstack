@@ -100,8 +100,14 @@ function shadowLog(f) {
   return git(f.runtime, 'log', '--format=%s').split('\n');
 }
 
+/** Where a task is filed by default: the repository's folder name and the digest of its git directory. */
+function stateRel(f) {
+  const digest = crypto.createHash('sha256').update(fs.realpathSync(path.join(f.repo, '.git'))).digest('hex');
+  return `state/widgets@${digest}/${slugify(f.branch)}.md`;
+}
+
 function stateFile(f) {
-  return path.join(f.runtime, 'state', 'widgets', `${slugify(f.branch)}.md`);
+  return path.join(f.runtime, stateRel(f));
 }
 
 function writeReceipt(f, base, head, files, overrides = {}) {
@@ -173,7 +179,7 @@ describe('init', () => {
     fs.mkdirSync(home);
     const res = spawnSync(process.execPath, [SCRIPT, 'init', '--repo', f.repo, '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g'], { encoding: 'utf8', env: { ...ENV, HOME: home } });
     assert.equal(res.status, 0, res.stderr);
-    assert.ok(fs.existsSync(path.join(home, '.rcstack', 'runtime', 'state', 'widgets', 'main.md')));
+    assert.ok(fs.existsSync(stateFile({ ...f, runtime: path.join(home, '.rcstack', 'runtime') })));
   });
 
   test('refuses a second init, bad arguments, and a playbook from another profile', () => {
@@ -248,6 +254,113 @@ describe('init', () => {
     assert.equal(ok(f, 'show', '--json', '--repo-name', name).rev, 1);
     assert.equal(move(f, 'RESEARCHING', 1, '--repo-name', name).rev, 2);
     assert.equal(parseState(fs.readFileSync(file, 'utf8')).meta.rev, 2);
+  });
+
+  const START = ['--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal'];
+  /** `rcstack gate` in state mode, which finds the task through this script. */
+  function gateOf(f) {
+    const res = spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', f.repo, '--runtime-dir', f.runtime, '--json'], { encoding: 'utf8', env: ENV });
+    assert.ok(res.stdout, res.stderr);
+    return JSON.parse(res.stdout);
+  }
+  /** The committed record of a task, straight from the shadow history. */
+  const record = (f) => git(f.runtime, 'show', `HEAD:${stateRel(f)}`);
+
+  test('two repositories with one folder name, branch and history never share a task', () => {
+    const f = fixture();
+    const g = { ...f, repo: path.join(path.dirname(f.repo), 'copy', 'widgets') };
+    fs.cpSync(f.repo, g.repo, { recursive: true });
+    assert.equal(git(g.repo, 'rev-parse', 'HEAD'), f.base, 'identical commits');
+    ok(f, 'init', ...START, 'first');
+    ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open in the first');
+    assert.match(run(g, 'show').stderr, /NO_STATE/, 'the second repository does not see the first task');
+    const first = record(f);
+    assert.equal(ok(g, 'reconcile').state, null);
+    assert.equal(gateOf(g).status, 'PASS');
+    assert.match(run(g, 'transition', '--expected-rev', '2', '--resolve-blockers').stderr, /NO_STATE/);
+    assert.match(run(g, 'close', '--expected-rev', '2', '--abandon').stderr, /NO_STATE/);
+    ok(g, 'init', ...START, 'second');
+    assert.equal(record(f), first);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8').trimEnd(), first);
+    assert.deepEqual([ok(f, 'show', '--json').goal, ok(g, 'show', '--json').goal], ['first', 'second']);
+
+    const second = record(g);
+    ok(f, 'close', '--expected-rev', '2', '--abandon');
+    assert.equal(record(g), second, 'closing the first leaves the second');
+    ok(f, 'init', ...START, 'third');
+    const third = record(f);
+    ok(g, 'close', '--expected-rev', '1', '--abandon');
+    assert.equal(record(f), third, 'closing the second leaves the first');
+    assert.ok(!git(f.runtime, 'log', '-p', '--all').includes(path.dirname(f.repo)), 'no filesystem location is recorded');
+    assert.equal(git(f.runtime, 'status', '--porcelain'), '');
+  });
+
+  test('linked worktrees, subdirectories and aliases of one repository share its tasks', () => {
+    const f = fixture();
+    init(f);
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    fs.mkdirSync(path.join(f.repo, 'sub'));
+    git(f.repo, 'worktree', 'add', '-q', '-b', 'side', near('side tree'));
+    fs.symlinkSync(f.repo, near('alias'));
+    fs.symlinkSync(path.join(f.repo, 'sub'), near('alias-sub'));
+    const expected = ok(f, 'show', '--json');
+    for (const repo of [near('side tree'), path.join(f.repo, 'sub'), near('alias'), near('alias-sub')]) {
+      assert.deepEqual(ok({ ...f, repo }, 'show', '--json', '--branch', 'main'), expected, repo);
+    }
+    init({ ...f, repo: near('side tree') });
+    assert.equal(ok(f, 'show', '--json', '--branch', 'side').rev, 1);
+    assert.equal(fs.readdirSync(path.join(f.runtime, 'state')).length, 1, 'one namespace');
+
+    // Worktrees of bare repositories, whose names differ only in trailing whitespace.
+    for (const [i, bare] of ['store.git', 'store.git '].entries()) {
+      git(near(''), 'clone', '-q', '--bare', f.repo, bare);
+      git(near(bare), 'worktree', 'add', '-q', near(`bare-main-${i}`), 'main');
+      git(near(bare), 'worktree', 'add', '-q', '-b', 'other', near(`bare-other-${i}`));
+      assert.match(run({ ...f, repo: near(`bare-main-${i}`) }, 'show').stderr, /NO_STATE/, bare);
+      ok({ ...f, repo: near(`bare-main-${i}`) }, 'init', ...START, `bare ${i}`);
+      assert.equal(ok({ ...f, repo: near(`bare-other-${i}`) }, 'show', '--json', '--branch', 'main').goal, `bare ${i}`);
+    }
+  });
+
+  test('a task recorded by name only is neither adopted, hidden nor overwritten', () => {
+    const f = fixture("it's/4.x");
+    // Exactly what the older version wrote: the folder name and branch, and no owner.
+    ok(f, 'init', ...START, 'private goal', '--repo-name', 'widgets');
+    ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit', '--repo-name', 'widgets');
+    const old = stateRelPath('widgets', f.branch);
+    const bytes = git(f.runtime, 'show', `HEAD:${old}`);
+    const log = shadowLog(f);
+    const refused = (label) => {
+      for (const command of [['show'], ['reconcile'], ['init', ...START, 'new'], ['transition', '--expected-rev', '2', '--resolve-blockers'], ['close', '--expected-rev', '2', '--abandon']]) {
+        const res = run(f, ...command);
+        assert.equal(res.status, 1, `${label}: ${command[0]} ${res.stdout}`);
+        assert.match(res.stderr, /^rc-state: LEGACY_STATE: /, `${label}: ${command[0]}`);
+        assert.ok(res.stderr.includes(old), res.stderr);
+        assert.doesNotMatch(res.stdout + res.stderr, /private goal|open audit/, 'its content is not shown');
+      }
+      assert.equal(gateOf(f).status, 'ERROR', label);
+      assert.equal(git(f.runtime, 'show', `HEAD:${old}`), bytes, label);
+      assert.deepEqual(shadowLog(f), log, label);
+      assert.deepEqual(fs.readdirSync(path.join(f.runtime, 'state')), ['widgets'], label);
+    };
+    refused('legacy');
+    fs.rmSync(path.join(f.runtime, old));
+    refused('legacy without its working file');
+
+    // The command in the message works as printed, for a branch that needs shell quoting.
+    const hint = /To inspect it: (.*?)\. If it belongs/.exec(run(f, 'show').stderr)[1];
+    const shown = spawnSync('bash', ['-c', hint], { encoding: 'utf8', env: ENV });
+    assert.equal(shown.status, 0, `${hint}\n${shown.stderr}`);
+    assert.match(shown.stdout, /private goal/);
+    assert.deepEqual(shadowLog(f), log, 'reading by name writes nothing');
+
+    // The explicit name keeps working, and once that task is closed the default is free again.
+    assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x', '--repo-name', 'widgets').rev, 3);
+    ok(f, 'close', '--expected-rev', '3', '--abandon', '--repo-name', 'widgets');
+    assert.equal(init(f).rev, 1);
+    // A named task beside the repository's own one is separate, and the default finds its own.
+    ok(f, 'init', ...START, 'named', '--repo-name', 'widgets');
+    assert.equal(ok(f, 'show', '--json').goal, 'Add the widget exporter');
   });
 
   test('refuses a runtime directory inside the target repository', () => {
@@ -514,7 +627,7 @@ describe('transition', () => {
       const plain = run(f, 'show').stdout;
       assert.match(plain, /^profile: "rcstack-engineering"$/m, profile);
       assert.match(plain, /^playbook: "security-critical"$/m, profile);
-      const committed = git(f.runtime, 'show', `HEAD:${stateRelPath('widgets', f.branch)}`);
+      const committed = git(f.runtime, 'show', `HEAD:${stateRel(f)}`);
       assert.equal(committed, plain.trimEnd(), `${profile}: committed blob matches show`);
     }
   });
@@ -601,7 +714,7 @@ describe('transition', () => {
     assert.match(legacyBytes, /^profile: "rcstack-study"$/m);
     assert.match(legacyBytes, /^playbook: "topic-deep-dive"$/m);
     fs.writeFileSync(stateFile(f), legacyBytes);
-    git(f.runtime, 'add', '-f', '--', stateRelPath('widgets', f.branch));
+    git(f.runtime, 'add', '-f', '--', stateRel(f));
     git(f.runtime, 'commit', '-q', '--no-verify', '-m', `state(widgets/main): VERIFYING -> VERIFYING (rev ${current.meta.rev}, A2)`);
     const legacyLogBefore = shadowLog(f);
     const legacyRev = current.meta.rev;
@@ -623,7 +736,7 @@ describe('transition', () => {
     assert.match(shownPlain, /^required_assurance: "A3"$/m);
     assert.equal(fs.readFileSync(stateFile(f), 'utf8'), legacyBytes, 'show does not rewrite disk');
     assert.deepEqual(shadowLog(f), legacyLogBefore, 'show does not touch shadow history');
-    assert.equal(git(f.runtime, 'show', `HEAD:${stateRelPath('widgets', f.branch)}`), legacyBytes.trimEnd(), 'raw history keeps original commit');
+    assert.equal(git(f.runtime, 'show', `HEAD:${stateRel(f)}`), legacyBytes.trimEnd(), 'raw history keeps original commit');
 
     // 2. Working copy disagreement is ignored on reads, and stale caller restores committed bytes and fails.
     fs.writeFileSync(stateFile(f), legacyBytes.replace('profile: "rcstack-study"', 'profile: "rcstack-research"').replace('risk_tier: 3', 'risk_tier: 2'));
@@ -649,7 +762,7 @@ describe('transition', () => {
     const moved = move(f, 'AUDITING', legacyRev, '--next', 'Observe Tier 3 audit');
     assert.equal(moved.achieved_assurance, 'A2', 'earned assurance preserved when HEAD did not move');
     assert.equal(shadowLog(f).length, legacyLogBefore.length + 1);
-    const persisted = git(f.runtime, 'show', `HEAD:${stateRelPath('widgets', f.branch)}`);
+    const persisted = git(f.runtime, 'show', `HEAD:${stateRel(f)}`);
     assert.match(persisted, /^profile: "rcstack-engineering"$/m);
     assert.match(persisted, /^playbook: "security-critical"$/m);
     const afterJson = ok(f, 'show', '--json');
@@ -670,7 +783,7 @@ describe('transition', () => {
     leg2.meta.escalated_from_tier = 2;
     leg2.meta.rev += 1;
     fs.writeFileSync(stateFile(f2), renderState(leg2));
-    git(f2.runtime, 'add', '-f', '--', stateRelPath('widgets', f2.branch));
+    git(f2.runtime, 'add', '-f', '--', stateRel(f2));
     git(f2.runtime, 'commit', '-q', '--no-verify', '-m', `state(widgets/main): VERIFYING -> VERIFYING (rev ${leg2.meta.rev}, A2)`);
     commitFile(f2.repo, 'notes/b.md', 'b\n', 'moved head');
     const resetMove = move(f2, 'AUDITING', leg2.meta.rev);
@@ -1186,6 +1299,38 @@ describe('locking', () => {
     const shown = ok(f, 'show', '--json');
     assert.equal(shown.rev, rev, 'neither waiting command changed the state');
     assert.equal(shown.phase, 'AWAITING_REVIEW');
+  });
+
+  test('a repository swapped for its namesake while waiting is refused before any recovery or write', async () => {
+    const f = fixture();
+    init(f);
+    const other = path.join(path.dirname(f.repo), 'other');
+    fs.cpSync(f.repo, other, { recursive: true });
+    const leftover = `${fs.readFileSync(stateFile(f), 'utf8')}uncommitted\n`;
+    fs.writeFileSync(stateFile(f), leftover);
+    const log = shadowLog(f);
+    // A linked worktree moves from one repository to its copy without changing its name or branch.
+    const tree = path.join(path.dirname(f.repo), 'tree');
+    git(f.repo, 'worktree', 'add', '-q', '--detach', tree);
+    git(other, 'worktree', 'add', '-q', '--detach', `${tree}-other`);
+    holdLock(f, { token: 'busy', pid: process.pid, host: os.hostname(), acquired_at: new Date().toISOString() });
+    const waiting = new Promise((resolve) => {
+      const child = spawn(process.execPath, [SCRIPT, 'transition', '--repo', tree, '--runtime-dir', f.runtime, '--branch', 'main', '--expected-rev', '1', '--next', 'x'], { env: ENV });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      child.on('close', (code) => resolve({ code, stderr }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    fs.renameSync(other, `${other}-widgets`);
+    fs.mkdirSync(other);
+    fs.renameSync(`${other}-widgets`, path.join(other, 'widgets'));
+    fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${path.join(other, 'widgets', '.git', 'worktrees', 'tree-other')}\n`);
+    fs.rmSync(lockOf(f));
+    const res = await waiting;
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /REPO_CHANGED/);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8'), leftover, 'nothing was recovered or written');
+    assert.deepEqual(shadowLog(f), log);
   });
 
   test('serializes concurrent writers: exactly one wins each revision', async () => {

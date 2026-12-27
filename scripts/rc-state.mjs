@@ -16,7 +16,9 @@
  *               --branch <name>, --repo-name <name>, --lock-timeout-ms <n>, --stale-lock-ms <n>
  *
  * State lives at <runtime-dir>/state/<repo-slug>/<branch-slug>.md inside a local-only shadow git
- * repository. Every mutation takes an exclusive lock, checks the optimistic revision, writes a
+ * repository. By default <repo-slug> is the folder name plus a digest of the git directory all
+ * worktrees of the repository share, so repositories with one name stay apart; --repo-name <name>
+ * selects the plain namespace of that name instead. Every mutation takes an exclusive lock, checks the optimistic revision, writes a
  * temp file, renames it into place, and commits:
  *   state(<repo>/<branch>): <OLD_PHASE> -> <NEW_PHASE> (rev <N>, <Ax>)
  * The shadow history is the state. Every decision reads the last shadow commit, never the working
@@ -208,14 +210,34 @@ export function ensureRuntime(runtimeDir) {
   }
 }
 
-/** Identity of the target repository: its name, branch, HEAD, and whether the tree is dirty. */
+/** The one path a `git rev-parse` call printed, with any whitespace that belongs to the name. */
+function printedPath(res, what, repo) {
+  const printed = res.stdout.replace(/\n$/, '');
+  // Bytes that are not UTF-8 decode to U+FFFD, so two different paths could read the same.
+  if (!res.ok || printed === '' || printed.includes('\ufffd')) fail('GIT_FAILED', `cannot determine the ${what} of ${repo}: ${res.stderr || 'unusable path'}`);
+  return printed;
+}
+
+/** The physical git directory that every worktree of a repository shares, and no clone does. */
+function physicalCommonDir(repo, printed) {
+  try {
+    // git answers relative to the physical directory; `native` also settles letter case on macOS.
+    return fs.realpathSync.native(path.resolve(fs.realpathSync.native(repo), printed));
+  } catch (err) {
+    return fail('GIT_FAILED', `cannot resolve the git directory of ${repo}: ${err.message}`);
+  }
+}
+
+/** Identity of the target repository: its name, git directory, branch, HEAD, and whether the tree is dirty. */
 function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = {}) {
   const repo = path.resolve(repoArg);
   const top = runGit(repo, ['rev-parse', '--show-toplevel']);
   if (!top.ok) fail('NOT_A_REPO', `${repo} is not a git work tree`);
-  const topDir = top.stdout.trim();
+  const topDir = printedPath(top, 'work tree', repo);
   // Worktrees share one identity: name the repository after its main checkout.
-  const common = path.resolve(repo, runGit(repo, ['rev-parse', '--git-common-dir']).stdout.trim());
+  const printed = printedPath(runGit(repo, ['rev-parse', '--git-common-dir']), 'git directory', repo);
+  const common = path.resolve(repo, printed);
+  const commonDir = physicalCommonDir(repo, printed);
   const name = nameOverride ?? (path.basename(common) === '.git' ? path.basename(path.dirname(common)) : path.basename(topDir));
   const head = runGit(topDir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (!head.ok) fail('NO_COMMITS', `${topDir} has no commits yet`);
@@ -231,7 +253,7 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   const status = runGit(topDir, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
   if (!status.ok) fail('GIT_FAILED', `git status failed in ${topDir}: ${status.stderr}`);
   const dirty = status.stdout.trim() === '' ? 0 : status.stdout.trim().split('\n').length;
-  return { top: topDir, name, branch, liveBranch, head: head.stdout.trim(), dirty };
+  return { top: topDir, commonDir, name, branch, liveBranch, head: head.stdout.trim(), dirty };
 }
 
 function resolveCommit(repo, sha, label) {
@@ -262,6 +284,16 @@ export function slugify(text) {
 
 export function stateRelPath(repoName, branch) {
   return `state/${slugify(repoName)}/${slugify(branch)}.md`;
+}
+
+/**
+ * The default location, owned by one local repository. "@" never appears in a slug, so no name can
+ * select it, and only a digest of the git directory is recorded, never the path.
+ */
+function ownedRelPath(commonDir, branch) {
+  const folder = path.basename(commonDir) === '.git' ? path.basename(path.dirname(commonDir)) : path.basename(commonDir);
+  const digest = crypto.createHash('sha256').update(commonDir).digest('hex');
+  return `state/${slugify(folder)}@${digest}/${slugify(branch)}.md`;
 }
 
 function oneLine(value, label, max = 500) {
@@ -730,11 +762,15 @@ function context(flags) {
   if (isInside(realpathOrSelf(runtimeDir), realpathOrSelf(id.top))) {
     fail('RUNTIME_IN_REPO', 'the runtime directory is inside the target repository; task state never enters a target repo');
   }
-  const rel = stateRelPath(id.name, id.branch);
+  const named = stateRelPath(id.name, id.branch);
+  const owned = flags['--repo-name'] === undefined;
+  const rel = owned ? ownedRelPath(id.commonDir, id.branch) : named;
   return {
     runtimeDir,
     id,
     rel,
+    // Where older versions filed this task, by name only. Checked when `rel` has no record.
+    legacyRel: owned ? named : null,
     file: path.join(runtimeDir, rel),
     locks: lockPaths(runtimeDir),
     lock: { timeoutMs: flags['--lock-timeout-ms'] ?? 10000, staleMs: flags['--stale-lock-ms'] ?? 30000 },
@@ -758,7 +794,7 @@ function neverCommitted(runtimeDir) {
  * nothing is committed for this repository and branch. A shadow repository that cannot be read is
  * an error, never a reason to fall back to the working file.
  */
-function committedText(ctx) {
+function committedText(ctx, rel = ctx.rel) {
   if (!hasShadowRepo(ctx.runtimeDir)) return null;
   const top = shadowGit(ctx.runtimeDir, ['rev-parse', '--show-toplevel']);
   if (!top.ok || realpathOrSelf(top.stdout.trim()) !== realpathOrSelf(ctx.runtimeDir)) {
@@ -772,11 +808,11 @@ function committedText(ctx) {
       fail('GIT_FAILED', `the shadow history in ${ctx.runtimeDir} is damaged: HEAD names no readable commit, but the repository is not empty; nothing was changed. Inspect it with "git fsck" there and restore the missing object or ref`);
     }
   }
-  const listed = shadowGit(ctx.runtimeDir, ['ls-tree', '--name-only', 'HEAD', '--', ctx.rel]);
+  const listed = shadowGit(ctx.runtimeDir, ['ls-tree', '--name-only', 'HEAD', '--', rel]);
   if (!listed.ok) fail('GIT_FAILED', `cannot read the shadow history: ${listed.stderr}`);
   if (listed.stdout.trim() === '') return null;
-  const blob = shadowGit(ctx.runtimeDir, ['show', `HEAD:${ctx.rel}`]);
-  if (!blob.ok) fail('GIT_FAILED', `cannot read ${ctx.rel} from the shadow history: ${blob.stderr}`);
+  const blob = shadowGit(ctx.runtimeDir, ['show', `HEAD:${rel}`]);
+  if (!blob.ok) fail('GIT_FAILED', `cannot read ${rel} from the shadow history: ${blob.stderr}`);
   return blob.stdout;
 }
 
@@ -810,8 +846,8 @@ function syncWithHistory(ctx) {
 /** Re-read the repository under the lock: no decision uses facts gathered while waiting for it. */
 function refreshIdentity(ctx, flags) {
   const fresh = repoIdentity(flags['--repo'] ?? process.cwd(), { branch: flags['--branch'], name: flags['--repo-name'] });
-  if (fresh.name !== ctx.id.name || fresh.branch !== ctx.id.branch) {
-    fail('REPO_CHANGED', `the repository moved from ${ctx.id.branch} to ${fresh.branch} while this command waited for the lock; run it again`);
+  if (fresh.name !== ctx.id.name || fresh.branch !== ctx.id.branch || fresh.commonDir !== ctx.id.commonDir) {
+    fail('REPO_CHANGED', `the repository moved from ${ctx.id.name}/${ctx.id.branch} to ${fresh.commonDir === ctx.id.commonDir ? '' : 'another repository, '}${fresh.name}/${fresh.branch} while this command waited for the lock; run it again`);
   }
   ctx.id = fresh;
 }
@@ -820,19 +856,36 @@ function withLock(ctx, flags, fn) {
   ensureRuntime(ctx.runtimeDir);
   const token = acquireLock(ctx.locks, ctx.lock);
   try {
-    syncWithHistory(ctx);
     refreshIdentity(ctx, flags);
+    syncWithHistory(ctx);
     return fn(() => assertHeld(ctx.locks, token));
   } finally {
     releaseLock(ctx.locks, token, ctx.lock.staleMs);
   }
 }
 
+function shellQuote(text) {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/** A record filed by name only may belong to any repository of that name: a human has to say which. */
+function refuseLegacy(ctx) {
+  const name = `--repo-name ${shellQuote(ctx.id.name)}`;
+  const show = `node ${shellQuote(fileURLToPath(import.meta.url))} show --repo ${shellQuote(ctx.id.top)} --runtime-dir ${shellQuote(ctx.runtimeDir)} ${name} --branch ${shellQuote(ctx.id.branch)}`;
+  fail('LEGACY_STATE', `${ctx.legacyRel} is a task recorded by name only, so it may belong to another repository of the same name; it was not used or changed. ` +
+    `To inspect it: ${show}. If it belongs to this repository, add ${name} to every rc-state command until it is closed. ` +
+    'If it does not, close it the same way from the repository it belongs to; until then, work here under a different --repo-name. `rcstack gate` and `rcstack status` refuse until it is closed');
+}
+
 function loadState(ctx) {
   const committed = committedText(ctx);
-  if (committed === null) return null;
+  if (committed === null) {
+    if (ctx.legacyRel !== null && committedText(ctx, ctx.legacyRel) !== null) refuseLegacy(ctx);
+    return null;
+  }
   const state = parseState(committed);
-  if (state.meta.repo !== ctx.id.name || state.meta.branch !== ctx.id.branch) {
+  // An owned path proves the repository, whose worktrees may carry different folder names.
+  if ((ctx.legacyRel === null && state.meta.repo !== ctx.id.name) || state.meta.branch !== ctx.id.branch) {
     fail('SLUG_COLLISION', `${ctx.rel} belongs to ${state.meta.repo}/${state.meta.branch}, not ${ctx.id.name}/${ctx.id.branch}`);
   }
   const migrated = migrate(state.meta);
