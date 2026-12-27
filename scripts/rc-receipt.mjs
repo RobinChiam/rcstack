@@ -1215,6 +1215,30 @@ const USAGE = `Usage: node scripts/rc-receipt.mjs --receipt <file|-> [--repo <pa
   --audit          separate strict JSON audit record outside the target repository
 Prints a JSON admission result. Exit status: 0 ADMITTED, 1 REJECTED or usage error.`;
 
+/**
+ * Read all of stdin as bytes. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
+ * readFileSync(0) fails with EAGAIN whenever the producer is behind; wait for it instead (DEC-149).
+ */
+function readStdinBytes() {
+  const idle = new Int32Array(new SharedArrayBuffer(4));
+  const chunk = Buffer.alloc(64 * 1024);
+  const chunks = [];
+  for (;;) {
+    let size = 0;
+    try {
+      size = fs.readSync(0, chunk, 0, chunk.length, null);
+    } catch (err) {
+      if (err.code === 'EAGAIN') {
+        Atomics.wait(idle, 0, 0, 20);
+        continue;
+      }
+      if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
+    }
+    if (size === 0) return Buffer.concat(chunks);
+    chunks.push(Buffer.from(chunk.subarray(0, size)));
+  }
+}
+
 function rejectUsage(message) {
   console.log(JSON.stringify({ status: 'REJECTED', assurance: null, reasons: [`usage: ${message}`] }, null, 2));
   console.error(USAGE);
@@ -1293,7 +1317,7 @@ export function main(argv) {
 
   let receiptText;
   try {
-    receiptText = fs.readFileSync(opts.receipt === '-' ? 0 : opts.receipt, 'utf8');
+    receiptText = (opts.receipt === '-' ? readStdinBytes() : fs.readFileSync(opts.receipt)).toString('utf8');
   } catch (err) {
     return rejectUsage(`cannot read receipt: ${err.message}`);
   }

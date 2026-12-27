@@ -1100,6 +1100,46 @@ describe('receipt formats and CLI', () => {
     assert.equal(JSON.parse(fromStdin.stdout).status, 'ADMITTED');
   });
 
+  /** The CLI with stdin from a shell pipe: `producer` is a shell command that writes the file "$1". */
+  function piped(producer, file, args) {
+    const res = spawnSync('bash', ['-c', `${producer} | "\${@:2}"`, 'fixture', file, process.execPath, SCRIPT, '--receipt', '-', ...args],
+      { encoding: 'utf8', timeout: 60000 });
+    assert.ok(res.stdout, `${res.error ?? ''}${res.stderr}`);
+    return { exit: res.status, ...JSON.parse(res.stdout) };
+  }
+
+  test('receipt stdin waits for a slow producer and reads past the pipe buffer', () => {
+    const f = makeRepo();
+    const flags = ['--repo', f.repo];
+    const small = path.join(SANDBOX, 'stdin-small.json');
+    const large = path.join(SANDBOX, 'stdin-large.json');
+    // The passing verify result is last: a truncated or partial read could not be admitted.
+    const { verify_exit_code, ...rest } = receipt(f.base, f.head);
+    fs.writeFileSync(small, JSON.stringify({ ...rest, verify_exit_code }));
+    fs.writeFileSync(large, JSON.stringify({ ...rest, assumptions: ['x'.repeat(400 * 1024)], verify_exit_code }));
+    for (const file of [small, large]) {
+      const fromFile = cli(['--receipt', file, ...flags]);
+      const expected = { exit: 0, ...JSON.parse(fromFile.stdout) };
+      assert.equal(expected.status, 'ADMITTED', expected.reasons.join('\n'));
+      assert.deepEqual(piped('cat "$1"', file, flags), expected);
+      assert.deepEqual(piped('{ sleep 2; head -c 100 "$1"; sleep 1; tail -c +101 "$1"; }', file, flags), expected);
+    }
+  });
+
+  test('receipt stdin that is empty, closed or cut short is refused after its end, never admitted', () => {
+    const f = makeRepo();
+    const file = path.join(SANDBOX, 'stdin-cut.json');
+    fs.writeFileSync(file, JSON.stringify(receipt(f.base, f.head)));
+    const flags = ['--repo', f.repo];
+    assert.match(piped('sleep 1', file, flags).reasons.join('\n'), /receipt is empty/);
+    const cut = piped('{ head -c 100 "$1"; sleep 1; }', file, flags);
+    assert.equal(cut.exit, 1);
+    assert.match(cut.reasons.join('\n'), /not valid JSON/);
+    const closed = spawnSync('bash', ['-c', '"$@" <&-', 'fixture', process.execPath, SCRIPT, '--receipt', '-', ...flags], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(closed.status, 1, closed.stdout);
+    assert.equal(JSON.parse(closed.stdout).status, 'REJECTED');
+  });
+
   test('CLI exits 1 on REJECTED with exact reasons, and on usage errors', () => {
     const f = makeRepo();
     const rejected = cli(['--receipt', '-', '--repo', f.repo, '--allowed-paths', 'docs/**'], toYaml(receipt(f.base, f.head, { verify_exit_code: 3 })));
