@@ -114,11 +114,14 @@ elif [ -n "$RELEASE_COMMIT" ]; then
   die "--release-commit requires --from-release"
 fi
 
+# Expand $1 to an absolute path. Every later step works line by line, so a newline is refused in the whole
+# expanded path: a relative one also contains the current directory. Call it alone in an assignment: nested
+# in another command substitution, its failure would be lost.
 absolute() {
-  case "$1" in
-    /*) printf '%s\n' "$1" ;;
-    *) printf '%s/%s\n' "$PWD" "$1" ;;
-  esac
+  local p="$1"
+  case "$p" in /*) ;; *) p="$PWD/$p" ;; esac
+  case "$p" in *$'\n'*) die "paths must not contain a newline (a relative path includes the current directory)" ;; esac
+  printf '%s\n' "$p"
 }
 
 # Lexically resolve "." and ".." in an absolute path, so a path cannot name one place and mean another.
@@ -163,15 +166,13 @@ within() {
 }
 
 [ -n "$HOME_DIR" ] || die "no home directory: set \$HOME or pass --home <dir>"
-case "$HOME_DIR$RC_HOME" in
-  *$'\n'*) die "paths must not contain a newline" ;;
-esac
-HOME_DIR="$(normalize "$(absolute "$HOME_DIR")")"
+HOME_DIR="$(absolute "$HOME_DIR")"
+RC_HOME="$(absolute "${RC_HOME:-$HOME_DIR/.rcstack}")"
+HOME_DIR="$(normalize "$HOME_DIR")"
 [ "$HOME_DIR" != "/" ] || die "refusing to use / as the home directory"
 [ -d "$HOME_DIR" ] || die "home directory does not exist: $HOME_DIR"
 
-[ -n "$RC_HOME" ] || RC_HOME="$HOME_DIR/.rcstack"
-RC_HOME="$(normalize "$(absolute "$RC_HOME")")"
+RC_HOME="$(normalize "$RC_HOME")"
 [ "$RC_HOME" != "/" ] || die "refusing to use / as the rcstack home"
 
 SRC="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

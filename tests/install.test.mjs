@@ -2513,6 +2513,45 @@ describe('refusals', () => {
     assert.deepEqual(snapshot(cwd), ['--dry-run/', 'plain/']);
   });
 
+  test('refuses a newline in a directory, also one that a relative path gets from the current directory', () => {
+    const base = freshDir('lines');
+    const cwd = path.join(base, 'first\nsecond');
+    fs.mkdirSync(path.join(cwd, 'home'), { recursive: true });
+    // Losing the suffix would inspect <base>/first and miss this collision.
+    fs.mkdirSync(path.join(cwd, 'rc'));
+    fs.writeFileSync(path.join(cwd, 'rc/dist'), 'mine\n');
+    const home = freshHome();
+    const run = (args, env = {}) => spawnSync('bash', [path.join(ROOT, 'adapters/install.sh'), '--dry-run', ...args], {
+      encoding: 'utf8', cwd, env: gitEnv({ HOME: home, ...env }),
+    });
+    const before = snapshot(base);
+    for (const [args, env] of [
+      [['--rcstack-home', 'rc']],
+      [['--rcstack-home=./rc']],
+      [['--rcstack-home', '../plain']],
+      [['--home', 'home']],
+      [['--home=home', '--rcstack-home', path.join(home, 'rc')]],
+      [[], { HOME: 'home' }],
+      [['--rcstack-home', path.join(cwd, 'rc')]],
+      [['--home', path.join(cwd, 'home')]],
+      // A trailing newline is the one a command substitution would drop.
+      [['--rcstack-home', `${home}/rc\n`]],
+      [['--home', `${home}\n`]],
+    ]) {
+      const label = JSON.stringify([args, env]);
+      const res = run(args, env);
+      assert.equal(res.status, 1, `${label}\n${res.stdout}${res.stderr}`);
+      assert.match(res.stderr, /^install: error: paths must not contain a newline[^\n]*\n$/, label);
+      assert.equal(res.stdout, '', `${label}: no plan is printed`);
+    }
+    // Only a path that needs the current directory is affected by it.
+    const absolute = run(['--home', home, '--rcstack-home', path.join(home, 'rc')]);
+    assert.equal(absolute.status, 0, absolute.stderr);
+    assert.ok(absolute.stdout.includes(`  rcstack home:  ${home}/rc\n`), absolute.stdout);
+    assert.deepEqual(snapshot(base), before);
+    assert.deepEqual(snapshot(home), []);
+  });
+
   test('refuses to install inside the source checkout', () => {
     const source = copySource();
     const home = freshHome();
