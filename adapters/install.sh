@@ -14,6 +14,10 @@
 # changes anything. --dry-run prints the plan and mutates nothing.
 set -euo pipefail
 unset CDPATH # with it, cd can enter another directory than the one named, and prints it into $(cd ...)
+# A git hook or `git rebase --exec` exports these. Every git call below names its directory with -C or as an
+# argument, and that alone selects the repository. Unset before the first git call and any child process.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_PREFIX
 
 RCSTACK_VERSION="0.3.6"
 SKILLS="rc-router rc-setup rc-init rc-doctor rc-retro"

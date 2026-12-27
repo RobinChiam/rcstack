@@ -403,6 +403,74 @@ describe('--from-local promote', () => {
     }
   });
 
+  test('reports and records the source commit whatever git location variables it inherits', () => {
+    const git = (dir, args) => {
+      const res = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: gitEnv() });
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    const { repo, commit } = createTaggedRepo(null);
+    const script = path.join(repo, 'adapters/install.sh');
+    const decoy = freshDir('decoy');
+    git(decoy, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(decoy, 'decoy.txt'), 'decoy\n');
+    git(decoy, ['add', 'decoy.txt']);
+    git(decoy, ['commit', '-q', '-m', 'decoy']);
+    const decoyGit = path.join(decoy, '.git');
+    const contents = (dir) => [snapshot(dir), fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((ent) => ent.isFile()).map((ent) => path.join(ent.parentPath ?? ent.path, ent.name)).sort().map(sha256File)];
+    const before = contents(decoy);
+    const values = {
+      GIT_DIR: decoyGit, GIT_WORK_TREE: decoy, GIT_COMMON_DIR: decoyGit, GIT_INDEX_FILE: path.join(decoyGit, 'index'),
+      GIT_OBJECT_DIRECTORY: path.join(decoyGit, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(decoyGit, 'objects'),
+      GIT_NAMESPACE: 'decoy', GIT_CEILING_DIRECTORIES: decoy, GIT_PREFIX: 'decoy/',
+    };
+    assert.deepEqual(Object.keys(values), GIT_LOCATION_VARS);
+    const sourceLine = `  source:        ${repo} (commit ${commit}, uncommitted changes: false)\n`;
+    const runs = [
+      ...Object.entries(values).map(([name, value]) => [name, { [name]: value }]),
+      ['a missing GIT_DIR', { GIT_DIR: path.join(decoy, 'missing') }],
+      ['all together', values],
+    ];
+    for (const [label, env] of runs) {
+      const res = install(freshHome(), ['--dry-run'], { script, env });
+      assert.equal(res.status, 0, `${label}\n${res.out}`);
+      assert.ok(res.stdout.includes(sourceLine), `${label}\n${res.out}`);
+      assert.equal(res.stderr, '', label);
+    }
+    assert.deepEqual(contents(decoy), before, 'previews leave the decoy alone');
+
+    // gitEnv() drops these variables, so install() passes them on as explicit extras.
+    for (const [label, env] of [['a clean environment', {}], ...runs.filter(([name]) => /^GIT_(DIR|WORK_TREE|OBJECT_DIRECTORY)$|all/.test(name))]) {
+      const home = freshHome();
+      const runtime = path.join(home, '.rcstack/runtime');
+      const res = install(home, [], { script, env });
+      assert.equal(res.status, 0, `${label}\n${res.out}`);
+      assert.ok(res.stdout.includes(sourceLine), `${label}\n${res.out}`);
+      const meta = JSON.parse(fs.readFileSync(path.join(home, '.rcstack/install-meta.json'), 'utf8'));
+      assert.deepEqual([meta.commit_sha, meta.dirty], [commit, false], label);
+      assert.equal(git(runtime, ['rev-parse', '--absolute-git-dir']), path.join(runtime, '.git'), label);
+      assert.equal(git(runtime, ['rev-parse', '--show-toplevel']), runtime, label);
+      assert.ok(fs.existsSync(path.join(runtime, '.git/objects/pack')), `${label}: the runtime repository has its own objects`);
+      assert.deepEqual(contents(decoy), before, `${label}: the decoy is byte-for-byte unchanged`);
+    }
+  });
+
+  test('reports the commit of a linked worktree when a hook names the main repository', () => {
+    const { repo, commit } = createTaggedRepo(null);
+    const linked = path.join(freshDir('linked'), 'worktree');
+    for (const [dir, ...args] of [
+      [repo, 'worktree', 'add', '-q', '--detach', linked],
+      [repo, 'commit', '-q', '--allow-empty', '-m', 'only in the main worktree'],
+    ]) assert.equal(spawnSync('git', ['-C', dir, ...args], { env: gitEnv() }).status, 0);
+    const git = path.join(repo, '.git');
+    for (const env of [{}, { GIT_DIR: git, GIT_WORK_TREE: repo, GIT_INDEX_FILE: path.join(git, 'index') }]) {
+      const res = install(freshHome(), ['--dry-run'], { script: path.join(linked, 'adapters/install.sh'), env });
+      assert.equal(res.status, 0, res.out);
+      assert.ok(res.stdout.includes(`  source:        ${linked} (commit ${commit}, uncommitted changes: false)\n`), res.out);
+    }
+  });
+
   test('installs dist read-only', () => {
     const home = freshHome();
     assert.equal(install(home).status, 0);
