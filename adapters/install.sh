@@ -373,9 +373,9 @@ owned_cli_target() {
 }
 cli_dest="$HOME_DIR/.local/bin/rcstack"
 if [ -L "$cli_dest" ]; then
-  cli_current="$(readlink "$cli_dest")"
-  owned_cli_target "$cli_current" ||
-    collide "$cli_dest is a symbolic link to an unrelated target ($cli_current); refusing to repoint it"
+  link_target "$cli_dest" || die "cannot read the link $cli_dest"
+  owned_cli_target "$LINK_TARGET" ||
+    collide "$cli_dest is a symbolic link to an unrelated target ($LINK_TARGET); refusing to repoint it"
 elif [ -e "$cli_dest" ]; then
   collide "$cli_dest exists and is not a symbolic link"
 fi
@@ -640,11 +640,11 @@ for harness in $HARNESSES; do
     dest="$HOME_DIR/$harness/skills/$skill"
     target="$DIST/skills/$skill"
     if [ -L "$dest" ]; then
-      current="$(readlink "$dest")"
-      if [ "$current" = "$target" ]; then
+      link_target "$dest" || die "cannot read the link $dest"
+      if [ "$LINK_TARGET" = "$target" ]; then
         say "$DO keep $dest -> $target"
       else
-        say "$DO repoint $dest -> $target (was -> $current)"
+        say "$DO repoint $dest -> $target (was -> $LINK_TARGET)"
         if [ "$DRY_RUN" -eq 0 ]; then
           rm -f "$dest"
           ln -s "$target" "$dest"
@@ -664,12 +664,12 @@ done
 cli_target="$DIST/bin/rcstack"
 if [ "$DRY_RUN" -eq 0 ]; then make_dir "$HOME_DIR/.local/bin"; fi
 if [ -L "$cli_dest" ]; then
-  current="$(readlink "$cli_dest")"
-  if [ "$current" = "$cli_target" ]; then
+  link_target "$cli_dest" || die "cannot read the link $cli_dest"
+  if [ "$LINK_TARGET" = "$cli_target" ]; then
     say "$DO keep $cli_dest -> $cli_target"
   else
-    owned_cli_target "$current" || die "refusing to repoint $cli_dest -> $current (it changed during the install)"
-    say "$DO repoint $cli_dest -> $cli_target (was -> $current)"
+    owned_cli_target "$LINK_TARGET" || die "refusing to repoint $cli_dest -> $LINK_TARGET (it changed during the install)"
+    say "$DO repoint $cli_dest -> $cli_target (was -> $LINK_TARGET)"
     if [ "$DRY_RUN" -eq 0 ]; then
       rm -f "$cli_dest"
       ln -s "$cli_target" "$cli_dest"

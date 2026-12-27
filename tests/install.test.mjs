@@ -484,6 +484,30 @@ describe('upgrades and idempotency', () => {
     assertLinks(home);
   });
 
+  test('repoints a skill link whose target only differs by trailing newlines, and keeps the exact one', () => {
+    const home = freshHome();
+    const skillsDir = path.join(home, '.codex/skills');
+    const target = (skill) => path.join(home, '.rcstack/dist/skills', skill);
+    fs.mkdirSync(skillsDir, { recursive: true });
+    fs.symlinkSync(`${target('rc-init')}\n`, path.join(skillsDir, 'rc-init'));
+    fs.symlinkSync(`${target('rc-doctor')}\n\n`, path.join(skillsDir, 'rc-doctor'));
+    fs.symlinkSync('/old/rc-retro', path.join(skillsDir, 'rc-retro'));
+    fs.symlinkSync(target('rc-setup'), path.join(skillsDir, 'rc-setup'));
+    const inode = fs.lstatSync(path.join(skillsDir, 'rc-setup')).ino;
+    const before = snapshot(home);
+    for (const args of [['--dry-run'], []]) {
+      const res = install(home, args);
+      assert.equal(res.status, 0, res.out);
+      for (const skill of ['rc-init', 'rc-doctor', 'rc-retro']) {
+        assert.ok(res.stdout.includes(` repoint ${path.join(skillsDir, skill)} -> ${target(skill)} (was -> `), `${skill}\n${res.stdout}`);
+      }
+      assert.ok(res.stdout.includes(` keep ${path.join(skillsDir, 'rc-setup')} -> ${target('rc-setup')}\n`), res.stdout);
+      if (args.length) assert.deepEqual(snapshot(home), before);
+    }
+    assertLinks(home);
+    assert.equal(fs.lstatSync(path.join(skillsDir, 'rc-setup')).ino, inode, 'an exact link is not rewritten');
+  });
+
   test('leaves unrelated skills in harness directories alone', () => {
     const home = freshHome();
     const mine = path.join(home, '.claude', 'skills', 'my-skill');
@@ -2094,6 +2118,30 @@ describe('refusals', () => {
     assert.equal(second.status, 0, second.out);
     assert.match(second.stdout, /-> keep .*\.local\/bin\/rcstack -> /);
     assert.equal(fs.lstatSync(cliLink).ino, inode, 'an exact link is not rewritten');
+  });
+
+  test('refuses a CLI link that differs from the exact target only by trailing newlines', () => {
+    for (const tail of ['\n', '\n\n']) {
+      const home = freshHome();
+      const cliLink = path.join(home, '.local/bin/rcstack');
+      fs.mkdirSync(path.dirname(cliLink), { recursive: true });
+      fs.symlinkSync(`${path.join(home, '.rcstack/dist/bin/rcstack')}${tail}`, cliLink);
+      const before = snapshot(home);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, args);
+        assert.equal(res.status, 1, res.out);
+        assert.match(res.stderr, /COLLISION: .*\.local\/bin\/rcstack is a symbolic link to an unrelated target/);
+        assert.deepEqual(snapshot(home), before);
+      }
+    }
+    // The same link planted after preflight is refused by the second check.
+    const home = freshHome();
+    const cliLink = path.join(home, '.local/bin/rcstack');
+    const target = `${path.join(home, '.rcstack/dist/bin/rcstack')}\n`;
+    const res = install(home, [], { env: shimDuringStaging(`mkdir -p '${path.dirname(cliLink)}'; ln -s '${target}' '${cliLink}'`) });
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.stderr, /error: refusing to repoint/);
+    assert.equal(fs.readlinkSync(cliLink), target);
   });
 
   test('refuses to repoint a CLI link that changed during the install', () => {
