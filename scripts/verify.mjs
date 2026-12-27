@@ -646,6 +646,21 @@ export function checkSchemaKeywords(schema, root = schema, at = '#') {
   }
 }
 
+/**
+ * Why a parsed schema file cannot be used, or []. A file must hold a non-empty object: a boolean is
+ * a schema only inside another one, and an empty object constrains nothing.
+ */
+function schemaFileErrors(schema) {
+  if (!isPlainObject(schema)) return [`the schema root must be an object, got ${jsonType(schema)}`];
+  if (Object.keys(schema).length === 0) return ['the schema root is empty, so it constrains nothing'];
+  try {
+    checkSchemaKeywords(schema);
+    return [];
+  } catch (err) {
+    return [err.message];
+  }
+}
+
 function jsonType(v) {
   if (v === null) return 'null';
   if (Array.isArray(v)) return 'array';
@@ -1059,7 +1074,7 @@ export function checkProfileDocument(text, schema) {
     if (errors.length === 0) errors.push(...checkProfileInvariants(document));
     return { profiles: errors.length === 0 ? { [document.profile]: document } : {}, errors };
   }
-  if (!schema.$defs?.main_profile) return { profiles: {}, errors: ['schema has no consolidated profile definition'] };
+  if (!schema?.$defs?.main_profile) return { profiles: {}, errors: ['schema has no consolidated profile definition'] };
   const errors = validateNode(document, schema.$defs.main_profile, schema, '$');
   errors.push(...profilePortabilityErrors(document.models));
   if (errors.length > 0) return { profiles: {}, errors };
@@ -1597,13 +1612,7 @@ function checkProfiles(root, r) {
     exactEntries(root, 'profiles', ['schema.json', 'rcstack-main.yaml'], 'file'),
   );
   const schema = loadJson(root, 'profiles/schema.json');
-  if (schema.value !== null) {
-    try {
-      checkSchemaKeywords(schema.value);
-    } catch (err) {
-      schema.errors.push(err.message);
-    }
-  }
+  if (schema.errors.length === 0) schema.errors.push(...schemaFileErrors(schema.value));
   r.check('S2 profiles/schema.json is valid JSON Schema this validator fully enforces', schema.errors);
   const rel = 'profiles/rcstack-main.yaml';
   const text = read(root, rel);
@@ -1628,30 +1637,26 @@ function checkContracts(root, r) {
     );
   }
   const telemetry = loadJson(root, 'contracts/telemetry-event.schema.json');
-  if (telemetry.value !== null) {
-    try {
-      checkSchemaKeywords(telemetry.value);
-      const s = telemetry.value;
-      for (const field of TELEMETRY_REQUIRED_FIELDS) {
-        if (!(s.required ?? []).includes(field)) telemetry.errors.push(`"${field}" is not required`);
-        if (!Object.hasOwn(s.properties ?? {}, field)) telemetry.errors.push(`"${field}" has no property schema`);
+  if (telemetry.errors.length === 0) telemetry.errors.push(...schemaFileErrors(telemetry.value));
+  if (telemetry.errors.length === 0) {
+    const s = telemetry.value;
+    for (const field of TELEMETRY_REQUIRED_FIELDS) {
+      if (!(s.required ?? []).includes(field)) telemetry.errors.push(`"${field}" is not required`);
+      if (!Object.hasOwn(s.properties ?? {}, field)) telemetry.errors.push(`"${field}" has no property schema`);
+    }
+    if (s.properties?.schema_version?.const !== 1) telemetry.errors.push('schema_version must be const 1');
+    if (s.additionalProperties !== false) telemetry.errors.push('additionalProperties must be false');
+    const expectedPlaybooks = PLAYBOOKS.filter((p) => p.tier >= 1).map((p) => p.name);
+    const actualPlaybooks = s.properties?.playbook?.enum;
+    if (!Array.isArray(actualPlaybooks)) {
+      telemetry.errors.push('playbook.enum must be an array');
+    } else {
+      for (const name of expectedPlaybooks) {
+        if (!actualPlaybooks.includes(name)) telemetry.errors.push(`playbook.enum is missing "${name}"`);
       }
-      if (s.properties?.schema_version?.const !== 1) telemetry.errors.push('schema_version must be const 1');
-      if (s.additionalProperties !== false) telemetry.errors.push('additionalProperties must be false');
-      const expectedPlaybooks = PLAYBOOKS.filter((p) => p.tier >= 1).map((p) => p.name);
-      const actualPlaybooks = s.properties?.playbook?.enum;
-      if (!Array.isArray(actualPlaybooks)) {
-        telemetry.errors.push('playbook.enum must be an array');
-      } else {
-        for (const name of expectedPlaybooks) {
-          if (!actualPlaybooks.includes(name)) telemetry.errors.push(`playbook.enum is missing "${name}"`);
-        }
-        for (const name of actualPlaybooks) {
-          if (!expectedPlaybooks.includes(name)) telemetry.errors.push(`playbook.enum lists unexpected playbook "${name}"`);
-        }
+      for (const name of actualPlaybooks) {
+        if (!expectedPlaybooks.includes(name)) telemetry.errors.push(`playbook.enum lists unexpected playbook "${name}"`);
       }
-    } catch (err) {
-      telemetry.errors.push(err.message);
     }
   }
   r.check('S2 contracts/telemetry-event.schema.json is valid and requires every telemetry field', telemetry.errors);
@@ -1993,7 +1998,7 @@ export function runProfileCheck({ profilePath, schemaPath }) {
   const schemaErrors = [];
   try {
     schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
-    checkSchemaKeywords(schema);
+    schemaErrors.push(...schemaFileErrors(schema));
   } catch (err) {
     schemaErrors.push(err.message);
   }

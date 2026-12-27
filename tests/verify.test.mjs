@@ -974,6 +974,58 @@ describe('repository validation', () => {
     expectFailure((root) => edit(root, 'contracts/work-receipt.md', (t) => t.replaceAll('review_hotspot', 'hotspot')), /missing "review_hotspot"/, 2);
   });
 
+  test('fails on a schema file whose root is not a usable schema object, before anything depends on it', () => {
+    const telemetry = 'contracts/telemetry-event.schema.json';
+    const profile = 'profiles/schema.json';
+    const roots = {
+      null: /the schema root must be an object, got null/,
+      true: /the schema root must be an object, got boolean/,
+      '7.0': /the schema root must be an object, got integer/,
+      '"text"': /the schema root must be an object, got string/,
+      '[]': /the schema root must be an object, got array/,
+      '{}': /the schema root is empty/,
+      '{"type": "object",': /invalid JSON/,
+      '{"type": "object", "format": "x"}': /unsupported JSON Schema keyword "format"/,
+    };
+    const root = copyRepo();
+    for (const [rel, name] of [[telemetry, /^S2 contracts\/telemetry-event\.schema\.json is valid/], [profile, /^S2 profiles\/schema\.json is valid/]]) {
+      const original = fs.readFileSync(path.join(root, rel));
+      for (const [text, wanted] of Object.entries(roots)) {
+        fs.writeFileSync(path.join(root, rel), text);
+        const report = runVerify({ root, slice: 2 });
+        const check = report.results.find((res) => name.test(res.name));
+        assert.equal(check?.ok, false, `${rel}: ${text}`);
+        assert.match(check.errors.join('\n'), wanted, `${rel}: ${text}`);
+        const all = report.failures.map((f) => `${f.name}\n${f.errors.join('\n')}`).join('\n');
+        assert.doesNotMatch(all, /internal error|TypeError/, `${rel}: ${text}`);
+        if (rel === profile) {
+          assert.match(all, /cannot validate: profiles\/schema\.json is unusable/, text);
+          const alone = cli(root, ['--profile', path.join(root, 'profiles/rcstack-main.yaml')]);
+          assert.equal(alone.status, 1, text);
+          assert.match(alone.stdout, /\[FAIL\] schema /, text);
+          assert.doesNotMatch(alone.stdout, /\[PASS\]/, text);
+        }
+      }
+      fs.writeFileSync(path.join(root, rel), original);
+    }
+    assert.equal(failures(root, 2), '', 'the shipped schemas keep every check and pass');
+  });
+
+  test('a schema object that omits what depends on it fails with a named reason, not an exception', () => {
+    const root = copyRepo();
+    const telemetry = path.join(root, 'contracts/telemetry-event.schema.json');
+    const original = fs.readFileSync(telemetry);
+    fs.writeFileSync(telemetry, '{"type": "object", "properties": {"playbook": true}}');
+    const report = failures(root, 2);
+    assert.match(report, /"schema_version" is not required[\s\S]*playbook\.enum must be an array/);
+    assert.doesNotMatch(report, /internal error/);
+    fs.writeFileSync(telemetry, original);
+    fs.writeFileSync(path.join(root, 'profiles/schema.json'), '{"type": "object"}');
+    const profile = failures(root, 2);
+    assert.match(profile, /schema has no consolidated profile definition/);
+    assert.doesNotMatch(profile, /internal error/);
+  });
+
   test('fails on a script with a syntax error or a non-executable installer', () => {
     expectFailure((root) => fs.appendFileSync(path.join(root, 'scripts/rc-log.mjs'), '\nconst = ;\n'), /scripts\/rc-log\.mjs passes node --check/);
     expectFailure((root) => fs.chmodSync(path.join(root, 'adapters/install.sh'), 0o644), /is not executable/);
