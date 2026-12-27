@@ -1999,6 +1999,56 @@ describe('refusals', () => {
     assert.deepEqual(snapshot(home), before);
   });
 
+  test('refuses a legacy or consolidated profile that is not a regular file, in every mode', () => {
+    const make = {
+      directory: (at) => {
+        fs.mkdirSync(at);
+        fs.writeFileSync(path.join(at, 'notes.txt'), 'mine\n');
+      },
+      'link to a file': (at) => {
+        fs.writeFileSync(`${at}.elsewhere`, '# linked profile\n');
+        fs.symlinkSync(`${at}.elsewhere`, at);
+      },
+      'dangling link': (at) => fs.symlinkSync(`${at}.missing`, at),
+    };
+    for (const [name, kind] of [
+      ['rcstack-engineering.yaml', 'directory'],
+      ['rcstack-study.yaml', 'link to a file'],
+      ['rcstack-research.yaml', 'dangling link'],
+      [MAIN_PROFILE, 'directory'],
+      [MAIN_PROFILE, 'link to a file'],
+    ]) {
+      const home = freshHome();
+      const profiles = path.join(home, '.rcstack/profiles');
+      fs.mkdirSync(profiles, { recursive: true });
+      fs.writeFileSync(path.join(profiles, 'custom-team.yaml'), '# custom\n');
+      make[kind](path.join(profiles, name));
+      const before = snapshot(home);
+      for (const args of [['--dry-run'], ['--dry-run', '--sync-shipped-profiles'], [], ['--sync-shipped-profiles']]) {
+        const label = `${name} as a ${kind} ${args.join(' ')}`;
+        const res = install(home, args);
+        assert.equal(res.status, 1, `${label}\n${res.out}`);
+        assert.ok(res.stderr.includes(`COLLISION: ${path.join(profiles, name)} exists and is not a regular file`), `${label}\n${res.stderr}`);
+        assert.match(res.stderr, /refusing to overwrite 1 conflicting destination/, `${label}: reported once`);
+        assert.doesNotMatch(res.stdout, /keep|skip seeding/, `${label}: no preservation is promised`);
+        assert.deepEqual(snapshot(home), before, `${label}: nothing changed`);
+      }
+    }
+  });
+
+  test('refuses a legacy profile name taken by a directory during the install, before and after the swap', () => {
+    for (const command of ['cp', 'date']) {
+      const home = freshHome();
+      const profiles = path.join(home, '.rcstack/profiles');
+      const res = install(home, [], { env: shimDuringStaging(`mkdir -p '${profiles}/rcstack-study.yaml'`, command) });
+      assert.equal(res.status, 1, res.out);
+      assert.match(res.stderr, /error: .*rcstack-study\.yaml exists and is not a regular file/);
+      assert.doesNotMatch(res.stdout, /skip seeding/);
+      assert.deepEqual(fs.readdirSync(profiles), ['rcstack-study.yaml']);
+      assert.equal(fs.existsSync(path.join(home, '.rcstack/dist')), command === 'date', command);
+    }
+  });
+
   test('refuses while another install holds the lock', () => {
     const home = freshHome();
     fs.mkdirSync(path.join(home, '.rcstack', '.install.lock'), { recursive: true });

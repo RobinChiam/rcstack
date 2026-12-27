@@ -351,15 +351,19 @@ if [ -L "$cli_dest" ]; then
 elif [ -e "$cli_dest" ]; then
   collide "$cli_dest exists and is not a symbolic link"
 fi
-if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
-  for shipped in "$SRC"/profiles/*.yaml; do
-    [ -f "$shipped" ] || continue
-    shipped_dest="$RC_HOME/profiles/$(basename "$shipped")"
-    if present "$shipped_dest" && { [ -L "$shipped_dest" ] || [ ! -f "$shipped_dest" ]; }; then
-      collide "$shipped_dest exists and is not a regular file"
+# A shipped or legacy profile name must hold a regular file. Routing ignores links and cannot read a
+# directory, so neither may be promised as preserved or keep the consolidated profile from being seeded.
+# $1 reports a problem, as in check_dist.
+check_profiles() {
+  local name dest
+  for name in $MAIN_PROFILE $LEGACY_PROFILES; do
+    dest="$RC_HOME/profiles/$name"
+    if present "$dest" && { [ -L "$dest" ] || [ ! -f "$dest" ]; }; then
+      "$1" "$dest exists and is not a regular file"
     fi
   done
-fi
+}
+check_profiles collide
 [ "$collisions" -eq 0 ] ||
   die "refusing to overwrite $collisions conflicting destination(s); move them aside and re-run. Nothing was changed"
 
@@ -455,6 +459,7 @@ say "$DO atomically swap staging into $DIST"
 if [ "$DRY_RUN" -eq 0 ]; then
   check_dist die
   check_dirs die "$SRC" "${DEST_DIRS[@]}"
+  check_profiles die
   if [ ! -e "$DIST" ]; then
     mv "$STAGE" "$DIST"
     STAGE=""
@@ -483,7 +488,10 @@ if [ "$DRY_RUN" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------- 4. profiles
-if [ "$DRY_RUN" -eq 0 ]; then make_dir "$RC_HOME/profiles"; fi
+if [ "$DRY_RUN" -eq 0 ]; then
+  make_dir "$RC_HOME/profiles"
+  check_profiles die
+fi
 main_dest="$RC_HOME/profiles/$MAIN_PROFILE"
 has_legacy=0
 for legacy in $LEGACY_PROFILES; do
