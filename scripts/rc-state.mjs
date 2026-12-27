@@ -710,17 +710,48 @@ function lockPaths(runtimeDir) {
   return { lock: path.join(runtimeDir, '.rc-state.lock'), guard: path.join(runtimeDir, '.rc-state.lock.guard') };
 }
 
+/** Far above any owner record, which holds a token, a few numbers and a host name. */
+const MAX_OWNER_BYTES = 4096;
+
+/**
+ * The owner record of a lock, or null without a usable one. Never waits and never follows a link:
+ * opening a named pipe would block for as long as nobody writes to it.
+ */
 function readOwner(lockFile) {
+  let fd;
   try {
-    return JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+    fd = fs.openSync(lockFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    if (!fs.fstatSync(fd).isFile()) return null;
+    const bytes = Buffer.alloc(MAX_OWNER_BYTES + 1);
+    let size = 0;
+    for (let count = 1; count > 0 && size < bytes.length; size += count) count = fs.readSync(fd, bytes, size, bytes.length - size, size);
+    return size > MAX_OWNER_BYTES ? null : JSON.parse(bytes.toString('utf8', 0, size));
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Only regular files are ever written as lock or guard; waiting for anything else cannot help. */
+function assertLockFiles(paths) {
+  for (const file of [paths.lock, paths.guard]) {
+    let found;
+    try {
+      found = fs.lstatSync(file, { throwIfNoEntry: false });
+    } catch (err) {
+      fail('LOCK_INVALID', `cannot inspect the state lock ${file}: ${err.message}`);
+    }
+    if (found && !found.isFile()) {
+      const kind = found.isSymbolicLink() ? 'a link' : found.isFIFO() ? 'a named pipe' : found.isDirectory() ? 'a directory' : 'a special file';
+      fail('LOCK_INVALID', `${file} is ${kind}, not a lock that rc-state wrote; nothing was recorded. Once no other rc-state command is running, move it away and run the command again`);
+    }
   }
 }
 
 function ageMs(file) {
   try {
-    return Date.now() - fs.statSync(file).mtimeMs;
+    return Date.now() - fs.lstatSync(file).mtimeMs;
   } catch {
     return null;
   }
@@ -831,6 +862,7 @@ function acquireLock(paths, { timeoutMs, staleMs }) {
   const record = { token, pid: process.pid, pid_ns: pidNamespace(), host: os.hostname(), acquired_at: new Date().toISOString() };
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    assertLockFiles(paths);
     if (tryCreateLock(paths.lock, record)) return token;
     reclaimIfStale(paths, staleMs);
     if (Date.now() >= deadline) {

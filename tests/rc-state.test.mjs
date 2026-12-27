@@ -1807,6 +1807,88 @@ describe('locking', () => {
     assert.deepEqual(leftovers(f), []);
   });
 
+  /** One transition that is killed, and so fails the test, when it does not come back. */
+  const bounded = (f, args = [], env = ENV) => {
+    const res = spawnSync(process.execPath, [SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--expected-rev', '1', '--next', 'x', ...args], { encoding: 'utf8', env, timeout: 60000 });
+    assert.equal(res.error, undefined, `the writer did not return: ${res.error?.message}`);
+    return res;
+  };
+  const mkfifo = (file) => assert.equal(spawnSync('mkfifo', [file]).status, 0);
+
+  test('a lock or guard that is not a regular file is reported at once, never waited for, followed or removed', () => {
+    const f = fixture();
+    init(f);
+    const committed = fs.readFileSync(stateFile(f), 'utf8');
+    const elsewhere = path.join(path.dirname(f.repo), 'elsewhere');
+    const old = new Date(Date.now() - 86400000);
+    const dead = JSON.stringify({ token: 'dead-owner', pid: deadPid(), host: os.hostname() });
+    fs.writeFileSync(elsewhere, dead);
+    fs.utimesSync(elsewhere, old, old);
+    const kinds = {
+      'a named pipe': mkfifo,
+      'a link': (file) => fs.symlinkSync(elsewhere, file),
+      'a link ': (file) => fs.symlinkSync(`${elsewhere}-missing`, file),
+      'a directory': (file) => fs.mkdirSync(file),
+    };
+    for (const file of [lockOf(f), guardOf(f)]) {
+      for (const [kind, make] of Object.entries(kinds)) {
+        make(file);
+        // The timeout is longer than the test allows, so only an immediate refusal passes.
+        const res = bounded(f, ['--lock-timeout-ms', '600000', '--stale-lock-ms', '0']);
+        assert.equal(res.status, 1, res.stdout);
+        assert.ok(res.stderr.startsWith(`rc-state: LOCK_INVALID: ${file} is ${kind.trim()}, not a lock`), res.stderr);
+        assert.deepEqual(leftovers(f), [path.basename(file)], 'the object is left alone, and nothing is added');
+        fs.rmSync(file, { recursive: true });
+      }
+    }
+    assert.equal(fs.readFileSync(elsewhere, 'utf8'), dead);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8'), committed);
+    assert.equal(shadowLog(f).length, 1);
+    assert.equal(bounded(f).status, 0, 'moving the object away is enough');
+    assert.deepEqual(leftovers(f), []);
+  });
+
+  test('a lock replaced by a pipe or link while its writer works stops the commit without blocking', () => {
+    const owner = path.join(SANDBOX, 'copied-owner');
+    for (const kind of ['pipe', 'link']) {
+      const f = fixture();
+      init(f);
+      const preload = path.join(path.dirname(f.repo), 'replace.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const real = fs.fsyncSync;
+        const { LOCK, KIND, OWNER } = process.env;
+        fs.fsyncSync = (fd) => {
+          real(fd);
+          // The link leads to a true copy of the record: only the kind of file gives it away.
+          fs.copyFileSync(LOCK, OWNER);
+          fs.unlinkSync(LOCK);
+          if (KIND === 'link') fs.symlinkSync(OWNER, LOCK);
+          else require('node:child_process').spawnSync('mkfifo', [LOCK]);
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      const res = bounded(f, [], { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, LOCK: lockOf(f), KIND: kind, OWNER: owner });
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /^rc-state: LOCK_LOST: /, kind);
+      assert.equal(shadowLog(f).length, 1, kind);
+      assert.deepEqual(leftovers(f), ['.rc-state.lock'], `${kind}: a foreign object is not removed`);
+      fs.rmSync(lockOf(f));
+      assert.equal(bounded(f).status, 0, kind);
+    }
+  });
+
+  test('an oversized lock file is not read whole and counts as a lock without an owner', () => {
+    const f = fixture();
+    init(f);
+    const owner = { token: 'dead-owner', pid: deadPid(), host: os.hostname() };
+    holdLock(f, { ...owner, padding: 'x'.repeat(1024 * 1024) });
+    assert.match(bounded(f, ['--lock-timeout-ms', '100']).stderr, /LOCK_TIMEOUT: .*does not say which process holds it/);
+    fs.rmSync(lockOf(f));
+    holdLock(f, { ...owner, host: os.hostname(), padding: 'x'.repeat(3000) });
+    assert.equal(bounded(f).status, 0, 'an ordinary record of a dead owner is still reclaimed');
+  });
+
   test('never deletes a lock while another writer holds the guard', () => {
     const f = fixture();
     init(f);
