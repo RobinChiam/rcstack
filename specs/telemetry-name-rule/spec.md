@@ -18,8 +18,9 @@ names of that kind are one seat.
 of `audit_accepted` and `audit_dismissed` through the gate, for every playbook. An error reads
 `<field>: model identity ...`. `scripts/rc-receipt.mjs` exports `modelIdentityError(name, label)`, the
 gate's own rule for one name: null when it is accepted, else the reason. It never repeats an opaque
-identifier. A refused name takes no part in the later comparisons, and schema errors show a count key
-that holds an identifier as `(opaque identifier)`. For names outside ASCII, which only stored rows hold,
+identifier. A refused name takes no part in the later comparisons. Schema errors name a count by its key,
+so when a map has such an error and a key with an identifier, the messages come from a copy of the row
+in which that key reads `(opaque identifier, key <n>)`, and the refusal is added. For names outside ASCII, which only stored rows hold,
 the consensus comparison removes trailing effort words and leaves the rest to `sameModel`.
 
 ## Non-Overlapping File Slices
@@ -31,6 +32,8 @@ the consensus comparison removes trailing effort words and leaves the rest to `s
 ## Failure Modes
 
 - The export and the gate drift apart → a receipt test compares their verdicts name by name.
+- Replacing one identifier in a finished message leaves the rest of a longer one → no text is replaced; the
+  messages are built without the key.
 - A later message repeats a refused identifier → refused names are not compared, and a test searches the output.
 - A degraded A1 row with a name outside ASCII is refused → intended; use the profile's ASCII name.
 - An unversioned label such as `Builder One` is refused → intended; the gate refuses it as well.

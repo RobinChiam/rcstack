@@ -495,6 +495,73 @@ describe('reviewer != builder', () => {
     assert.match(errorsOf({ reviewers: [], ...none }), /requires an independent audit/);
   });
 
+  test('schema errors about count keys never hold any part of an opaque identifier, however keys overlap', () => {
+    const uuid = '550e8400-e29b-41d4-a716-446655440000';
+    const refusal = 'model identity contains an opaque identifier; name the model and its version only';
+    const wrong = ['bad', -1];
+    // Text of the messages themselves; a key may hold the same words without being repeated.
+    const ownText = `$.audit_accepted. $.audit_dismissed. expected integer, got string must be >= 0 (opaque identifier, key 1): expected (opaque identifier, key 1): must ${refusal} "status": "REJECTED" "errors": `;
+    const check = (row, opaque, label, { args = [], direct = false } = {}) => {
+      const file = tmpFile();
+      // The command prints exactly this list; most of the combinations below need no process of their own.
+      const res = direct ? { status: 1, stdout: '', stderr: '', json: { errors: validateEvent(event(row), SCHEMA) } }
+        : cli([...args, '--file', file, '--json', JSON.stringify(event(row))]);
+      assert.equal(res.status, 1, label);
+      const out = res.stdout + res.stderr;
+      const text = `${out}\n${res.json.errors.join('\n')}`;
+      for (const key of opaque) {
+        for (let i = 0; i + 6 <= Math.max(key.length, 6); i += 1) {
+          const part = key.slice(i, i + 6);
+          if (part.length === 6 && !ownText.includes(part)) assert.equal(text.includes(part), false, `${label}: ${JSON.stringify(part)} in ${text}`);
+        }
+      }
+      assert.equal(fs.existsSync(file), false);
+      return res.json.errors;
+    };
+    const pairs = [
+      ['0x1f', `0x1f-${uuid}`], ['3f2a9c1b', `3f2a9c1b-${uuid}`], ['3f2a9c1b', '3f2a9c1b-e29b-41d4-a716-446655440000'], // prefix
+      ['0x1f', '0x1fdeadbeef'], [uuid, `Atlas ${uuid}`], ['0xdeadbeef', `${uuid} 0xdeadbeef`], // suffix
+      ['0x1f', `Atlas 0x1f ${uuid}`], ['3f2a9c1b', `Atlas-3f2a9c1b-${uuid} 4`], // infix
+      ['$.audit_accepted.0x1f', '0x1fdeadbeef'], ['0x1f: expected', `0x1f: expected integer ${uuid}`], // text of a path or message
+    ];
+    for (const pair of pairs) {
+      for (const keys of [pair, [...pair].reverse()]) {
+        for (const [one, two] of [[1, 'bad'], ['bad', 1], ['bad', 'bad'], [-1, 'bad'], ['bad', -1]]) {
+          const label = `${JSON.stringify(keys)} ${one} ${two}`;
+          const direct = one !== 'bad' || two !== 'bad';
+          const same = check({ audit_accepted: { [keys[0]]: one, [keys[1]]: two, 'Iris 2': 'bad' } }, keys, label, { direct });
+          assert.ok(same.includes('$.audit_accepted.Iris 2: expected integer, got string'), `${label}: an ordinary key is still named`);
+          assert.ok(same.includes(`audit_accepted: ${refusal}`), label);
+          for (const [i, count] of [one, two].entries()) {
+            const at = `$.audit_accepted.(opaque identifier, key ${i + 1}): `;
+            assert.equal(same.some((e) => e.startsWith(at)), wrong.includes(count), `${label}: ${same}`);
+          }
+          const across = check({ audit_accepted: { [keys[0]]: one }, audit_dismissed: { [keys[1]]: two, 'Iris 2': -1 } }, keys, `${label}, two maps`, { direct });
+          assert.ok(across.includes('$.audit_dismissed.Iris 2: must be >= 0'), label);
+        }
+      }
+    }
+
+    // Regular-expression characters, replacement patterns, message words, and a key the schema refuses as a name.
+    for (const key of [`.*+?^$\{}()|[\\] ${uuid}`, `$& $1 $\` ${uuid}`, `a.c ${uuid}`, `expected integer 0x1fdeadbeef`, `audit_accepted ${uuid}`, `errors ${uuid}`, `$.audit_accepted ${uuid}`,
+      ` ${uuid}`, `${uuid}\n`, `${uuid} ${'q'.repeat(100)}`, `\u901a\u4e49 ${uuid}`]) {
+      const errors = check({ audit_accepted: { [key]: 'bad', abc: 'bad', 'Iris 2': 'bad' } }, [key], JSON.stringify(key));
+      assert.deepEqual(errors, [
+        '$.audit_accepted.(opaque identifier, key 1): expected integer, got string',
+        '$.audit_accepted.abc: expected integer, got string', '$.audit_accepted.Iris 2: expected integer, got string', `audit_accepted: ${refusal}`,
+      ]);
+    }
+    // A key refused only as a name leaves the refusal, never an empty list; so does a stricter schema of the caller.
+    assert.deepEqual(check({ audit_accepted: { [` ${uuid}`]: 1 } }, [uuid], 'a name with a blank'), [`audit_accepted: ${refusal}`]);
+    const strict = path.join(SANDBOX, 'strict-counts.json');
+    fs.writeFileSync(strict, JSON.stringify({ properties: { audit_accepted: { required: [`Atlas ${uuid}`], additionalProperties: { maximum: 0 } } } }));
+    assert.deepEqual(check({ audit_accepted: { '0x1f': 1, [`Atlas ${uuid}`]: 1 } }, [`Atlas ${uuid}`], 'a schema of the caller', { args: ['--schema', strict] }), [
+      '$.audit_accepted.(opaque identifier, key 1): must be <= 0', '$.audit_accepted.(opaque identifier, key 2): must be <= 0', `audit_accepted: ${refusal}`,
+    ]);
+    // Without an identifier the schema errors are unchanged.
+    assert.deepEqual(validateEvent(event({ audit_accepted: { 'opaque identifier ?': 'bad' } }), SCHEMA), ['$.audit_accepted.opaque identifier ?: expected integer, got string']);
+  });
+
   test('statistics still read rows whose names the appender now refuses, and tell foreign names apart', () => {
     const runtime = path.dirname(tmpFile());
     fs.mkdirSync(runtime);

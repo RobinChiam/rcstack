@@ -111,11 +111,29 @@ export function countErrors(event) {
 
 const COUNT_FIELDS = ['audit_accepted', 'audit_dismissed'];
 
-/** Replace count keys that hold an opaque identifier: the schema names the key in its errors (DEC-142). */
-function withoutIdentifiers(errors, event) {
-  const keys = COUNT_FIELDS.flatMap((field) => (isPlainObject(event[field]) ? Object.keys(event[field]) : []))
-    .filter((key) => errors.some((error) => error.includes(key)) && modelIdentityError(key)?.includes('opaque identifier'));
-  return errors.map((error) => keys.reduce((text, key) => text.replaceAll(key, '(opaque identifier)'), error));
+const holdsIdentifier = (name) => modelIdentityError(name)?.startsWith('model identity contains an opaque identifier');
+
+/**
+ * The schema errors of an event, without the opaque identifiers in its count keys (DEC-251). The validator
+ * names a count by its key, so the messages come from a copy in which each such key is replaced by its
+ * position: the identifier never enters them, and nothing is searched for in text. The copy may satisfy a
+ * rule about names that the event broke, so the refusal of the key is added, and the list is never empty.
+ */
+function schemaErrors(event, schema) {
+  const errors = validateSchema(event, schema);
+  const masked = { ...event };
+  const refusals = [];
+  for (const field of COUNT_FIELDS) {
+    if (!isPlainObject(event[field]) || !errors.some((e) => e.startsWith(`$.${field}.`))) continue; // no key is named
+    if (!Object.keys(event[field]).some(holdsIdentifier)) continue;
+    masked[field] = Object.fromEntries(Object.entries(event[field])
+      .map(([key, count], i) => [holdsIdentifier(key) ? `(opaque identifier, key ${i + 1})` : key, count]));
+    refusals.push(`${field}: ${modelIdentityError(Object.keys(event[field]).find(holdsIdentifier))}`);
+  }
+  if (refusals.length === 0) return errors;
+  // A schema of the caller may require a key by its own name; its absence from the copy is no error.
+  const real = (e) => errors.includes(e) || COUNT_FIELDS.some((field) => e.startsWith(`$.${field}.(opaque identifier, key `));
+  return [...validateSchema(masked, schema).filter(real), ...refusals];
 }
 
 /** Cross-field rules. Call only on a schema-valid event. */
@@ -236,16 +254,16 @@ export function validateEvent(event, schema = shippedContract()) {
   if (!isPlainObject(event)) return ['$: the telemetry payload must be a JSON object'];
   // Extra constraints cannot replace the event contract or mask its specific diagnostics.
   const canonical = shippedContract();
-  const extra = schema === canonical ? [] : validateSchema(event, schema);
-  const errors = validateSchema(event, canonical);
-  if (errors.length === 0) return extra.length ? withoutIdentifiers(extra, event) : semanticErrors(event);
+  const extra = schema === canonical ? [] : schemaErrors(event, schema);
+  const errors = schemaErrors(event, canonical);
+  if (errors.length === 0) return extra.length ? extra : semanticErrors(event);
   // If every property passed shape/type checks and only a root cross-field rule failed,
   // return the specific semantic errors instead of a generic shape mismatch.
   if (errors.length === 1 && errors[0] === `$: ${ANY_OF_MISMATCH}`) {
     const semantic = semanticErrors(event);
     if (semantic.length > 0) return semantic;
   }
-  return withoutIdentifiers(errors, event);
+  return errors;
 }
 
 /** Append one line. Refuses to follow a symlink, and repairs a missing trailing newline first. */
