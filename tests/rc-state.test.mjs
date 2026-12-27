@@ -1414,6 +1414,29 @@ describe('transition', () => {
     assert.doesNotMatch(typed.stdout, /^rc-state: OK/m);
   });
 
+  test('the marker of an empty section is refused as a goal or next step, and kept as a blocker', () => {
+    const start = ['--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal'];
+    const f = fixture();
+    for (const text of ['_None._', ' \t_None._\n']) {
+      assert.match(run(f, 'init', ...start, text).stderr, /^rc-state: USAGE: --goal must not be exactly "_None\._"/);
+    }
+    assert.equal(fs.existsSync(f.runtime), false, 'nothing is created');
+    init(f);
+    ok(f, 'transition', '--expected-rev', '1', '--next', 'step');
+    const log = shadowLog(f);
+    assert.match(run(f, 'transition', '--expected-rev', '2', '--next', '_None._', '--to', 'RESEARCHING').stderr, /^rc-state: USAGE: --next must not be exactly "_None\._"/);
+    assert.deepEqual(shadowLog(f), log);
+    assert.equal(ok(f, 'show', '--json').next, 'step');
+    // Only the exact text is taken; a blocker is a list entry, so there it is ordinary text.
+    ok(f, 'transition', '--expected-rev', '2', '--next', '_None._ left', '--blocker', '_None._');
+    ok(f, 'transition', '--expected-rev', '3', '--next', '_none._');
+    const shown = ok(f, 'show', '--json');
+    assert.deepEqual([shown.next, shown.blockers, shown.receipts], ['_none._', ['_None._'], []], 'an empty section still reads as empty');
+    const g = fixture();
+    ok(g, 'init', ...start, 'say _None._');
+    assert.deepEqual([ok(g, 'show', '--json').goal, ok(g, 'show', '--json').next], ['say _None._', '']);
+  });
+
   test('refuses to move a state whose repository is on another branch', () => {
     const f = fixture();
     init(f);

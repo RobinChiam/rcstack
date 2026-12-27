@@ -383,6 +383,13 @@ function oneLine(value, label, max = 500) {
   return text.startsWith('#') ? `\\${text}` : text;
 }
 
+/** A goal or next step. The marker of an empty section would read back as no text at all. */
+function sectionText(value, label) {
+  const text = oneLine(value, label);
+  if (text === NONE) fail('USAGE', `${label} must not be exactly "${NONE}": the state file uses that text for an empty section`);
+  return text;
+}
+
 function rank(assurance) {
   return ASSURANCE_LEVELS.indexOf(assurance);
 }
@@ -1328,7 +1335,7 @@ function cmdInit(flags) {
     fail('USAGE', `--required-assurance ${required} is below the floor ${floor} for ${playbook.name} at Tier ${tier}; a floor can be raised, never lowered`);
   }
   const evidence = initialEvidence(flags['--degraded-reason']);
-  const goal = oneLine(flags['--goal'], '--goal');
+  const goal = sectionText(flags['--goal'], '--goal');
   const ctx = context(flags);
   requireCheckedOut(ctx.id);
   if (flags['--base-sha'] !== undefined) resolveCommit(ctx.id.top, flags['--base-sha'], '--base-sha');
@@ -1410,7 +1417,7 @@ function cmdTransition(flags) {
   if (flags['--allowed-paths'] !== undefined && flags['--admit-receipt'] === undefined) {
     fail('USAGE', '--allowed-paths only applies together with --admit-receipt');
   }
-  const next = flags['--next'] === undefined ? undefined : oneLine(flags['--next'], '--next');
+  const next = flags['--next'] === undefined ? undefined : sectionText(flags['--next'], '--next');
   const blocker = flags['--blocker'] === undefined ? undefined : oneLine(flags['--blocker'], '--blocker');
   if (to !== 'BLOCKED' && blocker?.startsWith(BLOCKED_TAG)) {
     fail('USAGE', `--blocker must not start with "${BLOCKED_TAG}": that label marks a suspended task (use --to BLOCKED to suspend it)`);
