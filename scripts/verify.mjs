@@ -990,9 +990,9 @@ export function checkProfileInvariants(profile) {
     }
   }
 
-  // Tier 2-3 floor: the state machine, the receipt gate and the evidence behind A2/A3.
+  // Tier 2-3 floor: every gate. A profile may switch a gate on for a lower tier, never off for these.
   for (const tier of ['2', '3']) {
-    for (const gate of ['require_state_file', 'require_verify', 'require_receipt_gate', 'require_cross_model_audit']) {
+    for (const { flag: gate } of TIER_GATES) {
       if (profile.risk_tiers[tier][gate] !== true) {
         errors.push(`risk_tiers["${tier}"].${gate} must be true (Tier 2-3 floor)`);
       }

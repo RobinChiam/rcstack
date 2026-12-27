@@ -720,6 +720,54 @@ describe('repository validation', () => {
     assert.match(checkProfileInvariants(legacy).join('\n'), wanted);
   });
 
+  /** The shipped profile with one gate of one tier set to `value`. */
+  function withGate(tier, gate, value) {
+    const text = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
+    const at = text.indexOf(`  "${tier}":\n    name:`, text.indexOf('\nrisk_tiers:'));
+    const line = new RegExp(`(    ${gate}: )(?:true|false)`);
+    assert.ok(at > 0 && line.test(text.slice(at)), `Tier ${tier} has ${gate}`);
+    return text.slice(0, at) + text.slice(at).replace(line, `$1${value}`);
+  }
+
+  const GATE_FLAGS = ['require_spec', 'require_state_file', 'require_verify', 'require_receipt_gate', 'require_cross_model_audit', 'require_review_map', 'log_telemetry'];
+  const GATE_FLOOR = { 0: [], 1: ['require_verify'], 2: GATE_FLAGS, 3: GATE_FLAGS };
+
+  test('a profile cannot switch off any gate its tier requires, in either file format', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8'));
+    const shipped = checkProfileDocument(fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8'), schema).profiles;
+    for (const [tier, gates] of Object.entries(GATE_FLOOR)) {
+      for (const gate of gates) {
+        const wanted = `risk_tiers["${tier}"].${gate} must be true`;
+        const { profiles, errors } = checkProfileDocument(withGate(tier, gate, false), schema);
+        assert.deepEqual(profiles, {}, wanted);
+        for (const domain of ['engineering', 'study', 'research']) {
+          assert.equal(errors.filter((e) => e.startsWith(`${domain}: ${wanted}`)).length, 1, `${domain}: ${wanted}`);
+        }
+        const legacy = structuredClone(shipped['rcstack-research']);
+        legacy.risk_tiers[tier][gate] = false;
+        assert.equal(checkProfileInvariants(legacy).filter((e) => e.startsWith(wanted)).length, 1, `legacy: ${wanted}`);
+      }
+    }
+    const root = copyRepo();
+    fs.writeFileSync(path.join(root, 'profiles/rcstack-main.yaml'), withGate(3, 'require_spec', false));
+    const res = cli(root, ['--profile', path.join(root, 'profiles/rcstack-main.yaml'), '--domain', 'engineering']);
+    assert.equal(res.status, 1);
+    assert.equal(res.stdout, '', 'no projection is printed');
+    assert.match(res.stderr, /risk_tiers\["3"\]\.require_spec must be true/);
+    assert.match(failures(root, 2), /risk_tiers\["3"\]\.require_spec must be true/);
+  });
+
+  test('a profile may raise any gate above its tier floor', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8'));
+    for (const [tier, gates] of Object.entries(GATE_FLOOR)) {
+      for (const gate of GATE_FLAGS.filter((flag) => !gates.includes(flag))) {
+        const { profiles, errors } = checkProfileDocument(withGate(tier, gate, true), schema);
+        assert.deepEqual(errors, [], `Tier ${tier} ${gate}`);
+        assert.equal(profiles['rcstack-study'].risk_tiers[tier][gate], true);
+      }
+    }
+  });
+
   test('only a real verify instruction satisfies require_verify, not part of another name', () => {
     const recall = 'skills/rc-router/playbooks/study/recall-and-drill.md';
     const gate = /playbook study\/recall-and-drill[\s\S]*profile gate require_verify \(Tier 1\): the workflow or exit gate must use `verify`/;
