@@ -249,8 +249,16 @@ export function schemaErrors(r) {
   return e;
 }
 
+/**
+ * Every git call of the gate. Replace refs and the graft file are local overlays that push, fetch and
+ * clone do not deliver, so both are ignored: the receipt is checked against the real commits (DEC-130).
+ */
 function git(repo, args) {
-  const res = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const res = spawnSync('git', ['--no-replace-objects', '-C', repo, ...args], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_GRAFT_FILE: '' },
+  });
   return {
     ok: !res.error && res.status === 0,
     stdout: res.stdout ?? '',

@@ -536,6 +536,67 @@ describe('independence from the machine git configuration', () => {
     assert.equal(bounded.status, 1);
     assert.match(JSON.parse(bounded.stdout).reasons.join('\n'), /outside --allowed-paths: auth\.js/);
   });
+
+  /** Admits only what the commit objects say: `honest` lists the real diff, `claimed` hides auth.js. */
+  function auditedPair(f) {
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const auditPath = writeAudit(auditRecord(f.base, f.head));
+    const run = (files, allowed) => evaluateReceipt({
+      receiptText: JSON.stringify(receipt(f.base, f.head, { ...audited, files_touched: files, review_hotspot: ['sub/a.js:1'] })),
+      repo: f.repo, allowedPaths: allowed, auditPath, contributors: ['Claude Opus 5.5'],
+    });
+    return { claimed: () => run(['sub/a.js'], ['sub/**']), honest: () => run(['auth.js', 'sub/a.js'], null) };
+  }
+
+  test('a replace ref cannot substitute the head or base commit of the receipt', () => {
+    // The substitute head has the same parent but leaves auth.js untouched.
+    const f = twoAreaRepo();
+    const gates = auditedPair(f);
+    const real = git(f.repo, 'rev-parse', `${f.head}^{tree}`);
+    git(f.repo, 'checkout', '-q', f.base, '--', 'auth.js');
+    const decoy = git(f.repo, 'commit-tree', git(f.repo, 'write-tree'), '-p', f.base, '-m', 'decoy');
+    git(f.repo, 'reset', '-q', '--hard', f.head);
+    assert.equal(gates.claimed().status, 'REJECTED', 'control: no replace ref');
+    git(f.repo, 'update-ref', `refs/replace/${f.head}`, decoy);
+    git(f.repo, 'reset', '-q', '--hard', 'HEAD');
+    const hidden = gates.claimed();
+    assert.equal(hidden.status, 'REJECTED', `admitted at ${hidden.assurance}`);
+    assert.equal(hidden.assurance, null);
+    assert.match(hidden.reasons.join('\n'), /changed but not listed in files_touched: auth\.js/);
+    assert.match(hidden.reasons.join('\n'), /outside --allowed-paths: auth\.js/);
+
+    // The substitute base already contains the hidden edit, so the work tree needs no refresh.
+    const g = twoAreaRepo();
+    const baseGates = auditedPair(g);
+    git(g.repo, 'checkout', '-q', g.base, '--', 'sub/a.js');
+    const decoyBase = git(g.repo, 'commit-tree', git(g.repo, 'write-tree'), '-m', 'decoy base');
+    git(g.repo, 'reset', '-q', '--hard', g.head);
+    git(g.repo, 'update-ref', `refs/replace/${g.base}`, decoyBase);
+    const rebased = baseGates.claimed();
+    assert.equal(rebased.status, 'REJECTED', `admitted at ${rebased.assurance}`);
+    assert.match(rebased.reasons.join('\n'), /changed but not listed in files_touched: auth\.js/);
+    assert.equal(git(f.repo, '--no-replace-objects', 'rev-parse', `${f.head}^{tree}`), real);
+  });
+
+  test('a graft file cannot forge ancestry, and honest receipts still pass beside replace refs and grafts', () => {
+    const f = twoAreaRepo();
+    // An unrelated root commit is not an ancestor of the head until a graft says so.
+    const orphan = git(f.repo, 'commit-tree', `${f.base}^{tree}`, '-m', 'unrelated root');
+    const forged = auditedPair({ ...f, base: orphan });
+    assert.match(forged.honest().reasons.join('\n'), /base_sha is not an ancestor of head_sha/, 'control: no graft');
+    write(f.repo, '.git/info/grafts', `${f.head} ${orphan}\n`);
+    assert.equal(git(f.repo, 'merge-base', orphan, f.head), orphan, 'the fixture graft is in effect for plain git');
+    const grafted = forged.honest();
+    assert.equal(grafted.status, 'REJECTED', `admitted at ${grafted.assurance}`);
+    assert.match(grafted.reasons.join('\n'), /base_sha is not an ancestor of head_sha/);
+
+    // Local replace refs and grafts do not block a receipt that describes the real commits.
+    git(f.repo, 'update-ref', `refs/replace/${f.head}`, orphan);
+    const honest = auditedPair(f).honest();
+    assert.equal(honest.status, 'ADMITTED', honest.reasons.join('\n'));
+    assert.equal(honest.assurance, 'A3');
+    assert.deepEqual(honest.files_touched, ['auth.js', 'sub/a.js']);
+  });
 });
 
 describe('receipt formats and CLI', () => {
