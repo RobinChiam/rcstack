@@ -9,6 +9,9 @@
 # Release URL, expected SHA-256 digest, and tagged commit SHA.
 set -euo pipefail
 
+# Caller preferences that change what cd prints, what gzip writes or what tar extracts.
+unset CDPATH GZIP TAR_OPTIONS
+
 DEFAULT_GITHUB_REPO="RobinChiam/rcstack"
 REQUIRED_ARCHIVE_PATHS=(README.md AGENTS.md docs specs rules profiles contracts skills scripts adapters tests)
 OPTIONAL_ARCHIVE_PATHS=(assets CHANGELOG.md LICENSE)
@@ -130,6 +133,13 @@ done
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' ||
   die "Node.js >= 20 is required (found $(node --version))"
 
+# Only --source-repo selects the repository. git lists GIT_NO_REPLACE_OBJECTS among these variables,
+# so unset them before the export that makes every later git call ignore refs/replace/*.
+git_location_vars="$(git rev-parse --local-env-vars)" || die "git rev-parse --local-env-vars failed"
+# shellcheck disable=SC2086 # one variable name per word
+unset $git_location_vars
+export GIT_NO_REPLACE_OBJECTS=1 GIT_ATTR_NOSYSTEM=1
+
 sha256_file() {
   local sum="" _rest=""
   if command -v sha256sum >/dev/null 2>&1; then
@@ -202,6 +212,43 @@ staged_root="$stage_dir/rcstack-${VERSION}"
 
 staged_links="$(find "$staged_root" -type l -print)"
 [ -z "$staged_links" ] || die "staged archive contains symbolic links: $(printf '%s' "$staged_links" | tr '\n' ' ')"
+
+# The archive must hold exactly the tagged blobs. Attributes and submodule entries can both
+# change what git archive writes. Check before running anything from the staged tree.
+git -C "$SOURCE_REPO" ls-tree -r -z --full-tree "$commit_sha" -- "${archive_paths[@]}" >"$WORKDIR/tagged-tree"
+node - "$staged_root" "$WORKDIR/tagged-tree" <<'NODE' || die "staged archive does not match the tagged tree of $TAG ($commit_sha)"
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const [root, listing] = process.argv.slice(2);
+// latin1 keeps every file name byte, whatever its encoding.
+const expected = new Map(
+  fs.readFileSync(listing, 'latin1').split('\0').filter(Boolean).map((line) => {
+    const tab = line.indexOf('\t');
+    return [line.slice(tab + 1), line.slice(0, tab).split(' ')[2]];
+  }),
+);
+const actual = new Map();
+const walk = (rel) => {
+  const dir = Buffer.concat([Buffer.from(`${root}/`), Buffer.from(rel, 'latin1')]);
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true, encoding: 'buffer' })) {
+    const name = rel + entry.name.toString('latin1');
+    if (entry.isDirectory()) {
+      walk(`${name}/`);
+      continue;
+    }
+    const body = fs.readFileSync(Buffer.concat([dir, entry.name]));
+    actual.set(name, crypto.createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex'));
+  }
+};
+walk('');
+const names = [...new Set([...expected.keys(), ...actual.keys()])];
+const wrong = names.filter((name) => expected.get(name) !== actual.get(name));
+if (expected.size === 0 || wrong.length > 0) {
+  const first = JSON.stringify(wrong[0] ?? '').replace(/[^ -~]/g, '?');
+  console.error(`build-release: ${wrong.length} path(s) differ from the tagged commit, first: ${first}`);
+  process.exit(1);
+}
+NODE
 
 if ! verify_out="$(node "$staged_root/scripts/verify.mjs" --root "$staged_root" --include-ignored --quiet 2>&1)"; then
   printf '%s\n' "$verify_out" >&2

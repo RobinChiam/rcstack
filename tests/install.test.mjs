@@ -825,6 +825,94 @@ describe('release packaging and standalone installer', () => {
     assert.match(resBroken.stderr, /failed scripts\/verify\.mjs/);
     assert.deepEqual(snapshot(outBroken), [], 'no assets written when verification fails');
   });
+
+  /** Run this checkout's build-release.sh. Extra env entries go through gitEnv(). */
+  function buildRelease(repo, outDir, env = {}) {
+    const res = spawnSync('bash', [path.join(ROOT, 'adapters/build-release.sh'), '--tag', TAG, '--out-dir', outDir, '--source-repo', repo], {
+      encoding: 'utf8',
+      env: gitEnv(env),
+    });
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, out: `${res.stdout}\n${res.stderr}` };
+  }
+
+  function repoGit(repo, ...args) {
+    const res = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  }
+
+  /** Commit a marked README.md on a side branch, leaving the tag and main where they were. */
+  function untaggedCommit(repo) {
+    repoGit(repo, 'checkout', '-q', '-b', 'side');
+    fs.appendFileSync(path.join(repo, 'README.md'), '\n<!-- UNTAGGED-MARKER -->\n');
+    repoGit(repo, 'commit', '-q', '-am', 'untagged change');
+    const side = repoGit(repo, 'rev-parse', 'HEAD');
+    repoGit(repo, 'checkout', '-q', 'main');
+    return side;
+  }
+
+  function archivedReadme(outDir) {
+    const res = spawnSync('tar', ['-xzOf', path.join(outDir, `rcstack-${VERSION}.tar.gz`), `rcstack-${VERSION}/README.md`], {
+      encoding: 'utf8',
+      env: gitEnv(),
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  }
+
+  test('build-release.sh packages the tagged tree when a replace ref names another commit', () => {
+    const { repo, commit } = createTaggedRepo(TAG);
+    const tagged = fs.readFileSync(path.join(repo, 'README.md'), 'utf8');
+    const side = untaggedCommit(repo);
+    repoGit(repo, 'replace', commit, side);
+    const outDir = freshDir('replace-out');
+    const res = buildRelease(repo, outDir);
+    assert.equal(res.status, 0, res.out);
+    assert.equal(archivedReadme(outDir), tagged, 'the archive holds the tagged bytes');
+    assert.ok(fs.readFileSync(path.join(outDir, 'install.sh'), 'utf8').includes(`RELEASE_COMMIT="${commit}"`));
+  });
+
+  test('build-release.sh ignores an inherited GIT_DIR and still ignores replace refs', () => {
+    const { repo, commit } = createTaggedRepo(TAG);
+    const tagged = fs.readFileSync(path.join(repo, 'README.md'), 'utf8');
+    repoGit(repo, 'replace', commit, untaggedCommit(repo));
+    const other = createTaggedRepo(TAG, (dir) => fs.appendFileSync(path.join(dir, 'README.md'), '\nother clone\n'));
+    const outDir = freshDir('gitdir-out');
+    // GIT_NO_REPLACE_OBJECTS is itself one of the location variables git asks callers to unset.
+    const res = buildRelease(repo, outDir, { GIT_DIR: path.join(other.repo, '.git'), GIT_NO_REPLACE_OBJECTS: '1', CDPATH: SANDBOX });
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.stdout, new RegExp(`commit: +${commit}`));
+    assert.equal(archivedReadme(outDir), tagged);
+  });
+
+  test('build-release.sh refuses a staged tree that differs from the tagged tree', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const attributes = path.join(repo, '.git/info/attributes');
+    fs.mkdirSync(path.dirname(attributes), { recursive: true });
+    const refused = (label, target = repo) => {
+      const outDir = freshDir('tree-out');
+      const res = buildRelease(target, outDir);
+      assert.notEqual(res.status, 0, label);
+      assert.match(res.stderr, /staged archive does not match the tagged tree/, label);
+      assert.deepEqual(snapshot(outDir), [], label);
+    };
+    for (const line of ['CHANGELOG.md export-ignore', 'README.md text eol=crlf']) {
+      fs.writeFileSync(attributes, `${line}\n`);
+      refused(line);
+    }
+    fs.rmSync(attributes);
+
+    // A submodule entry would otherwise ship as an empty directory.
+    const linked = createTaggedRepo(null);
+    repoGit(linked.repo, 'update-index', '--add', '--cacheinfo', `160000,${linked.commit},assets/module`);
+    repoGit(linked.repo, 'commit', '-q', '-m', 'gitlink');
+    repoGit(linked.repo, 'tag', TAG);
+    refused('gitlink', linked.repo);
+
+    const outDir = freshDir('tree-out');
+    const ok = buildRelease(repo, outDir);
+    assert.equal(ok.status, 0, ok.out);
+  });
 });
 
 describe('refusals', () => {
