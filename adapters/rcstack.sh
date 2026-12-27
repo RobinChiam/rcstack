@@ -1090,6 +1090,85 @@ cmd_update() {
 }
 
 # ---------------------------------------------------------------------------- rollback
+# Puts the staged profile $1 in place of $2 without ever overwriting a file. A different current
+# profile is moved to the backup name $3, so the backup holds its very last content, and the staged one
+# is then published only if nothing took its place. Prints "displaced", "same" or "absent", or the
+# reason for a failure (DEC-232).
+publish_profile() {
+  node - "$@" <<'NODE'
+const fs = require('node:fs');
+const [staged, target, backup] = process.argv.slice(2);
+// A signal must not separate the two steps: a handler cannot run before this synchronous script ends.
+for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(signal, () => {});
+const entry = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
+
+// Identical content needs no replacement, only the mode that a restored profile has.
+function alreadyRestored() {
+  let fd;
+  try {
+    fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    if (!fs.fstatSync(fd).isFile() || !fs.readFileSync(fd).equals(fs.readFileSync(staged))) return false;
+    fs.fchmodSync(fd, fs.statSync(staged).mode & 0o777);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// Fails with EEXIST when anything is at the target.
+function publish() {
+  try {
+    fs.linkSync(staged, target);
+  } catch (err) {
+    if (err.code === 'EEXIST') throw err;
+    fs.copyFileSync(staged, target, fs.constants.COPYFILE_EXCL); // No hard links here.
+  }
+}
+
+// True when the displaced profile is current again.
+function putBack() {
+  try {
+    fs.linkSync(backup, target);
+    fs.unlinkSync(backup);
+    return true;
+  } catch {
+    if (entry(target)) return false;
+    fs.renameSync(backup, target);
+    return true;
+  }
+}
+
+function restore() {
+  const current = entry(target);
+  if (current && alreadyRestored()) return 'same';
+  if (current) {
+    if (entry(backup)) throw new Error(`backup name is already taken: ${backup}`);
+    fs.renameSync(target, backup);
+  }
+  try {
+    publish();
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      throw new Error(`${target} changed during the rollback; the new version was kept` +
+        (current ? `, and the version before it is ${backup}` : ''));
+    }
+    if (current && !putBack()) throw new Error(`${err.message}; the previous ${target} is ${backup}`);
+    throw err;
+  }
+  return current ? 'displaced' : 'absent';
+}
+
+try {
+  process.stdout.write(restore());
+} catch (err) {
+  process.stdout.write(err.message);
+  process.exitCode = 1;
+}
+NODE
+}
+
 cmd_rollback() {
   local list_only=0 use_latest=0 dry_run=0 named=0
   local backup_name="" home_dir="${HOME:-}" rc_home="${RCSTACK_HOME:-}"
@@ -1231,15 +1310,15 @@ cmd_rollback() {
     die "backup $backup_name failed profile validation; refusing to restore"
   fi
 
-  if [ -f "$target_path" ] && ! cmp -s "$ROLLBACK_TMP" "$target_path"; then
-    local pre_bak="$profiles_dir/.${target_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-    cp -p "$target_path" "$pre_bak"
-    say "rcstack rollback: backed up current $target_name to $pre_bak"
-  fi
-
   [ ! -L "$target_path" ] && [ ! -d "$target_path" ] ||
     die "refusing to overwrite non-regular target: $target_path"
-  mv "$ROLLBACK_TMP" "$target_path"
+  local pre_bak="$profiles_dir/.${target_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)-$$" outcome
+  outcome="$(publish_profile "$ROLLBACK_TMP" "$target_path" "$pre_bak")" ||
+    die "${outcome:-the rollback was interrupted; if $target_path is missing, its last version is $pre_bak}"
+  if [ "$outcome" = "displaced" ]; then
+    say "rcstack rollback: backed up current $target_name to $pre_bak"
+  fi
+  cleanup_rollback
   ROLLBACK_TMP=""
   say "rcstack rollback: restored $backup_name -> $target_path"
 }

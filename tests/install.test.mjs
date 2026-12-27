@@ -2723,6 +2723,128 @@ test('rollback preview names every file the real run creates or changes', () => 
   }
 });
 
+// Runs `hook` once inside a rollback, right after the current profile was moved aside (or, when there
+// is none, right before the staged one is published). A command that still uses mv runs it before mv.
+function rollbackWithHook({ home, rc, dist, run }, hook, during = null) {
+  const dir = freshDir('rollback-hook');
+  const script = path.join(dir, 'hook.cjs');
+  fs.writeFileSync(script, `
+const fs = require('node:fs');
+const { renameSync, linkSync } = fs;
+const real = { renameSync, linkSync };
+const target = ${JSON.stringify(path.join(rc, 'profiles', MAIN_PROFILE))};
+let ran = false;
+function hook(displaced) {
+  if (ran || fs.existsSync(${JSON.stringify(path.join(dir, 'ran'))})) return;
+  ran = true;
+  fs.writeFileSync(${JSON.stringify(path.join(dir, 'ran'))}, '');
+  ${hook}
+}
+if (process.argv[2] === 'mv') hook(null);
+else {
+  fs.renameSync = (from, to) => { renameSync(from, to); if (from === target) hook(to); };
+  fs.linkSync = (from, to) => { if (to === target) hook(null); return linkSync(from, to); };
+}
+`);
+  const mv = spawnSync('sh', ['-c', 'command -v mv'], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
+  fs.writeFileSync(path.join(dir, 'mv'), `#!/bin/sh\n'${process.execPath}' '${script}' mv\nexec '${mv}' "$@"\n`, { mode: 0o755 });
+  const env = { PATH: dir + path.delimiter + process.env.PATH, NODE_OPTIONS: `--require ${script}` };
+  // `during` is a second rollback that starts and ends while the first one is stopped in its hook.
+  const result = during === null ? run(['rollback', '--latest'], env) : spawnSync('bash', ['-c', `
+"$1" rollback --latest & first=$!
+for _ in $(seq 600); do [ ! -e "$2/ran" ] || break; sleep 0.05; done
+NODE_OPTIONS= "$1" rollback --profile "$3" >"$2/during.log" 2>&1 || cat "$2/during.log" >&2
+: >"$2/continue"
+wait "$first"`, 'overlap', path.join(dist, 'bin/rcstack'), dir, during], {
+    encoding: 'utf8', cwd: home, timeout: 120000, env: gitEnv({ HOME: home, RCSTACK_HOME: rc, ...env }),
+  });
+  assert.ok(fs.existsSync(path.join(dir, 'ran')), `the hook never ran\n${result.stdout}${result.stderr}`);
+  return result;
+}
+
+function rollbackFixture(current = '\n# before rollback\n') {
+  const fixture = shellFixture();
+  const profiles = path.join(fixture.rc, 'profiles');
+  const main = path.join(profiles, MAIN_PROFILE);
+  const saved = path.join(profiles, `.${MAIN_PROFILE}.bak-20261226T010000Z`);
+  fs.copyFileSync(main, saved);
+  if (current === null) fs.unlinkSync(main);
+  else fs.appendFileSync(main, current);
+  const read = () => Object.fromEntries(fs.readdirSync(profiles).sort().map(name => [name, fs.readFileSync(path.join(profiles, name), 'utf8')]));
+  return { ...fixture, profiles, main, saved, read };
+}
+
+test('a profile saved during rollback stays current or is kept in a named backup', () => {
+  const edit = '# concurrent edit';
+  for (const [how, current, hook] of [
+    ['replaced', undefined, `fs.writeFileSync(target + '.new', '${edit}\\n'); real.renameSync(target + '.new', target);`],
+    ['written in place', undefined, `fs.appendFileSync(displaced ?? target, '${edit}\\n');`],
+    ['created', null, `fs.writeFileSync(target, '${edit}\\n');`],
+  ]) {
+    const fixture = rollbackFixture(current);
+    const before = fixture.read();
+    const result = rollbackWithHook(fixture, hook);
+    const after = fixture.read();
+    const holding = Object.keys(after).filter(name => after[name].includes(edit));
+    assert.equal(holding.length, 1, `${how}: ${Object.keys(after)}\n${result.stdout}${result.stderr}`);
+    assert.equal(after[path.basename(fixture.saved)], before[path.basename(fixture.saved)], how);
+    assert.deepEqual(Object.keys(after).filter(name => name.startsWith('.rollback.')), [], how);
+    if (how === 'written in place') {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(after[MAIN_PROFILE], after[path.basename(fixture.saved)]);
+      assert.ok(result.stdout.includes(holding[0]), result.stdout);
+      continue;
+    }
+    assert.equal(result.status, 1, `${how}: ${result.stdout}`);
+    assert.deepEqual(holding, [MAIN_PROFILE], how);
+    assert.match(result.stderr, /changed during the rollback; the new version was kept/);
+    assert.doesNotMatch(result.stdout, /restored/);
+    if (current === undefined) {
+      const [own] = Object.keys(after).filter(name => after[name] === before[MAIN_PROFILE]);
+      assert.ok(own && result.stderr.includes(path.join(fixture.profiles, own)), `${how}: the displaced version is named\n${result.stderr}`);
+    }
+  }
+});
+
+test('an interrupted, failing or overlapping rollback never loses the current profile', () => {
+  // The publishing step fails: the current profile goes back and nothing is left over.
+  const failing = rollbackFixture();
+  const before = failing.read();
+  const failed = rollbackWithHook(failing, `const broken = () => { throw Object.assign(new Error('EIO: injected'), { code: 'EIO' }); };
+  fs.linkSync = (from, to) => (from.includes('.rollback.') ? broken() : linkSync(from, to)); fs.copyFileSync = broken;`);
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(failed.stderr, /EIO: injected/);
+  assert.deepEqual(failing.read(), before);
+
+  // A signal between the two steps, and a file system without hard links: the rollback completes.
+  for (const hook of [`process.kill(process.pid, 'SIGTERM'); process.kill(process.pid, 'SIGHUP'); process.kill(process.pid, 'SIGINT');`,
+    `fs.linkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };`]) {
+    const fixture = rollbackFixture();
+    const old = fixture.read()[MAIN_PROFILE];
+    const result = rollbackWithHook(fixture, hook);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const after = fixture.read();
+    assert.equal(after[MAIN_PROFILE], after[path.basename(fixture.saved)]);
+    assert.equal(fs.statSync(fixture.main).mode & 0o777, 0o600);
+    assert.equal(Object.values(after).filter(text => text === old).length, 1);
+    assert.equal(Object.keys(after).length, 3);
+  }
+
+  // A second rollback runs while the first one is between its two steps: its result stays, and the first one says so.
+  const outer = rollbackFixture();
+  const old = outer.read()[MAIN_PROFILE];
+  const other = `.${MAIN_PROFILE}.bak-20261225T010000Z`;
+  fs.writeFileSync(path.join(outer.profiles, other), `${fs.readFileSync(outer.saved, 'utf8')}\n# other backup\n`);
+  const overlapping = rollbackWithHook(outer, `for (let i = 0; i < 600 && !fs.existsSync(__dirname + '/continue'); i += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }`, other);
+  assert.equal(overlapping.status, 1, overlapping.stdout);
+  assert.match(overlapping.stderr, /changed during the rollback; the new version was kept/);
+  const after = outer.read();
+  assert.equal(after[MAIN_PROFILE], after[other]);
+  assert.equal(Object.values(after).filter(text => text === old).length, 1);
+});
+
 test('version and the structured commands refuse an empty home like the other commands', () => {
   const { home, rc, run } = shellFixture();
   const local = path.join(home, '.rcstack');
