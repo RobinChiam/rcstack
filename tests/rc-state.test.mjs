@@ -322,6 +322,77 @@ describe('init', () => {
     }
   });
 
+  test('init starts a task only on the checked-out branch, so it never records the commits of another', () => {
+    const f = fixture();
+    git(f.repo, 'checkout', '-q', '--orphan', 'other');
+    const other = commitFile(f.repo, 'other.txt', 'unrelated\n', 'unrelated root');
+    git(f.repo, 'checkout', '-q', 'main');
+    const refused = (code, ...args) => {
+      const res = run(f, 'init', ...START, 'g', ...args);
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, new RegExp(`^rc-state: ${code}: .*check out (that|the) branch first`), args.join(' '));
+      assert.equal(fs.existsSync(f.runtime), false, 'a rejected init creates nothing');
+    };
+    for (const branch of ['other', 'missing', 'refs/heads/main', 'heads/main']) refused('BRANCH_MISMATCH', '--branch', branch);
+    refused('BRANCH_MISMATCH', '--branch', 'other', '--base-sha', other);
+    git(f.repo, 'checkout', '-q', '--detach');
+    refused('DETACHED_HEAD');
+    refused('DETACHED_HEAD', '--branch', 'main');
+    refused('DETACHED_HEAD', '--branch', 'other');
+    git(f.repo, 'update-ref', 'refs/elsewhere/main', 'HEAD');
+    fs.writeFileSync(path.join(f.repo, '.git', 'HEAD'), 'ref: refs/elsewhere/main\n');
+    refused('DETACHED_HEAD', '--branch', 'main');
+
+    // Doing what the message says works, and so does naming the branch that is checked out.
+    git(f.repo, 'checkout', '-q', 'main');
+    assert.equal(init(f, '--branch', 'main').head_sha, f.base);
+    git(f.repo, 'checkout', '-q', 'other');
+    const own = init(f, '--branch=other');
+    assert.deepEqual([own.head_sha, own.rev], [other, 1]);
+    assert.equal(move(f, 'RESEARCHING', 1, '--branch', 'other').rev, 2);
+  });
+
+  test('a task of a branch that is not checked out can still be read and closed by name', () => {
+    const f = fixture();
+    init(f);
+    for (const leave of [['checkout', '-q', '--detach'], ['checkout', '-q', '-b', 'side']]) {
+      git(f.repo, ...leave);
+      assert.equal(ok(f, 'show', '--json', '--branch', 'main').rev, 1);
+      const seen = run(f, 'reconcile', '--branch', 'main');
+      assert.deepEqual([seen.status, seen.json.drift.map((d) => d.code)], [2, ['BRANCH_MISMATCH']]);
+      assert.match(run(f, 'transition', '--branch', 'main', '--expected-rev', '1', '--next', 'x').stderr, /BRANCH_MISMATCH/);
+    }
+    git(f.repo, 'checkout', '-q', '--detach');
+    assert.match(run(f, 'show').stderr, /DETACHED_HEAD: .*read or close .* --branch <name>/);
+    assert.equal(ok(f, 'close', '--expected-rev', '1', '--abandon', '--branch', 'main').phase, 'ABANDONED');
+  });
+
+  test('init checks the branch again under the lock', () => {
+    const f = fixture();
+    git(f.repo, 'branch', 'side');
+    // Preloaded into init: the repository leaves the branch after the first look and before the lock.
+    const preload = path.join(path.dirname(f.repo), 'leave.cjs');
+    fs.writeFileSync(preload, `
+      const child = require('node:child_process');
+      const real = child.spawnSync;
+      child.spawnSync = (command, args, options) => {
+        if (args.includes('remote')) real('git', ['-C', process.env.LEAVE, ...JSON.parse(process.env.HOW)], options);
+        return real(command, args, options);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    for (const [how, code] of [[['checkout', '-q', 'side'], 'BRANCH_MISMATCH'], [['checkout', '-q', '--detach'], 'DETACHED_HEAD']]) {
+      git(f.repo, 'checkout', '-q', 'main');
+      const res = spawnSync(process.execPath, [SCRIPT, 'init', '--repo', f.repo, '--runtime-dir', f.runtime, ...START, 'g', '--branch', 'main'],
+        { encoding: 'utf8', env: { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, LEAVE: f.repo, HOW: JSON.stringify(how) } });
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, new RegExp(`^rc-state: ${code}: `));
+      assert.equal(fs.existsSync(path.join(f.runtime, 'state')), false, 'no task was created');
+    }
+    git(f.repo, 'checkout', '-q', 'main');
+    assert.equal(init(f, '--branch', 'main').rev, 1);
+  });
+
   test('a task recorded by name only is neither adopted, hidden nor overwritten', () => {
     const f = fixture("it's/4.x");
     // Exactly what the older version wrote: the folder name and branch, and no owner.
@@ -1931,6 +2002,26 @@ describe('reconcile', () => {
     assert.equal(res.status, 2);
     assert.deepEqual(res.json.drift.map((d) => d.code), ['HEAD_MOVED', 'BASE_NOT_ANCESTOR']);
     assert.match(res.json.drift[0].detail, /history was rewritten/);
+  });
+
+  test('a task whose base left the branch cannot advance, but can be read, closed and started again', () => {
+    const f = fixture();
+    commitFile(f.repo, 'a.txt', 'a\n', 'second');
+    init(f);
+    git(f.repo, 'commit', '-q', '--amend', '-m', 'rewritten');
+    const log = shadowLog(f);
+    for (const args of [['--to', 'RESEARCHING'], ['--next', 'x'], ['--to', 'BLOCKED', '--blocker', 'x']]) {
+      const res = run(f, 'transition', '--expected-rev', '1', ...args);
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /^rc-state: BASE_NOT_ANCESTOR: .*close it with --abandon and init again/, args.join(' '));
+    }
+    assert.deepEqual(shadowLog(f), log);
+    assert.equal(ok(f, 'show', '--json').rev, 1);
+    ok(f, 'close', '--expected-rev', '1', '--abandon');
+    // A rewrite above the base keeps the task: only the recorded head moved.
+    init(f, '--base-sha', f.base);
+    git(f.repo, 'commit', '-q', '--amend', '-m', 'rewritten again');
+    assert.equal(move(f, 'RESEARCHING', 1).head_sha, git(f.repo, 'rev-parse', 'HEAD'));
   });
 });
 

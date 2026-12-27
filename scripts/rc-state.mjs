@@ -268,7 +268,7 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   const live = runGit(topDir, ['symbolic-ref', '--quiet', 'HEAD']);
   const liveBranch = live.ok ? /^refs\/heads\/(.+)\n$/.exec(live.stdout)?.[1] ?? null : null;
   const branch = branchOverride ?? liveBranch;
-  if (!branch) fail('DETACHED_HEAD', 'HEAD is detached; pass --branch <name>');
+  if (branch === null) fail('DETACHED_HEAD', 'HEAD is detached; check out the branch first. To only read or close the task of a branch that is not checked out, name it with --branch <name>');
   for (const [label, value] of [['repository name', name], ['branch', branch]]) {
     if (value === '' || value.length > 250 || CONTROL.test(value)) fail('USAGE', `invalid ${label} "${value}"`);
   }
@@ -277,6 +277,12 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   if (!status.ok) fail('GIT_FAILED', `git status failed in ${topDir}: ${status.stderr}`);
   const dirty = status.stdout.trim() === '' ? 0 : status.stdout.trim().split('\n').length;
   return { top: topDir, commonDir, name, linkName, branch, liveBranch, head: head.stdout.trim(), dirty };
+}
+
+/** A new task records the checked-out commits, so they must be those of the branch it is filed under. */
+function requireCheckedOut(id) {
+  if (id.liveBranch === id.branch) return;
+  fail(id.liveBranch === null ? 'DETACHED_HEAD' : 'BRANCH_MISMATCH', `${id.liveBranch === null ? 'HEAD is detached' : `the repository is on ${id.liveBranch}`}, so no task can start on ${id.branch}: check out that branch first, then run init again`);
 }
 
 function resolveCommit(repo, sha, label) {
@@ -1077,9 +1083,11 @@ function cmdInit(flags) {
   const evidence = initialEvidence(flags['--degraded-reason']);
   const goal = oneLine(flags['--goal'], '--goal');
   const ctx = context(flags);
+  requireCheckedOut(ctx.id);
   if (flags['--base-sha'] !== undefined) resolveCommit(ctx.id.top, flags['--base-sha'], '--base-sha');
 
   return withLock(ctx, flags, (held) => {
+    requireCheckedOut(ctx.id);
     const base = flags['--base-sha'] ? resolveCommit(ctx.id.top, flags['--base-sha'], '--base-sha') : ctx.id.head;
     if (!runGit(ctx.id.top, ['merge-base', '--is-ancestor', base, ctx.id.head]).ok) {
       fail('USAGE', '--base-sha is not an ancestor of HEAD');
@@ -1197,6 +1205,9 @@ function cmdTransition(flags) {
     }
     if (ctx.id.liveBranch !== meta.branch) {
       fail('BRANCH_MISMATCH', `the repository is on ${ctx.id.liveBranch ?? 'a detached HEAD'}, but this state tracks ${meta.branch}`);
+    }
+    if (!runGit(ctx.id.top, ['merge-base', '--is-ancestor', meta.base_sha, ctx.id.head]).ok) {
+      fail('BASE_NOT_ANCESTOR', `the task's base commit ${meta.base_sha} is not in the history of ${meta.branch}, so the task cannot advance; close it with --abandon and init again`);
     }
     const from = meta.phase;
     const target = to ?? from;
