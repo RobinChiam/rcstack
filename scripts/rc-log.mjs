@@ -6,7 +6,8 @@
  *   echo '<payload>' | node scripts/rc-log.mjs
  *
  * Validates one event against contracts/telemetry-event.schema.json, applies the cross-field rules
- * JSON Schema cannot express (no self-review, no unaudited A2/A3), and appends one compact line to
+ * JSON Schema cannot express (no self-review, no unaudited A2/A3, only model names the receipt gate
+ * accepts), and appends one compact line to
  * <runtime-dir>/telemetry.jsonl (default $RCSTACK_HOME/runtime when nonempty, else ~/.rcstack/runtime).
  *
  * Prints one JSON object. Exit status: 0 appended (or valid under --dry-run), 1 rejected.
@@ -19,6 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { checkSchemaKeywords, validateSchema, sameModel, normalizeModelName, PLAYBOOKS, ASSURANCE_LEVELS, ANY_OF_MISMATCH, TELEMETRY_REQUIRED_FIELDS } from './verify.mjs';
+import { evaluateReceipt } from './rc-receipt.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SCHEMA = path.join(HERE, '..', 'contracts', 'telemetry-event.schema.json');
@@ -40,7 +42,11 @@ function isPlainObject(v) {
 // Harness effort suffixes do not create extra consensus seats or independent reviewers (DEC-037).
 // Every recognized trailing marker is removed; an empty result is no identity at all (DEC-071).
 const CONSENSUS_EFFORT_MARKERS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
+const TRAILING_EFFORTS = new RegExp(`(?:[^\\p{L}\\p{N}]+(?:${[...CONSENSUS_EFFORT_MARKERS].join('|')}))+[^\\p{L}\\p{N}]*$`, 'iu');
+const NON_ASCII = /[^\x20-\x7e]/;
 function consensusModelIdentity(name) {
+  // Only an older row still holds such a name (DEC-251). Tokens would drop its letters and merge two models.
+  if (NON_ASCII.test(name)) return String(name).replace(TRAILING_EFFORTS, '');
   const tokens = String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
   while (tokens.length > 0 && CONSENSUS_EFFORT_MARKERS.has(tokens.at(-1))) tokens.pop();
   return tokens.join(' ');
@@ -49,6 +55,7 @@ function sameConsensusModel(a, b) {
   const x = consensusModelIdentity(a);
   const y = consensusModelIdentity(b);
   if (!x || !y || !sameModel(x, y)) return false;
+  if (NON_ASCII.test(x) || NON_ASCII.test(y)) return true;
   // Preserve matches based on provider prefixes or version movement. Only the flattened
   // spelling can hide two different explicit component boundaries (DEC-073).
   if (normalizeModelName(x) !== normalizeModelName(y)) return true;
@@ -102,9 +109,29 @@ export function countErrors(event) {
     .map((field) => `${field} count is too large to store exactly (maximum ${Number.MAX_SAFE_INTEGER})`);
 }
 
+/**
+ * Why the receipt gate would refuse this model identity, or null. The gate judges its contributor list
+ * whatever the receipt holds, so an empty one asks for that rule alone: no git call, no file read. The
+ * name counts only when the gate hands it back, so an answer without a verdict refuses it (DEC-251).
+ */
+function modelIdentityError(name) {
+  const { contributors, reasons } = evaluateReceipt({ receiptText: '', repo: null, contributors: [name] });
+  if (contributors.length === 1) return null;
+  const reason = reasons.find((r) => r.startsWith('audit_evidence: contributor '));
+  return reason ? reason.replace('audit_evidence: contributor ', 'model ') : 'model identity could not be checked';
+}
+
+/** Every name in the row meets that rule. Which names denote one model is decided by the comparisons below. */
+function nameErrors(event) {
+  return ['builders', 'reviewers', 'audit_accepted', 'audit_dismissed'].flatMap((field) => {
+    const names = Array.isArray(event[field]) ? event[field] : Object.keys(event[field]);
+    return names.map(modelIdentityError).filter(Boolean).map((reason) => `${field}: ${reason}`);
+  });
+}
+
 /** Cross-field rules. Call only on a schema-valid event. */
 export function semanticErrors(event) {
-  const errors = countErrors(event);
+  const errors = [...countErrors(event), ...nameErrors(event)];
   const compare = modelComparator(event.playbook);
   for (const field of ['builders', 'reviewers']) {
     const list = event[field];

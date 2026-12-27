@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { appendLine, semanticErrors, validateEvent, DEFAULT_SCHEMA } from '../scripts/rc-log.mjs';
+import { appendLine, modelComparator, semanticErrors, validateEvent, DEFAULT_SCHEMA } from '../scripts/rc-log.mjs';
 import { parseYaml, TELEMETRY_REQUIRED_FIELDS, validateSchema } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-log.mjs');
@@ -31,12 +31,12 @@ function event(overrides = {}) {
     risk_tier: 2,
     required_assurance: 'A2',
     achieved_assurance: 'A2',
-    builders: ['Builder One'],
-    reviewers: ['Reviewer One'],
+    builders: ['Builder 1'],
+    reviewers: ['Reviewer 1'],
     degraded_single_harness: false,
     verify_attempts: 2,
-    audit_accepted: { 'Reviewer One': 3 },
-    audit_dismissed: { 'Reviewer One': 1 },
+    audit_accepted: { 'Reviewer 1': 3 },
+    audit_dismissed: { 'Reviewer 1': 1 },
     overridden: false,
     escalated_from_tier: null,
     ...overrides,
@@ -194,9 +194,9 @@ describe('schema rejection', () => {
     'a non-integer tier': [{ risk_tier: '2' }, /expected integer, got string/],
     'an unknown assurance level': [{ achieved_assurance: 'A4' }, /\$\.achieved_assurance: must be one of/],
     'no builders': [{ builders: [] }, /\$\.builders: must have at least 1 item/],
-    'duplicate builders': [{ builders: ['Builder One', 'Builder One'] }, /items must be unique/],
+    'duplicate builders': [{ builders: ['Builder 1', 'Builder 1'] }, /items must be unique/],
     'negative verify attempts': [{ verify_attempts: -1 }, /must be >= 0/],
-    'a non-integer audit count': [{ audit_accepted: { 'Reviewer One': 'many' } }, /audit_accepted\.Reviewer One: expected integer/],
+    'a non-integer audit count': [{ audit_accepted: { 'Reviewer 1': 'many' } }, /audit_accepted\.Reviewer 1: expected integer/],
     'a non-boolean flag': [{ overridden: 'no' }, /\$\.overridden: expected boolean/],
     'a bad escalation value': [{ escalated_from_tier: 5 }, /escalated_from_tier: must be <= 3/],
     'an extra property': [{ prompt: 'secret text' }, /\$\.prompt: unknown property/],
@@ -213,8 +213,8 @@ describe('schema rejection', () => {
       branch: (text) => ({ branch: text }),
       builders: (text) => ({ builders: [text] }),
       reviewers: (text) => ({ reviewers: [text], audit_accepted: {}, audit_dismissed: {} }),
-      audit_accepted: (text) => ({ reviewers: ['Reviewer One', text], audit_accepted: { [text]: 1 } }),
-      audit_dismissed: (text) => ({ reviewers: ['Reviewer One', text], audit_dismissed: { [text]: 1 } }),
+      audit_accepted: (text) => ({ reviewers: ['Reviewer 1', text], audit_accepted: { [text]: 1 } }),
+      audit_dismissed: (text) => ({ reviewers: ['Reviewer 1', text], audit_dismissed: { [text]: 1 } }),
     };
     for (const [field, at] of Object.entries(positions)) {
       for (const char of ['\u001b', '\n', '\u0000', '\u202e', '\t', '\u007f', '\u009b',
@@ -231,12 +231,17 @@ describe('schema rejection', () => {
     const profile = path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml');
     const bound = Object.values(parseYaml(fs.readFileSync(profile, 'utf8')).models).map(({ model }) => model);
     assert.ok(bound.length >= 8);
-    const names = [...bound, 'acme/Model-7.1 (preview, x86)', 'Acme: Model_7 [beta]', '\u901a\u4e49\u5343\u95ee 3',
+    const names = [...bound, 'acme/Model-7.1 (preview)', 'Acme: Model_7 [beta]'];
+    // The schema also reads older rows, so it keeps accepting what the appender now refuses (DEC-251).
+    const readable = ['acme/Model-7.1 (preview, x86)', '\u901a\u4e49\u5343\u95ee 3',
       '\u0645\u062f\u0644\u200c\u0647\u0627 4', '\u05de\u05d5\u05d3\u05dc\u200f 5'];
-    for (const name of names) {
+    for (const name of [...names, ...readable]) {
       for (const field of ['builders', 'reviewers', 'audit_accepted', 'audit_dismissed']) {
         const other = field === 'builders' ? {} : { builders: ['Unrelated 99'] };
-        assert.deepEqual(validateEvent(event({ ...other, ...positions[field](name) }), SCHEMA), [], `${field} ${name}`);
+        const row = event({ ...other, ...positions[field](name) });
+        assert.deepEqual(validateSchema(row, SCHEMA), [], `${field} ${name}`);
+        if (names.includes(name)) assert.deepEqual(validateEvent(row, SCHEMA), [], `${field} ${name}`);
+        else assert.match(validateEvent(row, SCHEMA).join('\n'), new RegExp(`${field}: model identity `), `${field} ${name}`);
       }
     }
     const joined = 'fix/\u{1f469}\u200d\u{1f4bb}-login';
@@ -251,8 +256,8 @@ describe('schema rejection', () => {
     const max = Number.MAX_SAFE_INTEGER;
     const fields = {
       verify_attempts: (count) => `"verify_attempts":${count}`,
-      audit_accepted: (count) => `"audit_accepted":{"Reviewer One":${count}}`,
-      audit_dismissed: (count) => `"audit_dismissed":{"Reviewer One":${count}}`,
+      audit_accepted: (count) => `"audit_accepted":{"Reviewer 1":${count}}`,
+      audit_dismissed: (count) => `"audit_dismissed":{"Reviewer 1":${count}}`,
     };
     for (const [field, text] of Object.entries(fields)) {
       // Send the digits as text: a JavaScript literal would already be rounded.
@@ -288,32 +293,32 @@ describe('schema rejection', () => {
 
 describe('reviewer != builder', () => {
   test('rejects a sole builder listed as its own reviewer', () => {
-    assert.match(errorsOf({ builders: ['Solo'], reviewers: ['Solo'], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }), /self-review: "Solo" is the sole builder and is also listed as a reviewer/);
-    assert.match(errorsOf({ builders: ['Solo'], reviewers: ['Solo', 'Other'], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }), /self-review/);
+    assert.match(errorsOf({ builders: ['Solo 1'], reviewers: ['Solo 1'], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }), /self-review: "Solo 1" is the sole builder and is also listed as a reviewer/);
+    assert.match(errorsOf({ builders: ['Solo 1'], reviewers: ['Solo 1', 'Other 2'], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }), /self-review/);
     const file = tmpFile();
-    const res = cli(['--file', file, '--json', JSON.stringify(event({ builders: ['Solo'], reviewers: ['Solo'], audit_accepted: {}, audit_dismissed: {} }))]);
+    const res = cli(['--file', file, '--json', JSON.stringify(event({ builders: ['Solo 1'], reviewers: ['Solo 1'], audit_accepted: {}, audit_dismissed: {} }))]);
     assert.equal(res.status, 1);
     assert.match(res.json.errors.join('\n'), /self-review/);
     assert.equal(fs.existsSync(file), false);
   });
 
   test('accepts honest degraded A0/A1 rows with empty reviewers and audit counts, and rejects reviewers, counts, or A2/A3', () => {
-    const honestDegraded = { builders: ['Solo'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {} };
+    const honestDegraded = { builders: ['Solo 1'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {} };
     assert.equal(errorsOf({ ...honestDegraded, achieved_assurance: 'A0' }), '');
     assert.equal(errorsOf({ ...honestDegraded, achieved_assurance: 'A1' }), '');
     assert.deepEqual(validateSchema(event({ ...honestDegraded, achieved_assurance: 'A0' }), SCHEMA), []);
     assert.deepEqual(validateSchema(event({ ...honestDegraded, achieved_assurance: 'A1' }), SCHEMA), []);
 
     // Reviewer identities on degraded runs are always rejected (self-review or any reviewer).
-    assert.match(errorsOf({ ...honestDegraded, reviewers: ['Solo'], achieved_assurance: 'A1' }), /degraded_single_harness run must have empty reviewers/);
-    assert.match(errorsOf({ ...honestDegraded, reviewers: ['Solo', 'Other'], achieved_assurance: 'A1' }), /degraded_single_harness run must have empty reviewers/);
-    assert.match(errorsOf({ ...honestDegraded, reviewers: ['Other'], achieved_assurance: 'A0' }), /degraded_single_harness run must have empty reviewers/);
-    assert.notEqual(validateSchema(event({ ...honestDegraded, reviewers: ['Solo'], achieved_assurance: 'A1' }), SCHEMA).length, 0);
+    assert.match(errorsOf({ ...honestDegraded, reviewers: ['Solo 1'], achieved_assurance: 'A1' }), /degraded_single_harness run must have empty reviewers/);
+    assert.match(errorsOf({ ...honestDegraded, reviewers: ['Solo 1', 'Other 2'], achieved_assurance: 'A1' }), /degraded_single_harness run must have empty reviewers/);
+    assert.match(errorsOf({ ...honestDegraded, reviewers: ['Other 2'], achieved_assurance: 'A0' }), /degraded_single_harness run must have empty reviewers/);
+    assert.notEqual(validateSchema(event({ ...honestDegraded, reviewers: ['Solo 1'], achieved_assurance: 'A1' }), SCHEMA).length, 0);
 
     // Non-empty audit counts on degraded runs are always rejected.
-    assert.match(errorsOf({ ...honestDegraded, audit_accepted: { Other: 1 }, achieved_assurance: 'A1' }), /degraded_single_harness run must have empty audit_accepted/);
-    assert.match(errorsOf({ ...honestDegraded, audit_dismissed: { Other: 0 }, achieved_assurance: 'A1' }), /degraded_single_harness run must have empty audit_dismissed/);
-    assert.notEqual(validateSchema(event({ ...honestDegraded, audit_accepted: { Other: 1 }, achieved_assurance: 'A1' }), SCHEMA).length, 0);
+    assert.match(errorsOf({ ...honestDegraded, audit_accepted: { 'Other 2': 1 }, achieved_assurance: 'A1' }), /degraded_single_harness run must have empty audit_accepted/);
+    assert.match(errorsOf({ ...honestDegraded, audit_dismissed: { 'Other 2': 0 }, achieved_assurance: 'A1' }), /degraded_single_harness run must have empty audit_dismissed/);
+    assert.notEqual(validateSchema(event({ ...honestDegraded, audit_accepted: { 'Other 2': 1 }, achieved_assurance: 'A1' }), SCHEMA).length, 0);
 
     // A2 and A3 are impossible on degraded runs.
     assert.match(errorsOf({ ...honestDegraded, achieved_assurance: 'A2' }), /achieved_assurance A2 is impossible for a degraded_single_harness run/);
@@ -325,15 +330,15 @@ describe('reviewer != builder', () => {
     const file = tmpFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // Pre-existing historical degraded row (with legacy reviewer attribution) stays untouched.
-    const historicalLine = JSON.stringify(event({ builders: ['Solo'], reviewers: ['Solo'], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }));
+    const historicalLine = JSON.stringify(event({ builders: ['Solo 1'], reviewers: ['Solo 1'], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }));
     fs.writeFileSync(file, `${historicalLine}\n`);
     const beforeBytes = fs.readFileSync(file);
 
     const invalidCases = [
-      event({ builders: ['Solo'], reviewers: ['Solo'], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }),
-      event({ builders: ['Solo'], reviewers: [], degraded_single_harness: true, audit_accepted: { Other: 1 }, audit_dismissed: {}, achieved_assurance: 'A1' }),
-      event({ builders: ['Solo'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: { Other: 2 }, achieved_assurance: 'A0' }),
-      event({ builders: ['Solo'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A2' }),
+      event({ builders: ['Solo 1'], reviewers: ['Solo 1'], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }),
+      event({ builders: ['Solo 1'], reviewers: [], degraded_single_harness: true, audit_accepted: { 'Other 2': 1 }, audit_dismissed: {}, achieved_assurance: 'A1' }),
+      event({ builders: ['Solo 1'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: { 'Other 2': 2 }, achieved_assurance: 'A0' }),
+      event({ builders: ['Solo 1'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A2' }),
     ];
     for (const bad of invalidCases) {
       const res = cli(['--file', file, '--json', JSON.stringify(bad)]);
@@ -342,7 +347,7 @@ describe('reviewer != builder', () => {
       assert.deepEqual(fs.readFileSync(file), beforeBytes, 'rejected degraded row preserves log bytes');
     }
 
-    const honest = event({ builders: ['Solo'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' });
+    const honest = event({ builders: ['Solo 1'], reviewers: [], degraded_single_harness: true, audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' });
     const appended = cli(['--file', file, '--json', JSON.stringify(honest)]);
     assert.equal(appended.status, 0, appended.stdout + appended.stderr);
     const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
@@ -356,7 +361,7 @@ describe('reviewer != builder', () => {
     assert.match(errorsOf({ ...base, builders: ['Gemini 4 Neon'], reviewers: ['gemini-4-neon'] }), /self-review: "Gemini 4 Neon" is the sole builder/);
     assert.match(errorsOf({ ...base, builders: ['claude_opus_5_5'], reviewers: ['Claude Opus 5.5'] }), /self-review/);
     assert.match(errorsOf({ ...base, builders: ['Grok 4.7'], reviewers: ['Cursor Grok 4.7'] }), /self-review/);
-    assert.match(errorsOf({ ...base, builders: ['Alpha One', 'alpha-one'], reviewers: ['Beta'] }), /builders lists the same model twice under different spellings/);
+    assert.match(errorsOf({ ...base, builders: ['Alpha One 1', 'alpha-one-1'], reviewers: ['Delta 2'] }), /builders lists the same model twice under different spellings/);
     assert.equal(errorsOf({ ...base, builders: ['Gemini 4 Neon'], reviewers: ['claude-opus-5-5'], audit_accepted: { 'Claude Opus 5.5': 2 } }), '');
     // A catalog id with the version in front of the model name is still the same model.
     for (const [builder, reviewer] of [['Claude Opus 5.5', 'claude-5-5-opus'], ['Gemini 4 Neon', 'gemini-neon-4'], ['GPT 6.2 Astra', 'gpt-astra-6.2']]) {
@@ -366,15 +371,89 @@ describe('reviewer != builder', () => {
 
   test('does not mistake a different model for the builder because one name ends with the other', () => {
     const base = { audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A3' };
-    for (const [builder, reviewer] of [['Llama 3', 'CodeLlama 3'], ['Gemma 3', 'CodeGemma 3'], ['2.5 Pro', '12.5 Pro'], ['Solo', 'NotSolo'], ['GPT 4', 'MiniGPT 4']]) {
+    for (const [builder, reviewer] of [['Llama 3', 'CodeLlama 3'], ['Gemma 3', 'CodeGemma 3'], ['Nova 2.5 Pro', 'SuperNova 12.5 Pro'], ['Solo 1', 'NotSolo 1'], ['GPT 4', 'MiniGPT 4']]) {
       assert.equal(errorsOf({ ...base, builders: [builder], reviewers: [reviewer] }), '', `${builder} / ${reviewer}`);
     }
+    // These two name no model (DEC-251), but they are still not one and the same.
+    assert.doesNotMatch(errorsOf({ ...base, builders: ['2.5 Pro'], reviewers: ['12.5 Pro'] }), /self-review|independent audit/);
+  });
+
+  test('refuses a name that the receipt gate refuses, in every field and for every playbook', () => {
+    const file = tmpFile();
+    const playbooks = {
+      'rcstack-engineering': ['feature-build', 'security-critical'], 'rcstack-study': ['topic-deep-dive'], 'rcstack-research': ['research-report', 'consensus'],
+    };
+    const panel = ['Atlas 1', 'Iris 2', 'Sage 3'];
+    const row = (profile, playbook, extra = {}) => event({
+      profile, playbook, builders: panel, reviewers: ['Delta 4'], audit_accepted: {}, audit_dismissed: {}, ...extra });
+    const refused = ['?', '-', '\u901a\u4e49\u5343\u95ee', '\u901a\u4e49 4', '\u041c\u043e\u0434\u0435\u043b\u044c 4', 'Atl\u0430s 1', 'v1', '4.2', 'high 4', 'openai 1',
+      'unknown 1', 'Builder One', 'Atlas 550e8400-e29b-41d4-a716-446655440000', 'Atlas 0x1f'];
+    for (const [profile, names] of Object.entries(playbooks)) {
+      for (const playbook of names) {
+        assert.deepEqual(validateEvent(row(profile, playbook), SCHEMA), [], playbook);
+        for (const name of refused) {
+          for (const [field, extra] of Object.entries({
+            builders: { builders: [...panel, name] },
+            reviewers: { reviewers: [name] },
+            audit_accepted: { audit_accepted: { [name]: 1 } },
+            audit_dismissed: { audit_dismissed: { [name]: 0 } },
+          })) {
+            const errors = validateEvent(row(profile, playbook, extra), SCHEMA);
+            assert.ok(errors.some((e) => e.startsWith(`${field}: model identity `)), `${playbook} ${field} ${name}: ${errors}`);
+          }
+        }
+      }
+    }
+    const [leak] = validateEvent(event({ reviewers: ['Atlas 550e8400-e29b-41d4-a716-446655440000'], audit_accepted: {}, audit_dismissed: {} }), SCHEMA);
+    assert.equal(leak, 'reviewers: model identity contains an opaque identifier; name the model and its version only');
+    // The appender itself: a reviewer without an identity certifies nothing, a degraded row is held to the same rule.
+    for (const bad of [
+      event({ reviewers: ['?'], audit_accepted: { '!': 9 }, audit_dismissed: {} }),
+      event({ builders: ['\u901a\u4e49\u5343\u95ee'], reviewers: ['\u6587\u5fc3\u4e00\u8a00'], audit_accepted: {}, audit_dismissed: {} }),
+      event({ builders: ['\u901a\u4e49\u5343\u95ee 4'], reviewers: [], audit_accepted: {}, audit_dismissed: {}, degraded_single_harness: true, achieved_assurance: 'A1' }),
+    ]) {
+      const res = cli(['--file', file, '--json', JSON.stringify(bad)]);
+      assert.equal(res.status, 1);
+      assert.match(res.json.errors.join('\n'), /model identity/);
+    }
+    assert.equal(fs.existsSync(file), false, 'nothing is written');
+    const profile = parseYaml(fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8'));
+    for (const { model } of Object.values(profile.models)) {
+      assert.equal(errorsOf({ builders: [model], reviewers: ['Unrelated 99'], audit_accepted: {}, audit_dismissed: {} }), '', model);
+    }
+    assert.equal(errorsOf({ builders: ['openai/gpt-6.2-astra', 'Claude Opus 5.5 (high)', 'Gemma 3 27B'], reviewers: ['gemini-4-neon-preview'], audit_accepted: {}, audit_dismissed: {} }), '');
+  });
+
+  test('statistics still read rows whose names the appender now refuses, and tell foreign names apart', () => {
+    const runtime = path.dirname(tmpFile());
+    fs.mkdirSync(runtime);
+    const [first, second] = ['\u901a\u4e49 4', '\u6587\u5fc3 4'];
+    const rows = [
+      event({ builders: ['Solo'], reviewers: ['?'], audit_accepted: { '?': 9 }, audit_dismissed: {} }),
+      event({ profile: 'rcstack-research', playbook: 'consensus', builders: ['Alpha', 'Beta', 'Gamma'],
+        reviewers: [first, second], audit_accepted: { [`${first} high`]: 2 }, audit_dismissed: { [`${second} (max)`]: 3 } }),
+    ];
+    for (const row of rows) assert.notDeepEqual(validateEvent(row, SCHEMA), []);
+    fs.writeFileSync(path.join(runtime, 'telemetry.jsonl'), rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+    const res = spawnSync(process.execPath, [path.join(path.dirname(SCRIPT), 'rc-cli.mjs'), 'stats', '--json', '--runtime-dir', runtime], { encoding: 'utf8', env: ENV });
+    assert.equal(res.status, 0, res.stderr);
+    const stats = JSON.parse(res.stdout);
+    assert.deepEqual([stats.total_runs, stats.malformed_rows], [2, 0]);
+    assert.deepEqual(stats.reviewers, {
+      '?': { runs: 1, accepted: 9, dismissed: 0 },
+      [first]: { runs: 1, accepted: 2, dismissed: 0 },
+      [second]: { runs: 1, accepted: 0, dismissed: 3 },
+    });
+    const same = modelComparator('consensus');
+    assert.equal(same('Gemini 4 N\u0435on high', 'gemini-4-neon'), true, 'a look-alike letter still hides no model');
+    assert.equal(same('\u901a\u4e49\u5343\u95ee', '\u6587\u5fc3\u4e00\u8a00'), false);
+    assert.equal(same('\u901a\u4e49\u5343\u95ee ultra', '\u901a\u4e49\u5343\u95ee'), true);
   });
 
   test('allows valid multi-slice cross-pairing and rejects a builder with no other reviewer', () => {
-    const crossed = { builders: ['Alpha', 'Beta'], reviewers: ['Beta', 'Alpha'], audit_accepted: { Alpha: 1, Beta: 2 }, audit_dismissed: {} };
+    const crossed = { builders: ['Alpha 1', 'Delta 2'], reviewers: ['Delta 2', 'Alpha 1'], audit_accepted: { 'Alpha 1': 1, 'Delta 2': 2 }, audit_dismissed: {} };
     assert.equal(errorsOf(crossed), '');
-    assert.match(errorsOf({ builders: ['Alpha', 'Beta'], reviewers: ['Alpha'], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }), /self-review: no reviewer other than itself for builder\(s\) "Alpha"/);
+    assert.match(errorsOf({ builders: ['Alpha 1', 'Delta 2'], reviewers: ['Alpha 1'], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1' }), /self-review: no reviewer other than itself for builder\(s\) "Alpha 1"/);
   });
 
   test('A2 and A3 require a reviewer; lower levels may have none', () => {
