@@ -1379,3 +1379,107 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   - `default_fallback` stands in only when a `review_matrix` entry has no `fallback` of its own. `rc-doctor` compares Git status with `git --no-optional-locks status --porcelain`. `rc-init` reads what a verify command invokes before running it, and reports an unsafe one as unrun (D11).
 - **Rejected Alternative:** Letting the human waive an open `Blocker`, which `rc-state.mjs` refuses and the deterministic enforcement spec forbids. Describing cross-family review as a computed check, which does not exist. Repeating the escalation and admission mechanics in the playbooks, which went stale before (DEC-101).
 - **Guardrail:** `rc-state.mjs` refuses `AWAITING_REVIEW` with an open `Blocker` and refuses a playbook tier or assurance floor below the minimum. The rest is instruction text that no script enforces: nothing compares a task's paths with `tier3_path_patterns`, forces the pause after an escalation, or checks a vendor, and `verify.mjs --profile` accepts a profile with patterns removed. A change to these sentences needs a new decision entry and an independent review.
+
+## DEC-210 — Package only the tagged tree of the selected repository
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` unsets the repository variables that `git rev-parse --local-env-vars` lists, then disables replace refs for every later git call. It also drops `CDPATH`, `GZIP` and `TAR_OPTIONS`. Before it runs anything from the staged archive, it compares the staged files with `git ls-tree -r` of the tagged commit by path and blob id, and refuses on any difference. Attributes that change archived content, committed or local, and submodule entries therefore stop the build.
+- **Rejected Alternative:** Only disabling replace refs leaves attributes and submodule entries able to change the archive under the same commit SHA. Disabling them before the variables are unset removes the guard, because git lists `GIT_NO_REPLACE_OBJECTS` among those variables.
+- **Guardrail:** Test a replace ref alone, a replace ref with an inherited `GIT_DIR`, a dropped file, a converted file and a submodule entry, with an ordinary build as the control.
+
+## DEC-211 — Stage release assets in a private directory beside their destination
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` stages both assets in a new directory that `mktemp -d` creates, with mode 0700, inside the output directory. It sets modes and checks file types there, then moves the assets to their final names. Cleanup removes only that directory. An existing entry with a similar name is neither used nor removed.
+- **Rejected Alternative:** A name derived from the process ID can already exist as a link, so a copy through it overwrites an unrelated file and changes its mode. Staging only in the system temporary directory loses the same-filesystem rename.
+- **Guardrail:** Test a build with every process-ID name linked to an unrelated file, whose bytes and mode must survive, and a failed copy that must leave the output directory as it was.
+
+## DEC-212 — Refuse release asset names that are not regular files
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` refuses when either advertised asset name exists as anything other than a regular file. A symbolic link is refused without following it, even when it points to a regular file. Both names are checked before packaging and again before publication, and one bad name blocks both assets. The final step uses `rename(2)` through Node.js, which never places a file inside a directory. An existing regular file is still replaced.
+- **Rejected Alternative:** A move with `mv` succeeds by placing the staged file inside a directory with the advertised name. Replacing links in place was also rejected, because the owner of the link expects the asset at its target.
+- **Guardrail:** Test both names as a directory, a link to a directory, a link into the source, a link to a file, a dangling link and a pipe. Test a directory that appears during the build, and the replacement of a prior pair.
+
+## DEC-213 — Publish release assets only into the directory that was checked
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` resolves `--out-dir` once and records the identity of its nearest existing directory. It refuses `/`, also through a link, and an existing component that is not a directory, before it packages anything. Before publication it enters the recorded directory, confirms the identity and the resolved path, and creates missing components one at a time. After each one it confirms that the current directory is the expected one and outside the source, before it creates the next. From then on it uses relative names. It refuses when `--out-dir` no longer names the current directory, or when that directory or any parent is the source repository. A stable alias to an output directory stays supported.
+- **Rejected Alternative:** Checking the path again by name leaves a gap before each later use of the name. Requiring a physical path with no alias would refuse working setups without closing that gap.
+- **Guardrail:** Test an alias redirected into the source during the build, a stable alias, a missing nested path, a renamed parent with and without a replacement, a missing component that becomes a link just before and just after it is created, a link to `/`, dangling and looping links, a file in the path, and a static overlap through an alias.
+
+## DEC-214 — Publish the release archive and installer as one pair
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` holds a lock directory, `.rcstack-release.lock`, in the output directory while it publishes. A second build that reaches publication in that time is refused. The old installer moves away first and the new installer arrives last, so an installer never stands beside an archive it does not pin. The published bytes are checked against the build. A failure or an INT, TERM or HUP signal before that check completes restores the prior pair. Rebuilding into an occupied directory stays supported. If the prior pair cannot be restored, or the builder is killed, its files and the lock stay in place, and later builds are refused until someone recovers the files and removes the lock.
+- **Rejected Alternative:** Two independent renames can interleave between builds. Making an occupied directory immutable would refuse rebuilds that work today. Removing a lock by age could release a publication that is still running.
+- **Guardrail:** Test a second build that runs between the two moves, parallel builds, a failed second move with and without a prior pair, each signal at each move, altered published bytes, a failed restore and a kill at each move.
+
+## DEC-215 — Package the same tagged content whatever the local preferences are
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` fixes the git settings that change an archive: `tar.umask` is 0002, which is the default of git, and user attribute files and line-ending conversion are off. It also unsets `GIT_ATTR_SOURCE` and prepares the staged tree under a fixed mask, so the mask of the caller cannot change it. The comparison with the tagged tree now covers executable bits. Attributes inside the repository, committed or in `.git/info/attributes`, still apply, and the build refuses when they change content (DEC-210). Cleanup can remove a staged directory that it could not enter.
+- **Rejected Alternative:** Refusing whenever a user has set line-ending conversion or attributes would block a build whose tagged content is well defined. Honoring committed attributes would make the digest depend on local refs through `export-subst`.
+- **Guardrail:** Test one tag under user configuration, default user attributes, repository configuration and four masks: both assets must match a plain build. Test the archive list and executable bits against the tag, a changed executable bit, and a staged directory that cannot be entered.
+
+## DEC-216 — Check release paths before every line-based step
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` refuses a newline or any other control character in `--out-dir` and `--source-repo`. It checks each value as given, again after the working directory is added, and again after links are resolved. The refusal prints the path escaped. Spaces stay supported, and a working directory with such a name does not matter when both paths are absolute.
+- **Rejected Alternative:** Checking only the arguments misses a line break that comes from the working directory or from a link target. Supporting line breaks would need every path step to change.
+- **Guardrail:** Test a relative output, a relative source, a supplied path and a link target with a line break beside unrelated files at the truncated name, and relative and absolute paths with spaces as the control.
+
+## DEC-217 — Refuse dot segments in release repository names
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh --repo` refuses an owner or a repository that is exactly `.` or `..`, before it reads the source or writes anything. Other names from the accepted alphabet, such as `.github`, stay valid.
+- **Rejected Alternative:** Checking the alphabet alone accepts `..`, and URL normalization then points the installer at another address. Requiring the full naming rules of the host would copy rules that can change.
+- **Guardrail:** Test both positions with `.` and `..`, malformed names, and accepted dotted names whose release URL must survive normalization.
+
+## DEC-218 — Read digests without file names
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` and `adapters/release-install.sh` give the file to the digest tool on standard input. The result counts only when the tool succeeds and prints exactly one SHA-256 digest, and both scripts apply the same rule to `sha256sum`, `shasum` and Node.js. A tool that fails stops the script with its own message before anything is extracted or published.
+- **Rejected Alternative:** Removing a leading backslash from the output would keep the dependence on how each tool prints names. Reading only the first word also hides a tool that fails after printing.
+- **Guardrail:** Test file names with a backslash, spaces and a line break with every tool in both scripts, and failed, silent and malformed tool results, damaged bytes, and a build below a temporary directory with a backslash, where a stand-in replaces the verifier because Node.js cannot run modules below such a directory.
+
+## DEC-219 — Render the release installer in one pass
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` replaces all markers of the release template in one pass, so a marker inside an inserted value stays as it is. The check for unknown markers reads the template, not the result. Each of the six release fields must then be set exactly once, to exactly its release value, or the build stops.
+- **Rejected Alternative:** Replacing one marker after another rewrites values that were already inserted. Refusing repository names that look like markers would reject valid names to protect an implementation detail.
+- **Guardrail:** Test repository names that hold a known and an unknown marker against the whole rendered file, an unknown marker in the template, and a template that no longer sets the archive URL.
+
+## DEC-220 — A completed release build succeeds without its summary
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** After the published pair is checked, `adapters/build-release.sh` ignores a closed pipe and prints its summary in one write. If that write fails, it prints one note on standard error when it can, and exits 0. Every failure before that point keeps its non-zero exit code.
+- **Rejected Alternative:** Ignoring every failed print would also hide failures before publication. Printing the summary before publication would report a result that does not exist yet.
+- **Guardrail:** Test closed, full and broken-pipe output with a complete pair and exit 0, closed standard error, and a refused build and a locked directory that must still fail with closed output.
+
+## DEC-221 — Escape tracked names in release builder output
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` prints link names from the tagged tree and refused argument values escaped, as printable ASCII on one line. When a staged check fails, its output is shown with every line marked and every other byte replaced by `?`. A tracked name can therefore not hide the refusal or pass for a line of the builder.
+- **Rejected Alternative:** Escaping link names only leaves the same names raw in the output of the staged verifier. Dropping that output would hide why the tag was refused.
+- **Guardrail:** Test names with an escape sequence, a carriage return, a line break, a C1 control and a direction mark, as links and in verifier findings, with an ordinary name printed unchanged.
+
+## DEC-223 — Release builder path options need a value
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/build-release.sh` refuses an empty value, `-h` and any value that starts with `--` for `--out-dir` and `--source-repo`, in the separate and the `=` form. An empty value never falls back to the current directory. A directory whose name starts with `--` can still be given as `./--name`.
+- **Rejected Alternative:** Refusing only the empty value leaves an option that swallows the next one, which can package the default repository. The installed CLI already applies the wider rule.
+- **Guardrail:** Test both options with an empty, missing and following-option value in both forms and as a repeated option, run from a repository that holds the same tag, with a directory name that looks like an option as the control.
