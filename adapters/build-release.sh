@@ -172,17 +172,19 @@ git_location_vars="$(git rev-parse --local-env-vars)" || die "git rev-parse --lo
 unset $git_location_vars GIT_ATTR_SOURCE
 export GIT_NO_REPLACE_OBJECTS=1 GIT_ATTR_NOSYSTEM=1
 
+# The file goes in on stdin, so its name cannot change what the tool prints. Fails unless the tool succeeds
+# and prints one digest.
 sha256_file() {
-  local sum="" _rest=""
+  local out
   if command -v sha256sum >/dev/null 2>&1; then
-    read -r sum _rest < <(sha256sum "$1")
-    printf '%s\n' "$sum"
+    out="$(sha256sum <"$1")" || return 1
   elif command -v shasum >/dev/null 2>&1; then
-    read -r sum _rest < <(shasum -a 256 "$1")
-    printf '%s\n' "$sum"
+    out="$(shasum -a 256 <"$1")" || return 1
   else
-    node -e 'const fs=require("node:fs"),c=require("node:crypto");console.log(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$1"
+    out="$(node -e 'console.log(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(0)).digest("hex"))' <"$1")" || return 1
   fi
+  [[ "$out" =~ ^([0-9A-Fa-f]{64})([[:space:]]+\*?-)?$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # An existing asset may be replaced only when it is itself a regular file, not a link to one.
@@ -408,8 +410,8 @@ if ! dry_out="$(HOME="$dry_home" bash "$staged_root/adapters/install.sh" --dry-r
 fi
 
 # ---------------------------------------------------------------------------- 3. digest & standalone script
-archive_sha256="$(sha256_file "$archive_tmp" | tr '[:upper:]' '[:lower:]')"
-[[ "$archive_sha256" =~ ^[0-9a-f]{64}$ ]] || die "failed to compute SHA-256 for $ARCHIVE_NAME"
+archive_sha256="$(sha256_file "$archive_tmp" | tr '[:upper:]' '[:lower:]')" ||
+  die "failed to compute SHA-256 for $ARCHIVE_NAME"
 
 node - "$staged_root/adapters/release-install.sh" "$script_tmp" \
   "$VERSION" "$TAG" "$commit_sha" "$ARCHIVE_NAME" "$ARCHIVE_URL" "$archive_sha256" <<'NODE'
@@ -469,7 +471,7 @@ cp "$archive_tmp" "$OUT_STAGE/new/$ARCHIVE_NAME"
 chmod 644 "$OUT_STAGE/new/$ARCHIVE_NAME"
 cp "$script_tmp" "$OUT_STAGE/new/install.sh"
 chmod 755 "$OUT_STAGE/new/install.sh"
-script_sha256="$(sha256_file "$script_tmp" | tr '[:upper:]' '[:lower:]')"
+script_sha256="$(sha256_file "$script_tmp" | tr '[:upper:]' '[:lower:]')" || die "failed to compute SHA-256 for install.sh"
 
 # The pair in directory $1 is two regular files with the bytes that were built and validated.
 is_built_pair() {

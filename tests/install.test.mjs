@@ -1093,6 +1093,100 @@ describe('release packaging and standalone installer', () => {
   });
 
 
+  test('build-release.sh pins the same digest whatever the temporary and output paths are called', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const plain = freshDir('digest-plain');
+    assert.equal(buildRelease(repo, plain).status, 0);
+    // Digest tools mark a file name that holds a backslash. Node.js cannot run a module below
+    // a directory with a backslash in its name, so only there a stand-in reports the staged tree as verified.
+    const skipVerify = toolShims({ node: 'case "$1" in */scripts/verify.mjs) exit 0 ;; esac' });
+    for (const name of ['back\\slash', ' two  -', 'star *']) {
+      const tmp = path.join(freshDir('digest-tmp'), name);
+      fs.mkdirSync(tmp);
+      const outDir = path.join(freshDir('digest-out'), name);
+      const res = buildRelease(repo, outDir, { TMPDIR: tmp, ...(name.includes('\\') ? { PATH: skipVerify } : {}) });
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      assertPair(outDir);
+      for (const asset of ASSETS) assert.equal(sha256File(path.join(outDir, asset)), sha256File(path.join(plain, asset)), name);
+      assert.deepEqual(snapshot(tmp), [], name);
+    }
+    // A digest tool that fails, even after a plausible line, or that prints something else.
+    for (const body of ['sha256sum "$@"; exit 1', 'exit 0', 'sha256sum "$@" | cut -c2-; exit', 'sha256sum "$@"; echo more; exit', 'echo "\\\\$(sha256sum "$@")"; exit']) {
+      const outDir = freshDir('digest-broken');
+      const res = buildRelease(repo, outDir, { PATH: toolShims({ sha256sum: body }) });
+      assert.notEqual(res.status, 0, body);
+      assert.match(res.stderr, /failed to compute SHA-256/, body);
+      assert.deepEqual(snapshot(outDir), [], body);
+    }
+  });
+
+  test('both release scripts read digests by content alone with every supported tool', () => {
+    // Only the digest function and, for the installer, its check of the download run here: no installer starts.
+    const slice = (name, from, to) => {
+      const text = fs.readFileSync(path.join(ROOT, 'adapters', name), 'utf8');
+      const start = text.indexOf(from);
+      const end = text.indexOf(to, start);
+      assert.ok(start >= 0 && end > start, `${name}: ${from}`);
+      return text.slice(start, end + to.length);
+    };
+    const digest = (name) => slice(name, 'sha256_file() {', '\n}\n');
+    const check = slice('release-install.sh', 'actual_sha256=', '\nfi\n');
+    const prelude = 'set -euo pipefail\ndie() { printf "%s\\n" "$*" >&2; exit 1; }\nPATH=$2\n';
+    const scripts = {
+      builder: `${prelude}${digest('build-release.sh')}sha256_file "$1" | tr '[:upper:]' '[:lower:]'`,
+      installer: `${prelude}${digest('release-install.sh')}archive_path=$1 ARCHIVE_SHA256=$3 ARCHIVE_NAME=x\n${check}echo "$actual_sha256"`,
+    };
+    const real = (tool) => spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
+    const node = `#!/bin/sh\nexec '${process.execPath}' "$@"\n`;
+    // Like sha256sum, shasum marks an escaped file name with a leading backslash.
+    const shasum = `#!/bin/sh\n[ "$1 $2" = "-a 256" ] || exit 9\nshift 2\nexec '${real('sha256sum')}' "$@"\n`;
+    const sum = (tail) => `#!/bin/sh\n'${real('sha256sum')}' "$@"${tail}\n`;
+    const tools = {
+      sha256sum: { sha256sum: sum('') },
+      'upper case': { sha256sum: sum(" | tr a-f A-F") },
+      shasum: { shasum },
+      node: { node },
+    };
+    const broken = {
+      'failed tool': { sha256sum: sum('; exit 1'), node },
+      'no output': { sha256sum: '#!/bin/sh\n' },
+      'short digest': { sha256sum: sum(' | cut -c2-').replace('cut', real('cut')) },
+      'failed node': { node: '#!/bin/sh\nexit 1\n' },
+    };
+    const files = ['plain', 'back\\slash', ' two  spaces ', 'line\nbreak'].map((name) => {
+      const file = path.join(freshDir('digest-file'), name);
+      fs.writeFileSync(file, 'the same bytes\n');
+      return file;
+    });
+    const good = sha256File(files[0]);
+    const run = (script, file, bins) => {
+      const dir = freshDir('digest-bin');
+      fs.symlinkSync(real('tr'), path.join(dir, 'tr'));
+      for (const [tool, text] of Object.entries(bins)) fs.writeFileSync(path.join(dir, tool), text, { mode: 0o755 });
+      return spawnSync('bash', ['-c', script, 'bash', file, dir, good], { encoding: 'utf8', env: gitEnv(), cwd: path.dirname(file) });
+    };
+    for (const [label, script] of Object.entries(scripts)) {
+      for (const [tool, bins] of Object.entries(tools)) {
+        for (const file of files) {
+          const res = run(script, file, bins);
+          assert.equal(res.status, 0, `${label}, ${tool}, ${JSON.stringify(file)}: ${res.stderr}`);
+          assert.equal(res.stdout, `${good}\n`, `${label}, ${tool}, ${JSON.stringify(file)}`);
+        }
+      }
+      for (const [kind, bins] of Object.entries(broken)) {
+        const res = run(script, files[0], bins);
+        assert.notEqual(res.status, 0, `${label}: ${kind}`);
+        assert.equal(res.stdout, '', `${label}: ${kind}`);
+      }
+    }
+    const damaged = path.join(freshDir('digest-file'), 'back\\slash');
+    fs.writeFileSync(damaged, 'other bytes\n');
+    const res = run(scripts.installer, damaged, tools.sha256sum);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /SHA-256 mismatch .* Nothing was changed/);
+    assert.match(run(scripts.installer, files[0], broken['failed tool']).stderr, /could not compute .* [Nn]othing was changed/);
+  });
+
   test('build-release.sh refuses an asset name that is not a regular file', () => {
     const { repo } = createTaggedRepo(TAG);
     const target = freshDir('asset-target');

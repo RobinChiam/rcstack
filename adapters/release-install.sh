@@ -139,17 +139,19 @@ if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1
   die "required command not found: sha256sum, shasum, or node"
 fi
 
+# The file goes in on stdin, so its name cannot change what the tool prints. Fails unless the tool succeeds
+# and prints one digest.
 sha256_file() {
-  local sum="" _rest=""
+  local out
   if command -v sha256sum >/dev/null 2>&1; then
-    read -r sum _rest < <(sha256sum "$1")
-    printf '%s\n' "$sum"
+    out="$(sha256sum <"$1")" || return 1
   elif command -v shasum >/dev/null 2>&1; then
-    read -r sum _rest < <(shasum -a 256 "$1")
-    printf '%s\n' "$sum"
+    out="$(shasum -a 256 <"$1")" || return 1
   else
-    node -e 'const fs=require("node:fs"),c=require("node:crypto");console.log(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$1"
+    out="$(node -e 'console.log(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(0)).digest("hex"))' <"$1")" || return 1
   fi
+  [[ "$out" =~ ^([0-9A-Fa-f]{64})([[:space:]]+\*?-)?$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # ---------------------------------------------------------------------------- private temp workspace
@@ -180,7 +182,8 @@ curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '
   die "failed to download $ARCHIVE_URL; nothing was changed"
 
 [ -f "$archive_path" ] || die "downloaded archive is missing; nothing was changed"
-actual_sha256="$(sha256_file "$archive_path" | tr '[:upper:]' '[:lower:]')"
+actual_sha256="$(sha256_file "$archive_path" | tr '[:upper:]' '[:lower:]')" ||
+  die "could not compute SHA-256 of $ARCHIVE_NAME; nothing was changed"
 if [ "$actual_sha256" != "$ARCHIVE_SHA256" ]; then
   die "SHA-256 mismatch for $ARCHIVE_NAME (expected $ARCHIVE_SHA256, got ${actual_sha256:-empty}); refusing to extract or install. Nothing was changed"
 fi
