@@ -164,7 +164,35 @@ export function validateContributors(list) {
   return validated;
 }
 
-/** Parse a receipt: a JSON object, a bare strict-YAML mapping, or Markdown with one fenced block. */
+// Keys that carry evidence. `slice` and `assumptions` are ordinary words in unrelated code blocks.
+const EVIDENCE_FIELDS = RECEIPT_FIELDS.filter((f) => f !== 'slice' && f !== 'assumptions');
+
+/** The given receipt fields that a block of YAML or JSON text names as keys. */
+function namedFields(text, fields) {
+  const plain = text.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  return fields.filter((f) => new RegExp(`(?:^|[{,])[ \\t>-]*["']?${f}["']?\\s*:`, 'm').test(plain));
+}
+
+/**
+ * True when Markdown text holds a receipt: any fenced block (whatever its label, fence length or
+ * nesting, closed or not) that names an evidence field, or a complete mapping outside a fence.
+ */
+function holdsReceipt(text) {
+  const fenced = [];
+  const loose = [];
+  let open = null;
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const fence = /^(?:[ \t>*+-]|\d+[.)])*(`{3,}|~{3,})(.*)$/.exec(line);
+    const mark = fence && !(fence[1][0] === '`' && fence[2].includes('`')) ? fence : null;
+    if (mark && open === null) open = mark[1];
+    else if (mark && mark[1].startsWith(open) && mark[2].trim() === '') open = null;
+    else (open === null ? loose : fenced).push(line);
+  }
+  return namedFields(fenced.join('\n'), EVIDENCE_FIELDS).length > 0 ||
+    namedFields(loose.join('\n'), RECEIPT_FIELDS).length === RECEIPT_FIELDS.length;
+}
+
+/** Parse a receipt: a JSON object, a bare strict-YAML mapping, or Markdown with one fenced receipt. */
 export function parseReceipt(text) {
   if (typeof text !== 'string' || text.trim() === '') throw new Error('receipt is empty');
   let source = text.trim();
@@ -173,6 +201,10 @@ export function parseReceipt(text) {
     const fence = /^(?:```|~~~)[ \t]*(ya?ml|json|receipt)?[ \t]*\n([\s\S]*?)\n(?:```|~~~)[ \t]*$/m.exec(text);
     if (fence) {
       source = fence[2];
+      const rest = `${text.slice(0, fence.index)}\n${text.slice(fence.index + fence[0].length)}`;
+      if (namedFields(source, RECEIPT_FIELDS).length > 0 && holdsReceipt(rest)) {
+        throw new Error('the document contains more than one receipt; return exactly one fenced receipt');
+      }
       asJson = fence[1] === 'json' || source.trim().startsWith('{');
     } else {
       source = text;

@@ -609,6 +609,72 @@ describe('receipt formats and CLI', () => {
     assert.deepEqual(schemaErrors(data), []);
   });
 
+  test('a document with two receipts is rejected in either order, from a file and from stdin', () => {
+    const f = makeRepo();
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const passing = toYaml(receipt(f.base, f.head, audited));
+    const failing = toYaml(receipt(f.base, f.head, { ...audited, verify_exit_code: 1 }));
+    const fenced = (body, open = '```yaml', close = '```') => `${open}\n${body}${close}\n`;
+    const auditFile = writeAudit(auditRecord(f.base, f.head));
+    const flags = ['--repo', f.repo, '--audit', auditFile, '--contributor', 'Claude Opus 5.5'];
+    const run = (doc) => {
+      const file = path.join(SANDBOX, 'receipt-document.md');
+      fs.writeFileSync(file, doc);
+      const fromFile = cli(['--receipt', file, ...flags]);
+      const fromStdin = cli(['--receipt', '-', ...flags], doc);
+      assert.deepEqual(fromStdin.stdout, fromFile.stdout);
+      assert.equal(fromStdin.status, fromFile.status);
+      return { exit: fromFile.status, ...JSON.parse(fromFile.stdout) };
+    };
+    const control = run(`Done.\n\n${fenced(passing)}\nThanks.\n`);
+    assert.equal(control.exit, 0, control.reasons.join('\n'));
+    assert.equal(control.assurance, 'A3');
+    for (const doc of [
+      `${fenced(passing)}\n${fenced(failing)}`,
+      `${fenced(failing)}\n${fenced(passing)}`,
+      `${fenced(passing)}\n${fenced(passing)}`,
+      `${fenced(passing)}\n${fenced(failing, '~~~receipt', '~~~')}`,
+      `${fenced(passing)}\n${fenced(`${JSON.stringify({ verify_exit_code: 1 })}\n`, '```json')}`,
+    ]) {
+      const result = run(doc);
+      assert.equal(result.exit, 1, `admitted at ${result.assurance}: ${doc}`);
+      assert.equal(result.assurance, null);
+      assert.match(result.reasons.join('\n'), /schema_completeness: .*more than one receipt/);
+    }
+  });
+
+  test('a second receipt counts however it is fenced, while other blocks and prose do not', () => {
+    const data = receipt('a'.repeat(40), 'b'.repeat(40));
+    const yaml = toYaml(data);
+    const failing = toYaml({ ...data, verify_exit_code: 1 });
+    const first = `\`\`\`yaml\n${yaml}\`\`\`\n`;
+    const indented = failing.replace(/^/gm, '  ');
+    for (const second of [
+      `\`\`\`\n${failing}\`\`\`\n`,
+      `\`\`\`YAML title="final"\n${failing}\`\`\`\n`,
+      `\`\`\`\`yaml\n${failing}\`\`\`\`\n`,
+      `- \`\`\`yaml\n${indented}  \`\`\`\n`,
+      `> \`\`\`yaml\n${failing.replace(/^/gm, '> ')}\`\`\`\n`,
+      `\`\`\`yaml\n${failing}`, // never closed
+      `\`\`\`json\n{"verify\\u005fexit_code": 1}\n\`\`\`\n`,
+      `\`\`\`yaml\r\n${failing.replaceAll('\n', '\r\n')}\`\`\`\r\n`,
+      failing, // a complete mapping with no fence at all
+    ]) {
+      for (const doc of [`${first}\n${second}`, `${second}\n${first}`]) {
+        assert.throws(() => parseReceipt(doc), Error, doc);
+      }
+      assert.throws(() => parseReceipt(`${first}\n${second}`), /more than one receipt/, second);
+    }
+    for (const other of [
+      '```\n# pass 41\n# fail 0\n```\n',
+      '```json\n{"status": "ok", "count": 2}\n```\n',
+      '```js\nconst options = { slice: 2, assumptions: [] };\n```\n',
+      'The base_sha: line above is the merge base, and verify_exit_code: 0 is from the last run.\n',
+    ]) {
+      assert.deepEqual(parseReceipt(`${first}\n${other}`), data, other);
+    }
+  });
+
   test('an unquoted all-digit SHA is rejected with a hint to quote it', () => {
     const data = receipt('a'.repeat(40), 'b'.repeat(40));
     const yaml = toYaml(data).replace(`"${'a'.repeat(40)}"`, '1234567');
