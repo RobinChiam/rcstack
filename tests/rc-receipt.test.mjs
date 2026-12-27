@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   AUDIT_FIELDS,
+  IDENTITY_WORDS,
   MAX_AUDIT_BYTES,
   RECEIPT_FIELDS,
   computeAssurance,
@@ -1535,6 +1536,103 @@ describe('audit evidence trust boundary and hardened checks', () => {
         assert.match(result.reasons.join('\n'), /reviewer != builder/);
       }
     }
+  });
+
+  test('effort, mode, routing and release words after a name never clear it to review itself', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    for (const [a, b] of [
+      ['Claude Opus 5.5 High Thinking', 'Claude Opus 5.5 Low Thinking'],
+      ['Claude Opus 5.5-high-thinking', 'Claude Opus 5.5-low-thinking'],
+      ['GPT 6.2 Astra High Preview', 'GPT 6.2 Astra Low Preview'],
+      ['Gemini 4 Neon High Thinking', 'Gemini 4 Neon Medium Thinking'],
+      ['anthropic/claude-opus-5.5-free', 'anthropic/claude-opus-5.5-nitro'],
+      ['claude-opus-5.5-latest', 'claude-opus-5.5-stable'],
+      ['claude-opus-5.5-beta', 'claude-opus-5.5-latest'],
+      ['claude-opus-5.5-extended', 'claude-opus-5.5-fast'],
+      ['gpt-6.2-astra-online', 'gpt-6.2-astra-free'],
+      ['gemini-4-neon-exp', 'gemini-4-neon-latest'],
+      ['claude-opus-5.5-reasoning', 'claude-opus-5.5-exp'],
+      ['gemini-4-neon-preview-05-06', 'gemini-4-neon-exp-03-25'],
+      ['claude-opus-high-5.5', 'claude-opus-low-5.5'],
+      ['Claude Opus 5.5 (max effort)', 'Claude Opus 5.5 medium effort'],
+      ['azure-eastus2/claude-opus-5.5', 'westus3/claude-opus-5.5'],
+      ['claude-opus-5.5/cursor-2', 'claude-opus-5.5/copilot-3'],
+      ['Aider 2 Claude Opus 5.5', 'Windsurf 3 Claude Opus 5.5'],
+      // Listed families and codenames behind unlisted providers.
+      ['Together O3 Mini', 'Fireworks O3 Mini'], ['openai/o3-mini', 'azure/o3-mini'], ['OpenAI Mini 5', 'GPT 5 Mini'],
+      ['Acme Astra 6.2', 'Zeta Astra 6.2'], ['Acme Sol 6.2', 'Zeta Sol 6.2'], ['Acme Neon 4', 'Zeta Neon 4'],
+      ['Foundry GPT 6.2', 'Cloudflare GPT 6.2'], ['Claude Code Sonnet 4.5', 'Aider Sonnet 4.5'],
+      ['us.anthropic.sonnet-4-5-v1:0', 'global.bedrock.sonnet-4-5-v1:0'], ['Codex 5', 'GPT 5 Codex'], ['codex:gpt-5-mini', 'Codex GPT 5 Mini'],
+    ]) {
+      for (const [builder, reviewer] of [[a, b], [b, a]]) {
+        assert.equal(contributorConflict(builder, reviewer), true, `${reviewer} may review ${builder}`);
+        const result = gate(f, recOverrides, null, {
+          auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: [builder], reviewer })), contributors: [builder],
+        });
+        assert.equal(result.status, 'REJECTED', `${reviewer} reviewed ${builder} at ${result.assurance}`);
+        assert.match(result.reasons.join('\n'), /reviewer != builder/);
+      }
+    }
+  });
+
+  test('a shared cloud region, gateway or proxy with a number in its name does not make two models one', () => {
+    for (const [a, b] of [
+      ['azure-eastus2/claude-opus-5.5', 'azure-eastus2/gpt-6.2-astra'], ['westus3/claude-opus-5.5', 'westus3/gemini-4-neon'],
+      ['api-v2/claude-opus-5.5', 'api-v2/gpt-5.5-astra'], ['gateway-1/claude-opus-5.5', 'gateway-1/gemini-4-neon'],
+      ['proxy2/claude-opus-5.5', 'proxy2/gemini-4-neon'], ['proxy2:claude-opus-5.5', 'proxy2:gemini-4-neon'],
+      ['api-v2/violet-4', 'api-v2/zinnia-4'], ['gw-1/openrouter/claude-opus-5.5:free', 'gw-1/openrouter/gemini-4-neon:free'],
+      ['Claude Opus 5.5 High Thinking', 'Gemini 4 Neon High Thinking'], ['claude-opus-5.5-free', 'gpt-5.5-astra-free'],
+      ['GPT 4.5 Mini', 'Claude 4.5 Mini'], ['GPT 5 Codex', 'GPT 5 Mini'], ['Mistral Medium 3', 'Mistral Small 3'],
+      ['Beta 2', 'Stable 2'], ['Alpha Claude', 'Beta Llama'],
+    ]) {
+      assert.equal(contributorConflict(a, b), false, `${a} / ${b}`);
+      assert.equal(contributorConflict(b, a), false, `${b} / ${a}`);
+    }
+  });
+
+  test('every spelling built from the word lists keeps one model one and different models apart', () => {
+    const models = [
+      ['Claude Opus 5.5', 'claude-5-5-opus'], ['GPT 6.2 Astra', 'gpt-6.2-astra'], ['GPT 6.2 Sol', 'gpt_6_2_sol'], ['Claude Sonnet 5.5', 'sonnet-5.5'],
+      ['Claude Fable 5.2', 'claude-fable-5-2'], ['Gemini 4 Neon', 'gemini-4-neon'], ['Gemini 4 Carbon', 'carbon-gemini-4'],
+    ];
+    const shipped = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8');
+    for (const [name] of models) assert.ok(shipped.includes(`model: "${name}"`), `${name} is bound by the shipped profile`);
+
+    const { wrappers, efforts, modes, tags } = IDENTITY_WORDS;
+    const prefixes = ['', ...wrappers.flatMap((w) => [`${w}/`, `${w}:`, `${w} `, `${w}-`, `${w}.`, `${w} 2 `, `${w}-2/`]),
+      't3-code:', 'T3 Code ', 'claude-code:', 'aws-us-east-1/', 'azure-eastus2/', 'api-v2/', 'gateway-1/', 'proxy2:', 'openrouter/acme/'];
+    const run = [...efforts, ...modes, ...tags];
+    const tails = [''];
+    for (const w of run) {
+      tails.push(` ${w}`, `-${w}`, `:${w}`, ` (${w})`, `-${w}-20250929`);
+      for (const other of run) tails.push(` ${w} ${other}`, `-${other}_${w}`);
+      tails.push(` ${w} thinking low latest`, `-free-${w}-high-preview`);
+    }
+    // Each step pairs a prefix and a tail with others far away in the lists; the strides share no factor with the lengths.
+    const spell = (m, i) => prefixes[(i * 7 + m) % prefixes.length] + models[m][i % 2] + tails[(i * 11 + m * 5) % tails.length];
+    assert.notEqual(prefixes.length % 7, 0);
+    assert.notEqual(tails.length % 11, 0);
+    let pairs = 0;
+    const check = (a, b, expected) => {
+      pairs += 1;
+      if (contributorConflict(a, b) !== expected || contributorConflict(b, a) !== expected) {
+        assert.fail(expected ? `"${b}" may review "${a}"` : `"${a}" and "${b}" count as one model`);
+      }
+    };
+    for (let m = 0; m < models.length; m += 1) {
+      for (const prefix of prefixes) check(prefix + models[m][0], models[m][1], true);
+      for (const x of run) for (const y of run) check(`${models[m][0]} ${x}`, `${models[m][1]}-${y}`, true);
+      for (let i = 0; i < tails.length; i += 1) {
+        check(spell(m, i), spell(m, i * 3 + 1), true);
+        const n = (m + 1 + (i % (models.length - 1))) % models.length;
+        check(spell(m, i), spell(n, i * 3 + 1), false);
+        // The same wrapper and the same tail on both sides is no evidence either way.
+        const [prefix, tail] = [prefixes[i % prefixes.length], tails[i]];
+        check(prefix + models[m][1] + tail, prefix + models[n][1] + tail, false);
+      }
+    }
+    assert.ok(pairs > 40000, String(pairs));
   });
 
   test('a shared tier word, tag or harness alone does not make two models one', () => {

@@ -36,3 +36,12 @@ Use known provider-qualified model identities or a conservative qualified-suffix
 ## Verification Plan
 
 Extend the existing suite with the identity reproduction, a valid control and the nearest rejected boundary. Keep both related but distinct coauthors in the roster. Exercise swapped direction, effort suffixes, different versions and genuine independent reviewers. Extend only the named suites and record failing and passing results. Run `node scripts/verify.mjs`, `node --test tests/*.test.mjs` and `bash adapters/install.sh --dry-run` when authorized. The full suite includes fixture promotions that are outside this audit's authorization. A fresh cross-family review must cover the full verified range with zero open Blockers and Majors.
+
+## Implementation Note
+
+Both labels go through one pipeline in `scripts/rc-receipt.mjs`: wrappers off the text, run words
+(effort, mode, routing and release) off the end in a loop, providers off both ends, then words and
+version. `IDENTITY_WORDS` holds every list with its purpose. "/" is read as a path and ":" as an
+unordered separator. A word in no list belongs to the model name, so two labels that differ only in
+unlisted trailing words are read as different models. The generated test builds spellings from the lists
+around the models of the shipped review matrix, so a word added to a list is tested without further work.
