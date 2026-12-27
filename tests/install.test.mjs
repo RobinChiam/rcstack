@@ -1688,6 +1688,68 @@ esac
     assert.deepEqual(fs.readdirSync(rc).sort(), ['mine', 'profiles', 'runtime']);
     assert.ok(fs.lstatSync(alias).isSymbolicLink() && fs.lstatSync(path.join(home, 'hop')).isSymbolicLink(), 'intermediate links are not ours');
   });
+
+  test('doctor and uninstall treat every spelling of one runtime alike and refuse a linked root in all of them', () => {
+    const { home, rc, run } = shellFixture(); // Commands run in home.
+    const relative = path.relative(home, rc);
+    const spellings = root => [`${root}/`, `${root}//`, `${root}/.`, `${root}/./`, `${root}/profiles/..`, `/${root}`,
+      root.replace(/\/([^/]+)$/, '//$1'), path.relative(home, root), `./${path.relative(home, root)}/`];
+    const state = () => ({ home: snapshot(home), rc: snapshot(rc) });
+    const link = path.join(home, 'linked-runtime');
+    fs.symlinkSync(rc, link);
+    const before = state();
+    for (const command of [['doctor'], ['uninstall', '--dry-run']]) {
+      const plain = run([...command, '--rcstack-home', rc]);
+      assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+      assert.match(plain.stdout, command[0] === 'doctor' ? / 0 failed -> PASS/ : /\(26 symlink\(s\) planned\)/);
+      for (const spelling of spellings(rc)) {
+        const res = run([...command, '--rcstack-home', spelling]);
+        assert.equal(res.status, 0, `${command} ${spelling}\n${res.stdout}${res.stderr}`);
+        assert.equal(res.stdout, plain.stdout, `${command} ${spelling}`);
+      }
+      assert.equal(run(command, { RCSTACK_HOME: `${rc}/` }).stdout, plain.stdout, `${command} through RCSTACK_HOME`);
+    }
+    for (const spelling of [link, ...spellings(link)]) {
+      for (const args of [['--dry-run'], ['--purge-profiles', '--purge-runtime']]) {
+        const res = run(['uninstall', ...args, '--rcstack-home', spelling]);
+        assert.equal(res.status, 1, `${spelling}\n${res.stdout}`);
+        assert.equal(res.stderr, `rcstack: error: refusing to uninstall symlinked rcstack home: ${link}\n`);
+        assert.equal(res.stdout, '');
+        assert.deepEqual(state(), before, `${spelling}: nothing was removed`);
+      }
+    }
+
+    // ".." behind a link or a missing directory names another place than its text does.
+    const elsewhere = freshDir('elsewhere');
+    fs.mkdirSync(path.join(elsewhere, 'one/two/three'), { recursive: true });
+    fs.symlinkSync(path.join(elsewhere, 'one/two/three'), path.join(home, 'hop'));
+    const withHop = state();
+    for (const spelling of [`${home}/hop/../${relative}`, `${home}/missing/../${relative}`, `hop/../${relative}`]) {
+      for (const command of [['doctor'], ['uninstall', '--dry-run'], ['uninstall']]) {
+        const res = run([...command, '--rcstack-home', spelling]);
+        assert.equal(res.status, 1, `${command} ${spelling}\n${res.stdout}`);
+        assert.match(res.stderr, /ambiguous rcstack home/);
+        assert.equal(res.stdout, '');
+        assert.deepEqual(state(), withHop, `${command} ${spelling}`);
+      }
+    }
+  });
+
+  test('rcstack uninstall removes every owned link whichever way the runtime is spelled', () => {
+    for (const spell of [rc => `${rc}/`, (rc, home) => path.relative(home, rc), rc => `${rc}//.`]) {
+      const { home, rc, dist, run } = shellFixture();
+      const other = path.join(home, '.cursor/skills/rc-setup');
+      fs.unlinkSync(other);
+      fs.symlinkSync('/tmp/unrelated-skill', other);
+      const res = run(['uninstall', '--rcstack-home', spell(rc, home)]);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /complete \(25 symlink\(s\) removed\)/);
+      const left = HARNESSES.flatMap(harness => fs.readdirSync(path.join(home, harness, 'skills')).map(skill => path.join(home, harness, 'skills', skill)));
+      assert.deepEqual(left, [other], 'only the unrelated link remains');
+      assert.equal(fs.existsSync(dist), false);
+      assert.deepEqual(fs.readdirSync(rc).sort(), ['profiles', 'runtime']);
+    }
+  });
 });
 
 describe('source-only root /tools/ exclusion in install and release packaging (DEC-029)', () => {

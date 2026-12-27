@@ -77,6 +77,32 @@ check_no_newlines() {
   esac
 }
 
+# One absolute spelling for a selected runtime, so that separators, "." and ".." cannot hide a linked
+# root or make installed links look foreign. adapters/install.sh resolves the path the same way.
+# Refuses a ".." that leads somewhere else than its text says (DEC-230).
+canonical_runtime() {
+  local given="$1" out="" rest seg
+  case "$given" in
+    /*) ;;
+    *) given="$PWD/$given" ;;
+  esac
+  rest="$given/"
+  while [ -n "$rest" ]; do
+    seg="${rest%%/*}"
+    rest="${rest#*/}"
+    case "$seg" in
+      "" | .) ;;
+      ..) out="${out%/*}" ;;
+      *) out="$out/$seg" ;;
+    esac
+  done
+  out="${out:-/}"
+  if [ -e "$given" ] || [ -e "$out" ]; then
+    [ "$given" -ef "$out" ] || die "ambiguous rcstack home: $1 does not resolve to $out; pass its direct path"
+  fi
+  printf '%s\n' "$out"
+}
+
 require_installed_dist() {
   local rc_home="$1"
   local dist="$rc_home/dist"
@@ -552,6 +578,7 @@ cmd_doctor() {
   [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
   check_no_newlines "$home_dir" "$rc_home"
   [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  rc_home="$(canonical_runtime "$rc_home")" || exit 1
   command -v node >/dev/null 2>&1 || die "required command not found: node"
   command -v git >/dev/null 2>&1 || die "required command not found: git"
 
@@ -1291,6 +1318,7 @@ cmd_uninstall() {
   [ -n "$home_dir" ] || die "no home directory: set \$HOME or pass --home <dir>"
   check_no_newlines "$home_dir" "$rc_home"
   [ -n "$rc_home" ] || rc_home="$home_dir/.rcstack"
+  rc_home="$(canonical_runtime "$rc_home")" || exit 1
   [ ! -L "$rc_home" ] || die "refusing to uninstall symlinked rcstack home: $rc_home"
 
   local dist="$rc_home/dist"
