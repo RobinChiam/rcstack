@@ -1278,6 +1278,56 @@ describe('repository validation', () => {
     assert.match(res.stdout, /package\.json must be a regular file/);
   });
 
+  test('fails on workspaces, and on dependencies or node_modules anywhere in the owned tree', () => {
+    const root = copyRepo();
+    const put = (rel, value) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), typeof value === 'string' ? value : JSON.stringify(value));
+    };
+    const lodash = { name: 'p', dependencies: { lodash: '1' } };
+
+    put('docs/pkg/package.json', lodash);
+    assert.match(failures(root, 1), /^docs\/pkg\/package\.json declares dependencies/m, 'no root manifest at all');
+    put('package.json', { private: true, workspaces: ['docs/pkg'] });
+    const both = failures(root, 1);
+    assert.match(both, /^package\.json declares workspaces/m);
+    assert.match(both, /^docs\/pkg\/package\.json declares dependencies/m);
+
+    // A workspace may point where nothing is read, so the declaration alone fails, in either form.
+    fs.rmSync(path.join(root, 'docs/pkg'), { recursive: true });
+    put('custom/pkg/package.json', lodash);
+    for (const workspaces of [['custom/*'], { packages: ['custom/pkg'] }]) {
+      put('package.json', { workspaces });
+      assert.match(failures(root, 1), /^package\.json declares workspaces/m, JSON.stringify(workspaces));
+    }
+    put('package.json', { private: true, workspaces: [] });
+    assert.equal(failures(root, 1), '', 'a manifest outside the owned tree is not read');
+
+    for (const field of ['devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      put('assets/deep/er/package.json', { [field]: { lodash: '1' } });
+      assert.match(failures(root, 1), new RegExp(`^assets/deep/er/package\\.json declares ${field}`, 'm'));
+    }
+    put('assets/deep/er/package.json', '{"dependencies":');
+    assert.match(failures(root, 1), /^assets\/deep\/er\/package\.json is not valid JSON/m);
+    fs.rmSync(path.join(root, 'assets/deep/er/package.json'));
+    fs.mkdirSync(path.join(root, 'assets/deep/er/package.json'));
+    assert.match(failures(root, 1), /^assets\/deep\/er\/package\.json must be a regular file/m);
+    fs.rmSync(path.join(root, 'assets/deep'), { recursive: true });
+
+    // Manifests inside an installed package are not listed one by one: the directory is the finding.
+    put('docs/node_modules/lodash/package.json', lodash);
+    const installed = failures(root, 1);
+    assert.match(installed, /^docs\/node_modules must not exist/m);
+    assert.doesNotMatch(installed, /lodash/);
+    fs.rmSync(path.join(root, 'docs/node_modules'), { recursive: true });
+
+    // Harmless manifests and names that only look like one stay valid.
+    put('docs/pkg/package.json', { name: 'p', version: '1.0.0', dependencies: {} });
+    put('docs/pkg/my-package.json', lodash);
+    put('docs/pkg/package.json.md', 'dependencies: lodash\n');
+    assert.equal(failures(root, 1), '');
+  });
+
   test('fails on a symbolic link anywhere in the source tree', () => {
     expectFailure((root) => fs.symlinkSync(path.join(root, 'README.md'), path.join(root, 'skills/rc-setup/README.md')), /skills\/rc-setup\/README\.md is a symbolic link/, 1);
   });
@@ -1968,6 +2018,16 @@ describe('custom top-level paths and git-ignored paths (DEC-015)', () => {
     assert.deepEqual([...gitIgnoredPaths(root)], ['package.json']);
     assert.match(failures(root), /package\.json declares dependencies/);
     assert.match(failures(root, 1), /package\.json declares dependencies/);
+  });
+
+  test('an ignored nested manifest follows the rule for owned subtrees: skipped by default, judged by the installer', () => {
+    const root = gitRepo('/docs/pkg/\nnode_modules/\n');
+    write(root, 'docs/pkg/package.json', '{"dependencies":{"left-pad":"1"}}\n');
+    write(root, 'docs/node_modules/x.js');
+    assert.equal(failures(root, 1), '');
+    const report = runVerify({ root, slice: 1, includeIgnored: true }).failures.flatMap((f) => f.errors).join('\n');
+    assert.match(report, /docs\/pkg\/package\.json declares dependencies/);
+    assert.match(report, /docs\/node_modules must not exist/);
   });
 
   test('an ignored, untracked required file or directory is reported missing; tracked, it is judged', () => {

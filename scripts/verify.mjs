@@ -1513,7 +1513,7 @@ function importSpecifiers(source) {
   return [...specs];
 }
 
-function checkImports(root) {
+function checkImports(root, all) {
   const errors = [];
   // Only these directories are scanned, and of the two only scripts/ is installed.
   for (const [dir, allowed] of [['scripts', ['scripts']], ['tests', ['scripts', 'tests']]]) {
@@ -1543,20 +1543,25 @@ function checkImports(root) {
   }
   // package.json is forbidden from declaring dependencies, so it is judged even when git ignores it.
   // Anything but a regular file is refused unread: npm would follow a link that read() does not.
-  const entry = lstat(path.join(root, 'package.json'));
-  if (entry && !entry.isFile()) errors.push('package.json must be a regular file, not a link, directory, pipe or device');
-  const pkg = read(root, 'package.json', { evenIfIgnored: true });
-  if (pkg !== null) {
+  // Nested ones count only inside the owned tree; a workspace can point outside it, so none is allowed.
+  const installed = all.map(({ path: p }) => p).filter((p) => /^(?:(?!node_modules\/)[^/]+\/)*node_modules$/.test(p));
+  const nested = all.map(({ path: p }) => p).filter((p) => p.endsWith('/package.json') && !p.includes('/node_modules/'));
+  for (const rel of ['package.json', ...nested]) {
+    const entry = lstat(path.join(root, rel));
+    if (entry && !entry.isFile()) errors.push(`${rel} must be a regular file, not a link, directory, pipe or device`);
+    const pkg = read(root, rel, { evenIfIgnored: true });
+    if (pkg === null) continue;
     try {
       const json = JSON.parse(pkg);
-      for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
-        if (json[field] && Object.keys(json[field]).length > 0) errors.push(`package.json declares ${field}`);
+      for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'workspaces']) {
+        if (json[field] && Object.keys(json[field]).length > 0) errors.push(`${rel} declares ${field}`);
       }
     } catch {
-      errors.push('package.json is not valid JSON');
+      errors.push(`${rel} is not valid JSON`);
     }
   }
   if (lstat(path.join(root, 'node_modules'))) errors.push('node_modules/ must not exist');
+  for (const rel of installed) errors.push(`${rel} must not exist`);
   return errors;
 }
 
@@ -1620,7 +1625,7 @@ function sliceOne(root, r) {
     all.filter(({ ent }) => ent.isSymbolicLink()).map(({ path: p }) => `${p} is a symbolic link`),
   );
 
-  r.check('S1 zero third-party dependencies (node: built-ins and relative imports only)', checkImports(root));
+  r.check('S1 zero third-party dependencies (node: built-ins and relative imports only)', checkImports(root, all));
 }
 
 // ------------------------------------------------------------------------------------------
