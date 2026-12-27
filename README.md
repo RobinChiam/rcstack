@@ -168,7 +168,9 @@ Otherwise, it moves the old installation aside and then moves the replacement in
 can be briefly absent. A new installation seeds `~/.rcstack/profiles/rcstack-main.yaml` and initializes
 the `~/.rcstack/runtime/` shadow Git repository. The router uses the consolidated file if present,
 then an existing legacy local domain file, then the shipped defaults. Normal installs preserve your
-machine-local profiles; to update to the latest GitHub Release and sync shipped profiles (backing up
+machine-local profiles. The installer refuses a main or legacy profile name that is not a regular
+file, so replace a symlinked `rcstack-main.yaml` with a copy before you install or update. It also
+refuses to replace a `dist/` directory that it did not create. To update to the latest GitHub Release and sync shipped profiles (backing up
 modified shipped files while preserving custom profiles):
 
 ```bash
@@ -188,10 +190,10 @@ providing a zero-token deterministic control plane over `~/.rcstack/`:
 | `rcstack doctor` | Read-only machine health check: `install-meta.json`, read-only `dist/`, all 25 harness links + CLI link, profiles, and `runtime/` shadow git |
 | `rcstack profile list\|diff\|validate [file]` | List local profiles and `.bak-*` backups, diff against shipped defaults, or validate profiles |
 | `rcstack route <playbook> [--tier <0-3>] [--json]` | Dry-run static capability chains, tier gates, and reviewer matrix for a playbook |
-| `rcstack who-reviews <builder> [--tier <0-3>]` | Resolve `primary`, `tier1_primary`, and effective `fallback` reviewer via model identity matching |
+| `rcstack who-reviews <builder> [--tier <0-3>]` | Resolve `primary`, `tier1_primary`, and effective `fallback` reviewer; needs the full model name, such as `"Claude Opus 5.5"`, not a profile alias |
 | `rcstack stats [--since <Nd\|Nh\|YYYY-MM-DD>]` | Summarize `telemetry.jsonl` (tiers, assurance gaps, model counts; excludes degraded runs per `DEC-017`) |
 | `rcstack gate [--repo <dir>] [--receipt <file\|->]` | Non-interactive assurance gate for `pre-push` hooks or CI (checks shadow-git sync/floor or receipt) |
-| `rcstack rollback --list\|--latest\|--profile <bak>` | Validate and atomically restore a `.bak-*` profile backup created during sync |
+| `rcstack rollback --list\|--latest\|--profile <bak>` | Validate and restore a `.bak-*` profile backup created during sync, never overwriting a concurrent save |
 | `rcstack uninstall [--dry-run] [--purge-profiles] [--purge-runtime]` | Remove `$DIST`-targeted symlinks and `dist/`; preserves `profiles/` and `runtime/` by default |
 | `rcstack update [--check\|--dry-run\|--force]` | Check or install the latest verified GitHub Release and sync shipped profiles |
 | `rcstack version` | Print installed version, source, and commit |
@@ -428,7 +430,8 @@ rcstack state transition --repo "$repo" --expected-rev "$rev" --to AWAITING_REVI
 ```
 
 The second example assumes AUDITING and an integrated receipt. Direct `rcstack receipt`
-takes the same evidence flags. Receipt stdin remains available with `--receipt -`.
+takes the same evidence flags. Receipt stdin remains available with `--receipt -`
+and waits for late or large input, up to 4 MiB.
 Legacy receipts without a separate audit can earn at most A1. Invalid supplied evidence
 is rejected. A3 also requires hardened checks and affirmative cross-family evidence.
 For unchanged publication retain the summary, independent roster and original receipt.
@@ -453,6 +456,11 @@ review, blockers, Tier 3, artifact, publication or consensus requirements.
 
 ### Before upgrading or rolling back
 
+Finish or close open tasks before upgrading from `0.3.6` or earlier. Those versions filed a task by
+repository name only. The new runtime does not adopt such a record: state commands, `rcstack gate`
+and `rcstack status` stop with `LEGACY_STATE` on that branch. To continue the task, add
+`--repo-name <name>` to every `rcstack state` command, as the message shows, until it is closed.
+
 Version 1 state remains readable. Old audit levels are historical, with effective credit
 capped at A1 and reason `legacy-unknown`. The next successful transition writes version 2.
 Older installations cannot read version 2. Finish or explicitly resolve active tasks on the
@@ -461,7 +469,10 @@ new runtime before rolling back. Never edit state by hand or rewind task history
 ## State management
 
 Tier 2 and Tier 3 workflows track one active task per repository and branch under
-`~/.rcstack/runtime/state/`, in a local Git repository used for task history. The main
+`~/.rcstack/runtime/state/`, in a local Git repository used for task history. The folder there
+combines the repository's folder name with a digest of its Git directory, so linked worktrees share
+tasks and two repositories with the same name do not. A task starts only on the checked-out branch,
+so check one out first on a detached `HEAD`. The main
 thread updates state through [rc-state.mjs](scripts/rc-state.mjs). Each update acquires a
 lock, checks the expected revision, writes the new state atomically, and commits the change
 to that history. A stale revision requires reading the latest state before retrying.
@@ -471,7 +482,7 @@ TRIAGE → RESEARCHING → PLANNING → EXECUTING → VERIFYING → AUDITING →
 ```
 
 Verification, audit, or human review can send work back to execution. A blocked task resumes
-in the phase it left. `show` reads the committed task state. `reconcile` compares it with the
+in the phase it left, or in `EXECUTING` if it was blocked during human review. `show` reads the committed task state. `reconcile` compares it with the
 live Git branch, head, and working tree, reporting drift without writing. `close` removes
 the active state after shipping while retaining its history in the local Git repository.
 
