@@ -277,6 +277,37 @@ describe('schema rejection', () => {
     assert.match(validateEvent(degraded, SCHEMA).join('\n'), /^verify_attempts count is too large/);
   });
 
+  test('bounds the participants of one row, in the logger and in statistics', () => {
+    const names = (count) => Array.from({ length: count }, (_, i) => `Model x${i.toString(26).replace(/\d/g, (d) => 'qrstuvwxyz'[d])}y ${i + 1}`);
+    const counts = (count) => Object.fromEntries(names(count).map((name) => [name, 1]));
+    const base = { builders: ['Unrelated 99'], reviewers: names(32), audit_accepted: {}, audit_dismissed: {} };
+    const at = {
+      builders: (count) => ({ ...base, builders: names(count), reviewers: ['Unrelated 99'] }),
+      reviewers: (count) => ({ ...base, reviewers: names(count) }),
+      audit_accepted: (count) => ({ ...base, audit_accepted: counts(count) }),
+      audit_dismissed: (count) => ({ ...base, audit_dismissed: counts(count) }),
+    };
+    const file = tmpFile();
+    for (const [field, row] of Object.entries(at)) {
+      assert.equal(errorsOf(row(32)), '', `${field} at the bound`);
+      const refused = cli(['--file', file, '--json', JSON.stringify(event(row(33)))]);
+      assert.equal(refused.status, 1, field);
+      assert.ok(refused.json.errors.includes(`$.${field}: must have at most 32 ${field.startsWith('audit') ? 'properties' : 'item(s)'}`), `${field}: ${refused.json.errors}`);
+    }
+    assert.equal(fs.existsSync(file), false, 'nothing is written');
+
+    // Thousands of names are refused by their number alone: no name is compared or repeated.
+    assert.deepEqual(validateEvent(event(at.builders(2000)), SCHEMA), ['$.builders: must have at most 32 item(s)']);
+
+    // Statistics read stored rows with the same schema, so a longer row counts as malformed.
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, [at.builders(32), at.builders(33), {}].map((row) => `${JSON.stringify(event(row))}\n`).join(''));
+    const res = spawnSync(process.execPath, [path.join(path.dirname(SCRIPT), 'rc-cli.mjs'), 'stats', '--json', '--runtime-dir', path.dirname(file)], { encoding: 'utf8', env: ENV });
+    assert.equal(res.status, 0, res.stderr);
+    const stats = JSON.parse(res.stdout);
+    assert.deepEqual([stats.total_runs, stats.malformed_rows], [2, 1]);
+  });
+
   test('rejects non-object and non-JSON payloads through the CLI, writing nothing', () => {
     const file = tmpFile();
     for (const payload of ['[]', '"text"', 'null', '{not json']) {
