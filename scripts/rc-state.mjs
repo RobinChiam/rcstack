@@ -1195,7 +1195,13 @@ function loadState(ctx) {
     if (old) refuseLegacy(ctx, old);
     return null;
   }
-  const state = parseState(committed, { stored: true });
+  let state;
+  try {
+    state = parseState(committed, { stored: true });
+  } catch (err) {
+    if (err instanceof StateError) err.hint = '. Nothing was changed. Only "close --expected-rev <N> --abandon" accepts this record, and it discards the task';
+    throw err;
+  }
   // An owned path proves the repository, whose worktrees may carry different folder names.
   if ((ctx.legacy === null && state.meta.repo !== ctx.id.name) || state.meta.branch !== ctx.id.branch) {
     fail('SLUG_COLLISION', `${ctx.rel} belongs to ${state.meta.repo}/${state.meta.branch}, not ${ctx.id.name}/${ctx.id.branch}`);
@@ -1569,12 +1575,54 @@ function cmdReconcile(flags) {
   return drift.length === 0 ? 0 : 2;
 }
 
+/** Remove the committed record and commit that. Returns the shadow commit. */
+function commitRemoval(ctx, held, message, { body, force = false } = {}) {
+  held();
+  const rm = shadowGit(ctx.runtimeDir, ['rm', '-q', ...(force ? ['-f'] : []), '--', ctx.rel]);
+  if (!rm.ok) fail('COMMIT_FAILED', `git rm failed: ${rm.stderr}`);
+  held();
+  const commit = shadowGit(ctx.runtimeDir, ['commit', '-q', '--no-verify', '-m', message, ...(body ? ['-m', body] : []), '--', ctx.rel]);
+  if (!commit.ok) {
+    // The staged deletion is uncommitted, so the next writer restores the file from history.
+    fail('COMMIT_FAILED', `git commit failed: ${commit.stderr}; the state was not closed`);
+  }
+  try {
+    held();
+    fs.rmdirSync(path.dirname(ctx.file));
+  } catch {
+    // other branches of this repository still have state
+  }
+  return shadowGit(ctx.runtimeDir, ['rev-parse', 'HEAD']).stdout.trim();
+}
+
+/** The way out of a record that cannot be parsed: discard it, unread, and say so. The history keeps it. */
+function abandonUnreadable(ctx, held, expectedRev, reason) {
+  const rev = Number(/^rev: *([1-9]\d*)\s*$/m.exec(committedText(ctx))?.[1]);
+  if (Number.isSafeInteger(rev) && rev !== expectedRev) {
+    fail('REV_CONFLICT', `expected rev ${expectedRev} but the unreadable record says rev ${rev}; look at it before discarding it`);
+  }
+  const before = shadowGit(ctx.runtimeDir, ['rev-parse', 'HEAD']).stdout.trim();
+  // git may see a change in bytes that are not text, so the removal is forced. There is no other copy to protect.
+  const sha = commitRemoval(ctx, held, `state(${ctx.id.name}/${ctx.id.branch}): UNREADABLE -> ABANDONED`, {
+    body: `The committed content was unreadable and was discarded with --abandon. It is still in ${before}:${ctx.rel}`, force: true,
+  });
+  note(`the committed content was unreadable (${reason}) and was discarded; it is still in the shadow history as ${before}:${ctx.rel}`);
+  console.log(JSON.stringify({ status: 'OK', command: 'close', repo: ctx.id.name, branch: ctx.id.branch, rev: null, phase: 'ABANDONED', unreadable: true, shadow_commit: sha }, null, 2));
+  return 0;
+}
+
 function cmdClose(flags) {
   if (flags['--expected-rev'] === undefined) fail('USAGE', 'close needs --expected-rev <N>');
   const ctx = context(flags);
   return withLock(ctx, flags, (held) => {
-    const { state } = requireState(ctx);
-    const meta = state.meta;
+    let loaded;
+    try {
+      loaded = requireState(ctx);
+    } catch (err) {
+      if (!flags['--abandon'] || !(err instanceof StateError) || err.code !== 'CORRUPT_STATE') throw err;
+      return abandonUnreadable(ctx, held, flags['--expected-rev'], err.message);
+    }
+    const meta = loaded.state.meta;
     if (meta.rev !== flags['--expected-rev']) {
       fail('REV_CONFLICT', `expected rev ${flags['--expected-rev']} but the state is at rev ${meta.rev}; re-read it before deciding again`);
     }
@@ -1584,22 +1632,7 @@ function cmdClose(flags) {
     const from = meta.phase;
     const end = meta.phase === 'SHIPPED' ? 'CLOSED' : 'ABANDONED';
     meta.rev += 1;
-    held();
-    const rm = shadowGit(ctx.runtimeDir, ['rm', '-q', '--', ctx.rel]);
-    if (!rm.ok) fail('COMMIT_FAILED', `git rm failed: ${rm.stderr}`);
-    held();
-    const commit = shadowGit(ctx.runtimeDir, ['commit', '-q', '--no-verify', '-m', subject(meta, from, end), '--', ctx.rel]);
-    if (!commit.ok) {
-      // The staged deletion is uncommitted, so the next writer restores the file from history.
-      fail('COMMIT_FAILED', `git commit failed: ${commit.stderr}; the state was not closed`);
-    }
-    try {
-      held();
-      fs.rmdirSync(path.dirname(ctx.file));
-    } catch {
-      // other branches of this repository still have state
-    }
-    const sha = shadowGit(ctx.runtimeDir, ['rev-parse', 'HEAD']).stdout.trim();
+    const sha = commitRemoval(ctx, held, subject(meta, from, end));
     console.log(JSON.stringify({ status: 'OK', command: 'close', repo: meta.repo, branch: meta.branch, rev: meta.rev, phase: end, shadow_commit: sha }, null, 2));
     return 0;
   });
@@ -1690,7 +1723,7 @@ export function main(argv) {
     return COMMANDS[command].run(parseFlags(command, rest));
   } catch (err) {
     if (err instanceof StateError) {
-      console.error(`rc-state: ${err.code}: ${err.message}`);
+      console.error(`rc-state: ${err.code}: ${err.message}${err.hint ?? ''}`);
       if (err.code === 'USAGE') console.error(`\n${USAGE}`);
       return 1;
     }

@@ -2479,6 +2479,74 @@ describe('close', () => {
     assert.equal(out.phase, 'ABANDONED');
     assert.equal(shadowLog(f)[0], 'state(widgets/main): TRIAGE -> ABANDONED (rev 2, A0)');
   });
+
+  /** Commit `bytes` as the record of the task, as damage or another version may have left it. */
+  function commitRecord(f, bytes) {
+    fs.writeFileSync(stateFile(f), bytes);
+    git(f.runtime, 'commit', '-qam', 'damaged');
+    return git(f.runtime, 'rev-parse', 'HEAD');
+  }
+
+  test('--abandon removes a committed record that cannot be parsed, and nothing else does', () => {
+    const f = fixture();
+    init(f);
+    const good = fs.readFileSync(stateFile(f), 'utf8');
+    const cases = {
+      garbage: ['not a state file\n', '7'],
+      empty: ['', '1'],
+      'newer schema': [good.replace('schema_version: 2', 'schema_version: 3'), '1'],
+      'not UTF-8': [Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(good)]), '1'],
+      'revision zero': [good.replace('rev: 1', 'rev: 0'), '4'],
+    };
+    for (const [label, [bytes, rev]] of Object.entries(cases)) {
+      if (!fs.existsSync(stateFile(f))) init(f);
+      const damaged = commitRecord(f, bytes);
+      for (const command of [['show'], ['show', '--json'], ['reconcile'], ['transition', '--expected-rev', rev, '--next', 'x'], ['close', '--expected-rev', rev],
+        ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g']]) {
+        const res = run(f, ...command);
+        assert.equal(res.status, 1, `${label}: ${command[0]}`);
+        assert.match(res.stderr, /^rc-state: CORRUPT_STATE: .*Only "close --expected-rev <N> --abandon" accepts this record/m, `${label}: ${command[0]}`);
+        assert.equal(res.stdout, '');
+      }
+      assert.equal(git(f.runtime, 'rev-parse', 'HEAD'), damaged, label);
+      // One case also lost its working file.
+      if (label === 'not UTF-8') fs.rmSync(stateFile(f));
+      const closed = run(f, 'close', '--expected-rev', rev, '--abandon');
+      assert.equal(closed.status, 0, `${label}: ${closed.stderr}`);
+      assert.deepEqual([closed.json.phase, closed.json.rev, closed.json.unreadable, closed.json.shadow_commit], ['ABANDONED', null, true, git(f.runtime, 'rev-parse', 'HEAD')]);
+      assert.match(closed.stderr, /note: the committed content was unreadable \(.+\) and was discarded; it is still in the shadow history as /);
+      assert.ok(closed.stderr.includes(`${damaged}:${stateRel(f)}`), closed.stderr);
+      assert.equal(shadowLog(f)[0], 'state(widgets/main): UNREADABLE -> ABANDONED');
+      assert.match(git(f.runtime, 'log', '-1', '--format=%b'), /content was unreadable/);
+      assert.equal(fs.existsSync(stateFile(f)), false);
+      assert.equal(git(f.runtime, 'status', '--porcelain'), '', label);
+      assert.equal(git(f.runtime, 'ls-files'), '');
+    }
+    assert.equal(init(f).rev, 1, 'a new task can start on the branch');
+  });
+
+  test('abandoning an unreadable record still checks a revision that can be read, touches no other task, and survives a failed commit', () => {
+    const f = fixture();
+    init(f);
+    git(f.repo, 'checkout', '-q', '-b', 'side');
+    init(f);
+    const other = git(f.runtime, 'show', `HEAD:${stateRel({ ...f, branch: 'side' })}`);
+    git(f.repo, 'checkout', '-q', 'main');
+    const bytes = fs.readFileSync(stateFile(f), 'utf8').replace('rev: 1', 'rev: 6').replace('phase: "TRIAGE"', 'phase: "LATER"');
+    const damaged = commitRecord(f, bytes);
+    const stale = run(f, 'close', '--expected-rev', '1', '--abandon');
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /REV_CONFLICT: expected rev 1 but the unreadable record says rev 6/);
+    const lock = path.join(f.runtime, '.git', 'index.lock');
+    fs.writeFileSync(lock, '');
+    assert.match(run(f, 'close', '--expected-rev', '6', '--abandon').stderr, /COMMIT_FAILED/);
+    fs.rmSync(lock);
+    assert.equal(git(f.runtime, 'rev-parse', 'HEAD'), damaged);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8'), bytes);
+    assert.equal(ok(f, 'close', '--expected-rev', '6', '--abandon').unreadable, true);
+    assert.equal(git(f.runtime, 'show', `HEAD:${stateRel({ ...f, branch: 'side' })}`), other);
+    assert.equal(ok(f, 'show', '--json', '--branch', 'side').rev, 1);
+  });
 });
 
 describe('CLI', () => {
