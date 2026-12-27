@@ -578,6 +578,43 @@ describe('model-name detection', () => {
       assert.equal(sameModel(b, a), false, `${b} / ${a}`);
     }
   });
+  test('sameModel never takes names that differ in a letter or digit of any script for one model', () => {
+    const distinct = [
+      ['模型甲', '模型乙'], ['文心一言', '通义千问'], ['Qwen 通义', 'Qwen 千问'], ['Модель Альфа', 'Модель Бета'], ['豆包 2', '混元 2'], ['模型 3', '3'], ['Nova é', 'Nova'],
+      ['Nova 甲 3', 'Nova 3'], ['通义 Nova 3', 'Nova 3'], ['A模B', 'AB模'], ['Nova ٣', 'Nova ٤'], ['Nova ٣', 'Nova 3'], ['मॉडल की', 'मॉडल का'], ['Νova 3', 'Nova 3'],
+      ['!!', '??'], ['', '!!'], ['🚀', '🔥'], ['Nova', ''], ['Nova', '🚀'],
+    ];
+    for (const [a, b] of distinct) {
+      assert.equal(sameModel(a, b), false, `${a} / ${b}`);
+      assert.equal(sameModel(b, a), false, `${b} / ${a}`);
+    }
+    // Spelling, a moved version and a provider in front are seen through as they are in ASCII names.
+    for (const [a, b] of [
+      ['模型甲', '模型甲'], ['Qwen 通义 3', 'qwen-通义-3'], ['Qwen通义', 'Qwen 通义'], ['МОДЕЛЬ Альфа', 'модель_альфа'], ['通义 3', '3 通义'], ['Alibaba 通义 3', '通义 3'],
+      ['Café 3', 'CAFE\u0301 3'], ['!!', '!!'], ['', ''],
+    ]) {
+      assert.equal(sameModel(a, b), true, `${a} / ${b}`);
+      assert.equal(sameModel(b, a), true, `${b} / ${a}`);
+    }
+    assert.equal(normalizeModelName('Qwen 通义-3'), 'qwen通义3');
+  });
+  test('a profile may bind names of any script: different ones pass, and self-review is still refused', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8'));
+    const shipped = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
+    const named = (builder, reviewer) => checkProfileDocument(shipped.replace('"Claude Opus 5.5"', `"${builder}"`).replace('"Gemini 4 Neon"', `"${reviewer}"`), schema).errors.join('\n');
+    assert.equal(named('模型甲', '模型乙'), '');
+    assert.equal(named('Модель Альфа', 'Модель Бета'), '');
+    assert.match(named('模型 甲', '模型-甲'), /reviewer == builder/);
+    assert.match(named('Модель Альфа 2', 'модель_2_альфа'), /reviewer == builder/);
+  });
+  test('flags a bound name of any script, and not the bare digits in it', () => {
+    for (const [text, name] of [['请使用模型甲来构建。', '模型甲'], ['use 豆包-2 here', '豆包 2'], ['use МОДЕЛЬ альфа here', 'Модель Альфа 3'], ['the\n模型\n甲 one', '模型 甲']]) {
+      assert.equal(findModelNames(text, [name]).length, 1, `${name} in ${text}`);
+    }
+    for (const [text, name] of [['Tier 3 paths', '模型 3'], ['Tier 2, 2 reviewers', '豆包 2'], ['模型乙', '模型甲'], ['v3 模型', '模型 3'], ['anything', '🚀']]) {
+      assert.deepEqual(findModelNames(text, [name]), [], `${name} in ${text}`);
+    }
+  });
   test('sameModel matches whole tokens, so different models stay different', () => {
     const distinct = [
       ['Llama 3', 'CodeLlama 3'], ['Gemma 3', 'CodeGemma 3'], ['Qwen 2.5', 'CodeQwen 2.5'], ['GPT 4', 'MiniGPT 4'], ['o1-mini', 'Pro1-mini'],

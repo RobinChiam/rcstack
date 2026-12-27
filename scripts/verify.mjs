@@ -288,11 +288,15 @@ export const MODEL_NAME_PATTERNS = Object.freeze([
   { re: /(?<![a-z0-9])o[1-9][\s_-]*(?:mini|pro|preview)(?![a-z])/i, label: 'o-series model' },
 ]);
 
+/** The word and number tokens of a model name, in lower case. Letters (with their marks) and digits of every script count. */
+function nameTokens(name) {
+  return String(name).toLowerCase().normalize('NFC').match(/[\p{L}\p{M}]+|\p{N}+/gu) ?? [];
+}
+const isWord = (token) => !/^\p{N}/u.test(token);
+
 /** Model identity as rc-router resolves it: case and punctuation do not distinguish two names. */
 export function normalizeModelName(name) {
-  return String(name)
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '');
+  return nameTokens(name).join('');
 }
 
 /**
@@ -302,12 +306,15 @@ export function normalizeModelName(name) {
  *     ("<family>-<name>-5-5" and "<family>-5-5-<name>", or "<name> 9" and "9 <name>"), while
  *     "5.2" and "2.5" stay different;
  *   - one name is the other with a provider's display name in front ("<provider> <label>").
- * Everything is matched on whole tokens, so "<x>" and "code<x>" are different models.
+ * Everything is matched on whole tokens, so "<x>" and "code<x>" are different models. A letter or
+ * digit outside ASCII always counts: names that differ in one are different, also when it stands in
+ * front, and nothing is transliterated. Names without any letter or digit are compared as written.
  */
 export function sameModel(a, b) {
-  if (normalizeModelName(a) === normalizeModelName(b)) return true;
-  const tokens = (name) => String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
-  const isWord = (t) => /[a-z]/.test(t);
+  const ta = nameTokens(a);
+  const tb = nameTokens(b);
+  if (ta.length === 0 || tb.length === 0) return String(a) === String(b);
+  if (ta.join('') === tb.join('')) return true;
   const equal = (x, y) => x.length === y.length && x.every((t, i) => t === y[i]);
   const same = (x, y, minWords) => {
     if (equal(x, y)) return true;
@@ -315,31 +322,29 @@ export function sameModel(a, b) {
     const numbers = x.filter((t) => !isWord(t));
     return words.length >= minWords && numbers.length >= 1 && equal(words, y.filter(isWord)) && equal(numbers, y.filter((t) => !isWord(t)));
   };
-  const ta = tokens(a);
-  const tb = tokens(b);
-  if (ta.length === 0 || tb.length === 0) return false;
   if (same(ta, tb, 1)) return true;
   const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
   if (short.length < 2 || !isWord(short[0])) return false;
   // Behind a prefix a moved version needs two words: "<codename> 4" is a partial name of
   // "<family> 4 <codename>", not another spelling of it.
   for (let lead = 1; lead <= long.length - short.length; lead += 1) {
-    if (long.slice(0, lead).every(isWord) && same(long.slice(lead), short, 2)) return true;
+    if (long.slice(0, lead).every((t) => /^[a-z]+$/.test(t)) && same(long.slice(lead), short, 2)) return true;
   }
   return false;
 }
 
 /**
  * Regexes that find a profile-bound model name however it is written: the same tokens with any
- * separators, and the same words with the version moved or dropped ("<family> <codename>").
+ * separators, and the same words with the version moved or dropped ("<family> <codename>"). Only ASCII
+ * letters and digits bound a match: a name in a script without spaces may touch the words around it.
  */
 function nameMatchers(name) {
-  const tokens = String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
+  const tokens = nameTokens(name);
   if (tokens.length === 0) return [];
   const sep = '[\\s_.-]*';
   const bounded = (body) => new RegExp(`(?<![a-z0-9])${body}(?![a-z0-9])`, 'i');
   const matchers = [bounded(tokens.join(sep))];
-  const words = tokens.filter((t) => /[a-z]/.test(t));
+  const words = tokens.filter(isWord);
   // The gap is one character class: a repeated group of digits would backtrack exponentially.
   if (words.length >= 2 && words.join('').length >= 6) matchers.push(bounded(words.join('[\\s_.\\d-]*')));
   return matchers;
