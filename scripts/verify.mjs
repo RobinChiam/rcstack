@@ -540,9 +540,13 @@ export function parseYaml(text) {
     const n = i + 1;
     if (raw.includes('\t')) throw new YamlError('tab characters are not allowed', n);
     if (raw.includes('\r')) throw new YamlError('carriage returns are not allowed (use LF line endings)', n);
+    // Only the space indents. Any other blank looks like one or like nothing, so the nesting it shows is a guess.
+    const indent = /^ */.exec(raw)[0].length;
+    if (/^\s/.test(raw.slice(indent))) {
+      throw new YamlError(`only spaces may stand at the start of a line, found U+${raw.charCodeAt(indent).toString(16).toUpperCase().padStart(4, '0')}`, n);
+    }
     const content = stripComment(raw);
-    if (content.trim() === '') return;
-    const indent = content.length - content.trimStart().length;
+    if (content === '') return;
     if (indent % 2 !== 0) throw new YamlError(`indentation of ${indent} spaces is not a multiple of 2`, n);
     const body = content.slice(indent);
     if (body === '---' || body === '...' || body.startsWith('--- ')) {

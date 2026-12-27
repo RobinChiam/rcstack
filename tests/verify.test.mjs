@@ -198,6 +198,24 @@ describe('parseYaml: strict subset', () => {
     });
   }
 
+  test('only the ASCII space indents, and other blanks stay what they are inside a value', () => {
+    const blanks = ['\u00a0', '\u2002', '\u2009', '\u202f', '\u3000', '\ufeff', '\u000b', '\u000c', '\u2028'];
+    for (const blank of blanks) {
+      const code = `U+${blank.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+      for (const [doc, line] of [
+        [`a:\n${blank}${blank}b: 1`, 2], [`a:\n ${blank}b: 1`, 2], [`a:\n${blank} b: 1`, 2], [`a:\n  ${blank}${blank}b: 1`, 2], [`a:\n${blank}${blank}- 1`, 2],
+        [`a:\n  - b: 1\n  ${blank}${blank}c: 2`, 3], [`${blank}${blank}a: 1`, 1], [`a: 1\n${blank}${blank}`, 2], [`a: 1\n  ${blank}\nb: 2`, 2], [`a: 1\n${blank}${blank}# note`, 2],
+      ]) {
+        if (blank === '\ufeff' && line === 1) continue; // a byte-order mark, which has its own message
+        assert.throws(() => parseYaml(doc), (err) => err instanceof YamlError && err.line === line && err.message.includes(code), JSON.stringify(doc));
+      }
+      assert.deepEqual(parseYaml(`a: "${blank}x${blank}"\nb:\n  - "${blank}"\nc: x${blank}y # ${blank}\n"${blank}k": 1`), { a: `${blank}x${blank}`, b: [blank], c: `x${blank}y`, [`${blank}k`]: 1 });
+    }
+    // Lines of spaces, comments at any depth and spaces after a value are as valid as before.
+    assert.deepEqual(parseYaml('  \n# c\n   # odd\na:  \n    # deep\n  b: 1   \n\n  c:\n    - x  # y\n '), { a: { b: 1, c: ['x'] } });
+    assert.throws(() => parseYaml('a:\n   b: 1'), /line 2: indentation of 3 spaces is not a multiple of 2/);
+    assert.throws(() => parseYaml('a:\n\tb: 1'), /line 2: tab characters are not allowed/);
+  });
   test('reports the offending line', () => {
     assert.throws(() => parseYaml('a: 1\nb:\n\tc: 2'), /line 3: tab characters are not allowed/);
   });
