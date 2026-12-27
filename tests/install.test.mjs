@@ -1632,6 +1632,62 @@ esac
     assert.match(refuseRes.stderr, /does not appear to be an rcstack installation/);
     assert.equal(fs.existsSync(path.join(fakeApp, 'dist/bundle.js')), true, 'non-rcstack dist/ was NOT deleted');
   });
+
+  test('rcstack uninstall decides link ownership by where a link resolves, not by its text', () => {
+    const { home, rc, dist, run } = shellFixture();
+    const outside = path.join(rc, 'mine');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'SKILL.md'), 'mine\n');
+    const alias = path.join(home, 'alias');
+    fs.symlinkSync(rc, alias);
+    const at = (harness, skill) => path.join(home, harness, 'skills', skill);
+    const relink = (link, target) => { fs.unlinkSync(link); fs.symlinkSync(target, link); };
+    const relative = target => path.relative(fs.realpathSync(path.join(home, '.gemini/skills')), target);
+    const foreign = {
+      'climbs out of dist': [at('.agents', 'rc-router'), `${dist}/../mine`],
+      'the same target, plain': [at('.agents', 'rc-setup'), outside],
+      'climbs out to a file': [at('.agents', 'rc-init'), `${dist}/skills/../../mine/SKILL.md`],
+      'climbs out, target missing': [at('.agents', 'rc-doctor'), `${dist}/../gone`],
+      'climbs through a missing part': [at('.agents', 'rc-retro'), `${dist}/gone/../../mine`],
+      'a sibling sharing the prefix': [at('.claude', 'rc-router'), `${dist}-old/skills/rc-router`],
+      'a loop': [at('.claude', 'rc-setup'), at('.claude', 'rc-setup')],
+      'relative, outside': [at('.gemini', 'rc-router'), relative(outside)],
+    };
+    const owned = {
+      'dangling, inside dist': [at('.codex', 'rc-router'), `${dist}/skills/removed`],
+      'through another name for the runtime': [at('.codex', 'rc-setup'), `${alias}/dist/skills/rc-setup`],
+      'through another name, dangling': [at('.codex', 'rc-init'), `${alias}/dist/skills/removed`],
+      'extra separators and dots': [at('.codex', 'rc-doctor'), `${dist}//skills/./../skills/rc-doctor/`],
+      'relative, inside': [at('.gemini', 'rc-setup'), relative(path.join(dist, 'skills/rc-setup'))],
+      'through a link that is not ours': [at('.gemini', 'rc-init'), path.join(home, 'hop')],
+    };
+    fs.symlinkSync(path.join(dist, 'skills/rc-init'), path.join(home, 'hop'));
+    for (const [link, target] of [...Object.values(foreign), ...Object.values(owned)]) relink(link, target);
+
+    const before = { home: snapshot(home), rc: snapshot(rc) };
+    const planned = 26 - Object.keys(foreign).length;
+    const check = (res, verb) => {
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      for (const [label, [link, target]] of Object.entries(foreign)) {
+        assert.ok(res.stdout.includes(`  skip ${link} (points outside ${dist}: ${target})\n`), `${label}\n${res.stdout}`);
+      }
+      for (const [label, [link, target]] of Object.entries(owned)) {
+        assert.ok(res.stdout.includes(`${verb} remove symlink ${link} -> ${target}\n`), `${label}\n${res.stdout}`);
+      }
+      assert.ok(res.stdout.includes(`(${planned} symlink(s) `), res.stdout);
+    };
+    check(run(['uninstall', '--dry-run']), '[dry-run] would');
+    assert.deepEqual({ home: snapshot(home), rc: snapshot(rc) }, before, 'the preview changes nothing');
+
+    check(run(['uninstall']), '->');
+    const left = HARNESSES.flatMap(harness => fs.readdirSync(path.join(home, harness, 'skills')).map(skill => at(harness, skill)));
+    assert.deepEqual(left.sort(), Object.values(foreign).map(([link]) => link).sort(), 'only the links that are not ours remain');
+    for (const [link, target] of Object.values(foreign)) assert.equal(fs.readlinkSync(link), target);
+    assert.equal(fs.readFileSync(path.join(outside, 'SKILL.md'), 'utf8'), 'mine\n');
+    assert.equal(fs.existsSync(dist), false);
+    assert.deepEqual(fs.readdirSync(rc).sort(), ['mine', 'profiles', 'runtime']);
+    assert.ok(fs.lstatSync(alias).isSymbolicLink() && fs.lstatSync(path.join(home, 'hop')).isSymbolicLink(), 'intermediate links are not ours');
+  });
 });
 
 describe('source-only root /tools/ exclusion in install and release packaging (DEC-029)', () => {

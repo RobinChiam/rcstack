@@ -1218,6 +1218,41 @@ cmd_rollback() {
 }
 
 # ---------------------------------------------------------------------------- uninstall
+# True when a link resolves to the directory $2 or to a path inside it. The link text proves nothing:
+# it can climb out with "..", or reach the directory under another name. A dangling link counts by its
+# nearest existing parent, unless its missing part contains ".." (DEC-229).
+link_resolves_into() {
+  local path="$1" dir="$2" hops=0 target physical
+  case "$path" in
+    /*) ;;
+    *) path="$PWD/$path" ;;
+  esac
+  while [ ! -d "$path" ]; do
+    if [ -L "$path" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] || return 1
+      # The trailing dot keeps a line break that ends the name.
+      target="$(readlink "$path" && printf .)" || return 1
+      target=${target%$'\n.'}
+      case "$target" in
+        /*) path="$target" ;;
+        *) path="${path%/*}/$target" ;;
+      esac
+    else
+      [ "${path##*/}" != ".." ] || return 1
+      path="${path%/*}"
+      [ -n "$path" ] || path="/"
+    fi
+  done
+  physical="$(cd -P "$path" 2>/dev/null && printf '%s.' "$PWD")" || return 1
+  physical="${physical%.}"
+  while [ -n "$physical" ]; do
+    [ ! "$physical" -ef "$dir" ] || return 0
+    physical="${physical%/*}"
+  done
+  return 1
+}
+
 cmd_uninstall() {
   local dry_run=0 purge_profiles=0 purge_runtime=0
   local home_dir="${HOME:-}" rc_home="${RCSTACK_HOME:-}"
@@ -1282,16 +1317,13 @@ cmd_uninstall() {
       dest="$home_dir/$harness/skills/$skill"
       if [ -L "$dest" ]; then
         current="$(readlink "$dest")"
-        case "$current" in
-          "$dist"/*)
-            say "$DO remove symlink $dest -> $current"
-            if [ "$dry_run" -eq 0 ]; then rm -f "$dest"; fi
-            removed_links=$((removed_links + 1))
-            ;;
-          *)
-            say "  skip $dest (points outside $dist: $current)"
-            ;;
-        esac
+        if link_resolves_into "$dest" "$dist"; then
+          say "$DO remove symlink $dest -> $current"
+          if [ "$dry_run" -eq 0 ]; then rm -f "$dest"; fi
+          removed_links=$((removed_links + 1))
+        else
+          say "  skip $dest (points outside $dist: $current)"
+        fi
       elif [ -e "$dest" ]; then
         say "  skip $dest (not a symbolic link)"
       fi
@@ -1301,16 +1333,13 @@ cmd_uninstall() {
   local cli_dest="$home_dir/.local/bin/rcstack"
   if [ -L "$cli_dest" ]; then
     current="$(readlink "$cli_dest")"
-    case "$current" in
-      "$dist"/*)
-        say "$DO remove symlink $cli_dest -> $current"
-        if [ "$dry_run" -eq 0 ]; then rm -f "$cli_dest"; fi
-        removed_links=$((removed_links + 1))
-        ;;
-      *)
-        say "  skip $cli_dest (points outside $dist: $current)"
-        ;;
-    esac
+    if link_resolves_into "$cli_dest" "$dist"; then
+      say "$DO remove symlink $cli_dest -> $current"
+      if [ "$dry_run" -eq 0 ]; then rm -f "$cli_dest"; fi
+      removed_links=$((removed_links + 1))
+    else
+      say "  skip $cli_dest (points outside $dist: $current)"
+    fi
   elif [ -e "$cli_dest" ]; then
     say "  skip $cli_dest (not a symbolic link)"
   fi
