@@ -19,6 +19,10 @@ special file stops the command at once with `LOCK_INVALID`; the object is left i
 are opened without following links or blocking, checked again on the open file and read up to 4 KiB. A
 larger file has no usable owner, so it is never taken over (DEC-108). The age of a lock is its own.
 
+Nothing but a regular file is ever removed at the lock or guard path, however old it is. When such an
+object, or any error, stops the release after a command finished, the result of the command stands. A
+note on stderr reports it, and the lock left behind is reclaimed once its owner is gone.
+
 ## Non-Overlapping File Slices
 
 | Work | Files | Depends on | Capability |

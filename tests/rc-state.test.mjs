@@ -2047,6 +2047,72 @@ describe('locking', () => {
     }
   });
 
+  test('an object planted at the guard path while a writer works is never removed, and never hides the result', () => {
+    const plant = (f, point, kind) => {
+      const preload = path.join(path.dirname(f.repo), 'plant.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const child = require('node:child_process');
+        const { POINT, GUARD, KIND } = process.env;
+        const spawn = child.spawnSync;
+        const { linkSync, openSync } = fs;
+        let armed = false;
+        const plant = () => {
+          if (armed) return;
+          armed = true;
+          if (KIND === 'link') fs.symlinkSync('/dev/null', GUARD);
+          else if (KIND === 'pipe') spawn('mkfifo', [GUARD]);
+          else if (KIND === 'directory') fs.mkdirSync(GUARD);
+          if (KIND !== 'error') fs.lutimesSync(GUARD, 1000, 1000);
+        };
+        child.spawnSync = (name, args, ...rest) => {
+          const result = spawn(name, args, ...rest);
+          if (POINT === 'commit' && args.includes('commit')) plant();
+          return result;
+        };
+        fs.linkSync = (...args) => {
+          if (POINT === 'lock') plant();
+          return linkSync(...args);
+        };
+        fs.openSync = (file, ...rest) => {
+          if (armed && KIND === 'error' && file === GUARD) throw Object.assign(new Error('EIO: simulated'), { code: 'EIO' });
+          return openSync(file, ...rest);
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      return { ...ENV, NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, POINT: point, GUARD: guardOf(f), KIND: kind };
+    };
+    for (const kind of ['link', 'pipe', 'directory', 'error']) {
+      // After the commit: the result stands, and the object is reported.
+      const f = fixture();
+      init(f);
+      const done = bounded(f, [], plant(f, 'commit', kind));
+      assert.equal(done.status, 0, `${kind}: ${done.stderr}`);
+      assert.equal(JSON.parse(done.stdout).rev, 2);
+      assert.match(done.stderr, /^rc-state: note: the state lock could not be released, which does not change the result of this command: [^\n]*\n$/, kind);
+      assert.equal(shadowLog(f).length, 2);
+      if (kind !== 'error') {
+        assert.ok(done.stderr.includes(`${guardOf(f)} is a`), done.stderr);
+        assert.ok(fs.lstatSync(guardOf(f)), `${kind} is left alone`);
+        assert.match(bounded(f).stderr, /^rc-state: LOCK_INVALID: /);
+        fs.rmSync(guardOf(f), { recursive: true });
+      }
+      assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x').rev, 3, `${kind}: the lock left behind is reclaimed`);
+      assert.deepEqual(leftovers(f), []);
+      if (kind === 'error') continue;
+
+      // Between the check and the reclaim of a dead writer's lock, also when no time is left.
+      const g = fixture();
+      init(g);
+      holdLock(g, { token: 'dead-owner', pid: deadPid(), host: os.hostname() });
+      const refused = bounded(g, ['--lock-timeout-ms', '0'], plant(g, 'lock', kind));
+      assert.equal(refused.status, 1);
+      assert.ok(refused.stderr.startsWith(`rc-state: LOCK_INVALID: ${guardOf(g)} is a`), refused.stderr);
+      assert.ok(fs.lstatSync(guardOf(g)), `${kind} is left alone`);
+      assert.equal(shadowLog(g).length, 1);
+    }
+  });
+
   test('an oversized lock file is not read whole and counts as a lock without an owner', () => {
     const f = fixture();
     init(f);

@@ -842,20 +842,30 @@ function readOwner(lockFile) {
   }
 }
 
+/** What is at a lock or guard path when it is no regular file, or null. */
+function foreignObject(file) {
+  const found = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!found || found.isFile()) return null;
+  const kind = found.isSymbolicLink() ? 'a link' : found.isFIFO() ? 'a named pipe' : found.isDirectory() ? 'a directory' : 'a special file';
+  return `${file} is ${kind}, not a lock that rc-state wrote`;
+}
+
 /** Only regular files are ever written as lock or guard; waiting for anything else cannot help. */
 function assertLockFiles(paths) {
   for (const file of [paths.lock, paths.guard]) {
-    let found;
+    let foreign;
     try {
-      found = fs.lstatSync(file, { throwIfNoEntry: false });
+      foreign = foreignObject(file);
     } catch (err) {
       fail('LOCK_INVALID', `cannot inspect the state lock ${file}: ${err.message}`);
     }
-    if (found && !found.isFile()) {
-      const kind = found.isSymbolicLink() ? 'a link' : found.isFIFO() ? 'a named pipe' : found.isDirectory() ? 'a directory' : 'a special file';
-      fail('LOCK_INVALID', `${file} is ${kind}, not a lock that rc-state wrote; nothing was recorded. Once no other rc-state command is running, move it away and run the command again`);
-    }
+    if (foreign) fail('LOCK_INVALID', `${foreign}; nothing was recorded. Once no other rc-state command is running, move it away and run the command again`);
   }
+}
+
+/** Remove a lock or guard, but never anything rc-state did not write: that is left for a human. */
+function removeLockFile(file) {
+  if (foreignObject(file) === null) fs.rmSync(file, { force: true });
 }
 
 function ageMs(file) {
@@ -907,14 +917,14 @@ function withGuard(paths, staleMs, fn) {
     if (err.code !== 'EEXIST') throw err;
     // A guard is held for microseconds; an old one belongs to a writer that died holding it.
     const age = ageMs(paths.guard);
-    if (age !== null && age > Math.max(staleMs, 5000)) fs.rmSync(paths.guard, { force: true });
+    if (age !== null && age > Math.max(staleMs, 5000)) removeLockFile(paths.guard);
     return false;
   }
   try {
     fn();
   } finally {
     fs.closeSync(fd);
-    fs.rmSync(paths.guard, { force: true });
+    removeLockFile(paths.guard);
   }
   return true;
 }
@@ -962,7 +972,7 @@ function reclaimIfStale(paths, staleMs) {
     const current = readOwner(paths.lock);
     if ((current?.token ?? null) !== (seen?.token ?? null)) return;
     if (!isStale(paths.lock, current, staleMs)) return;
-    fs.rmSync(paths.lock, { force: true });
+    removeLockFile(paths.lock);
   });
 }
 
@@ -975,6 +985,7 @@ function acquireLock(paths, { timeoutMs, staleMs }) {
     if (tryCreateLock(paths.lock, record)) return token;
     reclaimIfStale(paths, staleMs);
     if (Date.now() >= deadline) {
+      assertLockFiles(paths);
       fail('LOCK_TIMEOUT', `could not acquire the state lock within ${timeoutMs} ms (${paths.lock}): ${describeHolder(paths.lock, staleMs)}`);
     }
     sleep(20 + Math.floor(Math.random() * 40));
@@ -985,15 +996,24 @@ function assertHeld(paths, token) {
   if (readOwner(paths.lock)?.token !== token) fail('LOCK_LOST', 'the state lock was taken over by another writer; nothing was recorded');
 }
 
+/**
+ * Runs after the command succeeded or failed, so it never throws: that would replace the outcome.
+ * A lock that cannot be released is left behind; its dead owner makes it reclaimable.
+ */
 function releaseLock(paths, token, staleMs) {
   const deadline = Date.now() + 2000;
-  for (;;) {
-    const released = withGuard(paths, staleMs, () => {
-      if (readOwner(paths.lock)?.token === token) fs.rmSync(paths.lock, { force: true });
-    });
-    // If the guard never frees up, the lock is left behind; its dead owner makes it reclaimable.
-    if (released || Date.now() >= deadline) return;
-    sleep(5 + Math.floor(Math.random() * 10));
+  try {
+    for (;;) {
+      const released = withGuard(paths, staleMs, () => {
+        if (readOwner(paths.lock)?.token === token) removeLockFile(paths.lock);
+      });
+      if (released || Date.now() >= deadline) return;
+      const foreign = foreignObject(paths.guard);
+      if (foreign) throw new Error(`${foreign}; once no other rc-state command is running, move it away`);
+      sleep(5 + Math.floor(Math.random() * 10));
+    }
+  } catch (err) {
+    note(`the state lock could not be released, which does not change the result of this command: ${err.message}`);
   }
 }
 
