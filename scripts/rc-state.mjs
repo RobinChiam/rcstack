@@ -251,15 +251,19 @@ function assertUsablePath(p, what) {
   }
 }
 
-/** The runtime directory as named and as it resolves: a plain link can lead to an unsupported name. */
-function assertUsableRuntime(runtimeDir) {
-  assertUsablePath(runtimeDir, 'runtime directory');
-  assertUsablePath(realpathOrSelf(runtimeDir), 'runtime directory');
+/**
+ * The absolute runtime directory for a path as supplied. It is judged before "bad/.." is collapsed, then
+ * as an absolute path, and as it resolves: a plain link can lead to an unsupported name.
+ */
+function usableRuntime(supplied) {
+  const runtimeDir = path.resolve(supplied);
+  for (const form of [supplied, runtimeDir, realpathOrSelf(runtimeDir)]) assertUsablePath(form, 'runtime directory');
+  return runtimeDir;
 }
 
 /** Make sure the runtime directory is a local-only git repository of its own. */
-export function ensureRuntime(runtimeDir) {
-  assertUsableRuntime(runtimeDir);
+export function ensureRuntime(supplied) {
+  const runtimeDir = usableRuntime(supplied);
   if (!hasShadowRepo(runtimeDir)) {
     fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
     const init = runGit(runtimeDir, ['-c', 'init.defaultBranch=main', '-c', 'core.sharedRepository=umask', 'init', '-q']);
@@ -1099,8 +1103,7 @@ function releaseLock(paths, token, staleMs) {
 // ------------------------------------------------------------------------------------------
 
 function context(flags) {
-  const runtimeDir = path.resolve(flags['--runtime-dir'] ?? path.join(os.homedir(), '.rcstack', 'runtime'));
-  assertUsableRuntime(runtimeDir);
+  const runtimeDir = usableRuntime(flags['--runtime-dir'] ?? path.join(os.homedir(), '.rcstack', 'runtime'));
   const id = repoIdentity(flags['--repo'] ?? process.cwd(), { branch: flags['--branch'], name: flags['--repo-name'] });
   if (isInside(realpathOrSelf(runtimeDir), realpathOrSelf(id.top))) {
     fail('RUNTIME_IN_REPO', 'the runtime directory is inside the target repository; task state never enters a target repo');

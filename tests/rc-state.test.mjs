@@ -550,6 +550,38 @@ describe('init', () => {
     for (const runtime of [near('link-good'), path.join(near('link-good'), 'new', 'runtime')]) assert.equal(init({ ...f, runtime }).rev, 1);
   });
 
+  test('a runtime path is judged as supplied, before a later ".." cancels an unsupported component', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    const refused = (res, label) => {
+      assert.equal(res.status, 1, `${label}: ${res.stdout}`);
+      assert.match(res.stderr, /^rc-state: UNSUPPORTED_PATH: the runtime directory contains /, label);
+    };
+    fs.mkdirSync(near('far/deep'), { recursive: true });
+    fs.symlinkSync(near('far/deep'), near('bad\tlink'));
+    const listed = () => [fs.readdirSync(near('')).sort(), fs.readdirSync(near('far')).sort()];
+    const before = listed();
+    for (const runtime of [`${near('bad\tlink')}/../clean`, `${near('x')}/bad\n/../../clean`, `${path.relative(process.cwd(), near('bad\tlink'))}/../clean`]) {
+      for (const command of [['init', ...START, 'g'], ['show'], ['reconcile'], ['transition', '--expected-rev', '1', '--next', 'x'], ['close', '--expected-rev', '1', '--abandon']]) {
+        refused(run({ ...f, runtime }, ...command), `${JSON.stringify(runtime)}: ${command[0]}`);
+      }
+      assert.throws(() => ensureRuntime(runtime), (err) => err instanceof StateError && err.code === 'UNSUPPORTED_PATH');
+      assert.deepEqual(listed(), before, 'nothing is created');
+    }
+    // A byte that is not UTF-8 need not exist to be refused.
+    const script = 'runtime="$1"/n$\'\\xff\'/../clean && shift && exec "$@" --runtime-dir "$runtime"';
+    refused(spawnSync('bash', ['-c', script, 'bash', near(''), process.execPath, SCRIPT, 'init', '--repo', f.repo, ...START, 'g'], { encoding: 'utf8', env: ENV }), 'not UTF-8');
+    assert.deepEqual(listed(), before);
+
+    // With ordinary names both entry points still collapse the path alike and find one runtime.
+    fs.symlinkSync(near('far/deep'), near('link'));
+    const runtime = `${near('link')}/../clean`;
+    ensureRuntime(runtime);
+    assert.equal(init({ ...f, runtime }).rev, 1);
+    assert.equal(ok({ ...f, runtime: near('clean') }, 'show', '--json').rev, 1);
+    assert.equal(fs.existsSync(near('far/clean')), false);
+  });
+
   test('--repo selects the checkout git opens, not a sibling its collapsed path names', () => {
     const f = fixture();
     const near = (name) => path.join(path.dirname(f.repo), name);
