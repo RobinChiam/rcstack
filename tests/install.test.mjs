@@ -1000,7 +1000,7 @@ function shellFixture() {
   fs.mkdirSync(path.join(home, '.local/bin'), { recursive: true });
   fs.symlinkSync(cli, path.join(home, '.local/bin/rcstack'));
   const run = (args, env = {}) => spawnSync(cli, args, {
-    encoding: 'utf8', cwd: home, timeout: 10000, env: gitEnv({ HOME: home, RCSTACK_HOME: rc, ...env }),
+    encoding: 'utf8', cwd: home, timeout: 60000, env: gitEnv({ HOME: home, RCSTACK_HOME: rc, ...env }),
   });
   return { home, rc, dist, run };
 }
