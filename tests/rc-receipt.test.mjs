@@ -1337,6 +1337,44 @@ describe('audit evidence trust boundary and hardened checks', () => {
     rejects(gate(f, recOverrides, null, { auditPath: writeAudit(dupKeyJson), contributors: ['Claude Opus 5.5'] }), /duplicate key "verdict"/);
   });
 
+  /** One repository, a real A3 claim, and the gate run against any audit path. */
+  function auditGate(f = makeRepo()) {
+    const claim = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    return { ...f, check: (auditPath) => gate(f, claim, null, { auditPath, contributors: ['Claude Opus 5.5'] }) };
+  }
+
+  test('an ignored audit whose name starts with two dots is still inside the target', () => {
+    const f = auditGate();
+    const record = JSON.stringify(auditRecord(f.base, f.head));
+    write(f.repo, '.git/info/exclude', '..*\n');
+    for (const name of ['..audit.json', '..history/document.json', 'src/..audit.json', '...', '.git/..audit.json']) {
+      write(f.repo, name, record);
+      assert.equal(git(f.repo, 'status', '--porcelain'), '', 'the fixture file is ignored');
+      const result = f.check(path.join(f.repo, name));
+      rejects(result, /audit file must live outside the target repository/);
+      assert.equal(fs.readFileSync(path.join(f.repo, name), 'utf8'), record);
+      fs.rmSync(path.join(f.repo, name));
+    }
+  });
+
+  test('two-dot names stay eligible outside the target, and linked worktree metadata counts as inside', () => {
+    const f = auditGate();
+    const record = auditRecord(f.base, f.head);
+    for (const dir of [`${f.repo}-sibling`, path.join(SANDBOX, '..outside'), `${f.repo}..`]) {
+      const result = f.check(writeAudit(record, dir));
+      assert.equal(result.status, 'ADMITTED', `${dir}: ${result.reasons.join('\n')}`);
+      assert.equal(result.assurance, 'A3');
+    }
+    const linked = `${f.repo}-linked`;
+    git(f.repo, 'worktree', 'add', '-q', '--detach', linked, f.head);
+    const fromLinked = auditGate({ repo: linked, base: f.base, head: f.head });
+    assert.equal(fromLinked.check(writeAudit(record)).assurance, 'A3');
+    const ownGitDir = git(linked, 'rev-parse', '--absolute-git-dir');
+    for (const dir of [ownGitDir, path.join(ownGitDir, '..logs'), path.join(f.repo, '.git', '..shared')]) {
+      rejects(fromLinked.check(writeAudit(record, dir)), /audit file must live outside the target repository/);
+    }
+  });
+
   test('never executes verify_cmd strings from receipts', () => {
     const f = makeRepo();
     const marker = path.join(SANDBOX, 'must-not-exist.marker');

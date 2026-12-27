@@ -88,7 +88,8 @@ function isRepoRelativePath(p) {
 
 function isInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // Only a whole ".." component leaves the parent; "..audit.json" is an ordinary name inside it (DEC-135).
+  return rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel);
 }
 
 function contributorTokens(name) {
