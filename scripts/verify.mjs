@@ -997,7 +997,8 @@ export function extractPathRefs(text) {
   const refs = new Set();
   for (const span of inlineCodeSpans(text)) {
     for (const m of span.matchAll(/[A-Za-z0-9_.~<>*{}$\/-]+/g)) {
-      let token = m[0].replace(/[.,;:]+$/, '');
+      // "./x" names what x names; under "./" a "~" is an ordinary character, not the home directory.
+      let token = m[0].replace(/[.,;:]+$/, '').replace(/^(?:\.\/+)+(?!~)/, '');
       if (!token.includes('/')) {
         if (/^(?:verify|rc-state|rc-receipt|rc-log|rc-cli)\.mjs$/.test(token)) refs.add(`scripts/${token}`);
         continue;

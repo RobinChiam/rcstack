@@ -568,6 +568,18 @@ describe('markdown helpers', () => {
       'skills/rc-router/playbooks/study/topic-deep-dive.md',
     ]);
   });
+  test('extractPathRefs reads "./x" as x wherever x alone is a reference', () => {
+    const bare = ['scripts/missing.mjs', 'contracts/missing.md', 'engineering/hotfix', 'rc-state.mjs', 'specs/a/../b.md', 'tests/', 'src/a.ts', '../scripts/x.mjs', '.github/x.yml', 'scripts/<name>.mjs', 'auth/**'];
+    for (const ref of bare) {
+      for (const lead of ['./', '././', './/']) {
+        const spelled = `${lead}${ref}`;
+        assert.deepEqual(extractPathRefs(`Run \`node ${spelled} --flag\`.`), extractPathRefs(`Run \`node ${ref} --flag\`.`), spelled);
+      }
+    }
+    assert.deepEqual(extractPathRefs('`./scripts/missing.mjs`, `./contracts/missing.md`'), ['contracts/missing.md', 'scripts/missing.mjs']);
+    // A parent directory, a hidden name, a home path under "./", prose and a fenced example are still no references.
+    assert.deepEqual(extractPathRefs('`../scripts/x.mjs` `.scripts/x.mjs` `./~/.rcstack/dist/nope/x` `a/./scripts/x.mjs` ./scripts/x.mjs\n\n```\n`./scripts/x.mjs`\n```'), []);
+  });
   test('extractPathRefs follows an inline code span that wraps across lines', () => {
     const wrapped = 'Run `rc-state.mjs init --repo <repo>\n   --tier 2` and then `scripts/missing.mjs\n--flag`.';
     assert.deepEqual(extractPathRefs(wrapped), ['scripts/missing.mjs', 'scripts/rc-state.mjs']);
@@ -1553,6 +1565,7 @@ describe('repository validation', () => {
   test('fails on a cross-reference that does not resolve', () => {
     expectFailure((root) => edit(root, 'skills/rc-retro/SKILL.md', (t) => `${t}\nSee \`contracts/retro-report.md\`.\n`), /skills\/rc-retro\/SKILL\.md refers to contracts\/retro-report\.md/);
     expectFailure((root) => edit(root, 'rules/engineering.md', (t) => `${t}\nRoute to \`engineering/hotfix\`.\n`), /playbooks\/engineering\/hotfix\.md, which does not exist/);
+    expectFailure((root) => edit(root, 'skills/rc-retro/SKILL.md', (t) => `${t}\nSee \`./contracts/retro-report.md\` and \`./contracts/spec.md\`.\n`), /SKILL\.md refers to contracts\/retro-report\.md, which does not exist$/);
   });
 });
 
