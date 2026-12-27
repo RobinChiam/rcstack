@@ -121,15 +121,27 @@ normalize() {
 # True when something is there, including a dangling symbolic link.
 present() { [ -e "$1" ] || [ -L "$1" ]; }
 
-# Resolve symlinks in the part of a path that already exists (the rest may not exist yet).
+# Resolve symlinks in the part of a path that already exists (the rest may not exist yet). Fails when
+# an existing directory on the way cannot be entered, so callers must not read "no answer" as "safe".
 physical() {
   local p="$1" rest="" base
   while [ ! -d "$p" ]; do
     rest="/$(basename "$p")$rest"
     p="$(dirname "$p")"
   done
-  base="$(cd -P "$p" && pwd -P)"
+  base="$(cd -P "$p" 2>/dev/null && pwd -P)" || return 1
   printf '%s%s\n' "${base%/}" "$rest"
+}
+
+# True when the physical path $1 is $2 or lies below it. Directory identity counts as well as spelling:
+# a case-insensitive filesystem or a bind mount gives one directory two names.
+within() {
+  local p="$1"
+  while [ "$p" != "$2" ] && ! [ "$p" -ef "$2" ]; do
+    [ "$p" != "/" ] || return 1
+    p="${p%/*}"
+    p="${p:-/}"
+  done
 }
 
 [ -n "$HOME_DIR" ] || die "no home directory: set \$HOME or pass --home <dir>"
@@ -149,10 +161,14 @@ DIST="$RC_HOME/dist"
 
 # The source checkout stays clean: nothing is ever installed inside it.
 for target in "$RC_HOME" "$HOME_DIR"; do
-  case "$(physical "$target")/" in
-    "$SRC"/*) die "$target is inside the source checkout ($SRC); choose a location outside it" ;;
-  esac
+  real="$(physical "$target")" || die "cannot resolve $target: a directory on the way cannot be entered"
+  if within "$real" "$SRC"; then die "$target is inside the source checkout ($SRC); choose a location outside it"; fi
 done
+
+# Every directory the install creates or writes links and files into, parents before children.
+DEST_DIRS=("$HOME_DIR" "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state")
+for harness in $HARNESSES; do DEST_DIRS+=("$HOME_DIR/$harness" "$HOME_DIR/$harness/skills"); done
+DEST_DIRS+=("$HOME_DIR/.local" "$HOME_DIR/.local/bin")
 
 # ---------------------------------------------------------------------------- preflight (read-only)
 for tool in git node cp mv rm ln mkdir chmod mktemp find date readlink; do
@@ -210,7 +226,31 @@ check_dist() {
     [ -z "$entries" ] || "$1" "$DIST exists but is not an rcstack distribution (it has no skills/rc-router/SKILL.md); move it aside or choose another --rcstack-home"
   fi
 }
+
+# The swap deletes everything below the previous dist, so nothing that must survive may live there,
+# not even through an alias. $1 reports a problem, as in check_dist; the rest are directories. Below a
+# directory already reported, children are not reported again.
+check_dirs() {
+  local report="$1" dir real dist reported="none"
+  shift
+  dist="$(physical "$DIST")" || {
+    "$report" "cannot resolve $DIST: a directory on the way cannot be entered"
+    return 0
+  }
+  for dir in "$@"; do
+    case "$dir" in "$reported"/*) continue ;; esac
+    if ! real="$(physical "$dir")"; then
+      "$report" "cannot resolve $dir: a directory on the way cannot be entered"
+    elif within "$real" "$dist"; then
+      "$report" "$dir is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
+    else
+      continue
+    fi
+    reported="$dir"
+  done
+}
 check_dist collide
+check_dirs collide "$SRC" "${DEST_DIRS[@]}"
 for dir in "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do
   if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory"; fi
 done
@@ -344,6 +384,7 @@ fi
 say "$DO atomically swap staging into $DIST"
 if [ "$DRY_RUN" -eq 0 ]; then
   check_dist die
+  check_dirs die "$SRC" "${DEST_DIRS[@]}"
   if [ ! -e "$DIST" ]; then
     mv "$STAGE" "$DIST"
     STAGE=""

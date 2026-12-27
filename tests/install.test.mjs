@@ -1752,6 +1752,81 @@ describe('refusals', () => {
     assert.deepEqual(snapshot(path.join(home, '.rcstack')), ['dist/', 'dist/index.html [5]'], 'no staging directory, lock or metadata is left');
   });
 
+  test('refuses to replace a dist that holds the source, the home or aliased data, in dry-run and for real', () => {
+    for (const kind of ['source', 'home', 'profiles', 'runtime', 'runtime/state', '.claude/skills']) {
+      const outer = freshDir('outer');
+      const rc = path.join(outer, 'rc');
+      const holder = path.join(rc, 'dist', 'held');
+      fs.mkdirSync(path.join(rc, 'dist/skills/rc-router'), { recursive: true });
+      fs.writeFileSync(path.join(rc, 'dist/skills/rc-router/SKILL.md'), 'an rcstack dist\n');
+      fs.mkdirSync(holder);
+      fs.writeFileSync(path.join(holder, 'precious'), 'keep\n');
+      let home = path.join(outer, 'home');
+      let script;
+      if (kind === 'home') home = holder;
+      else fs.mkdirSync(home);
+      if (kind === 'source') {
+        fs.rmSync(path.join(holder, 'precious'));
+        copyTree(ROOT, holder);
+        script = path.join(holder, 'adapters/install.sh');
+      } else if (kind !== 'home') {
+        const alias = path.join(kind.startsWith('.') ? home : rc, kind);
+        fs.mkdirSync(path.dirname(alias), { recursive: true });
+        fs.symlinkSync(holder, alias);
+      }
+      const before = snapshot(outer);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, ['--rcstack-home', rc, ...args], { script });
+        assert.equal(res.status, 1, `${kind} ${args.join(' ')}\n${res.out}`);
+        assert.match(res.stderr, /COLLISION: .* is inside .*\/dist, which the install replaces/, kind);
+        assert.match(res.stderr, /refusing to overwrite 1 conflicting destination/, `${kind}: reported once`);
+        assert.deepEqual(snapshot(outer), before, `${kind}: nothing changed`);
+      }
+    }
+  });
+
+  test('accepts names that only resemble dist, and an rcstack home reached through an alias', () => {
+    const outer = freshDir('outer');
+    const home = path.join(outer, 'home');
+    fs.mkdirSync(path.join(outer, 'real-rc/dist-data/profiles'), { recursive: true });
+    fs.mkdirSync(home);
+    fs.symlinkSync(path.join(outer, 'real-rc'), path.join(outer, 'rc'));
+    fs.symlinkSync(path.join(outer, 'real-rc/dist-data/profiles'), path.join(outer, 'real-rc/profiles'));
+    for (let run = 0; run < 2; run += 1) {
+      const res = install(home, ['--rcstack-home', path.join(outer, 'rc')]);
+      assert.equal(res.status, 0, res.out);
+      assertLinks(home, path.join(outer, 'rc'));
+      assert.deepEqual(fs.readdirSync(path.join(outer, 'real-rc/dist-data/profiles')), [MAIN_PROFILE]);
+    }
+  });
+
+  test('refuses the swap when profiles become an alias into dist while staging', () => {
+    const home = freshHome();
+    const rc = path.join(home, '.rcstack');
+    assert.equal(install(home).status, 0);
+    const before = snapshot(path.join(rc, 'dist'));
+    const res = install(home, [], { env: shimDuringStaging(`mv '${rc}/profiles' '${rc}/mine'; ln -s '${rc}/dist/defaults/profiles' '${rc}/profiles'`) });
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.stderr, /error: .*\/profiles is inside .*\/dist, which the install replaces/);
+    assert.deepEqual(snapshot(path.join(rc, 'dist')), before);
+    assert.deepEqual(fs.readdirSync(rc).sort(), ['dist', 'install-meta.json', 'mine', 'profiles', 'runtime'], 'no staging directory or lock is left');
+  });
+
+  test('refuses a destination it cannot resolve instead of treating it as safe', (t) => {
+    if (process.getuid?.() === 0) return t.skip('root enters every directory');
+    const home = freshHome();
+    const closed = path.join(home, '.claude');
+    fs.mkdirSync(closed);
+    fs.chmodSync(closed, 0o000);
+    try {
+      const res = install(home, ['--dry-run']);
+      assert.equal(res.status, 1, res.out);
+      assert.match(res.stderr, /COLLISION: cannot resolve .*\.claude/);
+    } finally {
+      fs.chmodSync(closed, 0o755);
+    }
+  });
+
   test('treats a dangling symlink in a parent path as a collision, in dry-run and for real', () => {
     for (const [label, make] of [
       ['a dangling harness skills directory', (home) => {
