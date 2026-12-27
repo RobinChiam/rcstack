@@ -2952,6 +2952,97 @@ test('same-head updates cannot erase an adverse audit', () => {
   assert.equal(move(f, 'AUDITING', step.rev, ...auditArgs(fixed)).achieved_assurance, 'A2');
 });
 
+/** `rcstack gate` in state mode, which reads the task through this script. */
+function stateGate(f) {
+  const res = spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', f.repo, '--runtime-dir', f.runtime, '--json'], { encoding: 'utf8', env: ENV });
+  return { status: res.status, json: JSON.parse(res.stdout) };
+}
+
+const CLEAN_AUDIT = { audit_blockers: 0, audit_majors: 0 };
+
+test('a later adverse slice at the current head stops review and shipping until a fresh full audit', () => {
+  const f = fixture();
+  let rev = toExecuting(f);
+  const first = commitFile(f.repo, 'a', 'one', 'first');
+  const head = commitFile(f.repo, 'b', 'two', 'second');
+  const whole = writeReceipt(f, f.base, head, ['a', 'b'], CLEAN_AUDIT);
+  rev = move(f, 'VERIFYING', rev, ...auditArgs(whole)).rev;
+  rev = move(f, 'AUDITING', rev).rev;
+  assert.equal(stateGate(f).status, 0, 'the integrated approval passes on its own');
+
+  const adverse = ok(f, 'transition', '--expected-rev', String(rev), ...auditArgs(writeReceipt(f, first, head, ['b'], { audit_blockers: 1, audit_majors: 0 })));
+  assert.deepEqual([adverse.admitted.scope, adverse.achieved_assurance], ['slice', 'A1'], 'the finding is recorded and the approval no longer counts');
+  // Neither other evidence at this head nor any flag stands in for the audit.
+  rev = ok(f, 'transition', '--expected-rev', String(adverse.rev), ...auditArgs(writeReceipt(f, first, head, ['b'], CLEAN_AUDIT))).rev;
+  rev = ok(f, 'transition', '--expected-rev', String(rev), '--admit-receipt', writeReceipt(f, f.base, head, ['a', 'b'])).rev;
+  rev = ok(f, 'transition', '--expected-rev', String(rev), '--resolve-blockers').rev;
+  const log = shadowLog(f);
+  for (const extra of [[], ['--ack-assurance-gap'], ['--resolve-blockers']]) {
+    const res = run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(rev), ...extra);
+    assert.match(res.stderr, /OPEN_BLOCKERS: .*slice/, extra.join(' '));
+  }
+  assert.deepEqual(shadowLog(f), log);
+  const gate = stateGate(f);
+  assert.equal(gate.status, 1);
+  assert.match(gate.json.reasons.join('\n'), /open blocker\(s\): audit of slice .*requested changes \(1 Blocker\(s\), 0 Major\(s\)\)/);
+
+  const review = move(f, 'AWAITING_REVIEW', rev, ...auditArgs(whole));
+  assert.equal(review.achieved_assurance, 'A2');
+  assert.deepEqual(ok(f, 'show', '--json').blockers, []);
+  assert.equal(stateGate(f).status, 0);
+  assert.equal(move(f, 'SHIPPED', review.rev).phase, 'SHIPPED');
+});
+
+test('slice findings count only for the current head and survive degradation, suspension and an earlier start', () => {
+  const f = fixture();
+  let rev = toExecuting(f);
+  const first = commitFile(f.repo, 'a', 'one', 'first');
+  const head = commitFile(f.repo, 'b', 'two', 'second');
+  const hardened = { checks_passed: ['mechanical', 'behavioral', 'hardened'] };
+  const whole = writeReceipt(f, f.base, head, ['a', 'b'], { ...hardened, ...CLEAN_AUDIT });
+  const slice = (counts, audit = {}) => auditArgs(writeReceipt(f, first, head, ['b'], { ...hardened, ...counts }), ['builder 1'], audit);
+  const update = (...args) => {
+    const out = ok(f, 'transition', '--expected-rev', String(rev), ...args);
+    rev = out.rev;
+    return out;
+  };
+  const refused = (...args) => {
+    const res = run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(rev), ...args);
+    assert.equal(res.status, 1, res.stdout);
+    return res.stderr;
+  };
+  update('--to', 'VERIFYING', ...auditArgs(whole));
+  // A finding about an older head says nothing certain about this one.
+  assert.equal(update('--to', 'AUDITING', ...auditArgs(writeReceipt(f, f.base, first, ['a'], { audit_blockers: 1, audit_majors: 0 }))).achieved_assurance, 'A3');
+  // An approved slice with an open Major holds nothing back at Tier 2, but the task is not hardened.
+  assert.equal(update(...slice({ audit_blockers: 0, audit_majors: 1 })).achieved_assurance, 'A2');
+  assert.equal(update('--to', 'AWAITING_REVIEW').phase, 'AWAITING_REVIEW');
+
+  // From review, a finding goes back to EXECUTING with the task and is still there at the next review.
+  update('--to', 'EXECUTING', ...slice({ audit_blockers: 0, audit_majors: 2 }, { verdict: 'CHANGES_REQUESTED' }), '--next', 'fix');
+  update('--to', 'BLOCKED', '--blocker', 'waiting');
+  update('--to', 'EXECUTING');
+  update('--degraded-reason', 'no-reviewer');
+  update('--to', 'VERIFYING');
+  update('--to', 'AUDITING');
+  assert.match(refused('--ack-assurance-gap'), /OPEN_BLOCKERS: .*slice/);
+  const stored = parseState(fs.readFileSync(stateFile(f), 'utf8'));
+  assert.equal(stored.meta.slice_findings.length, 1);
+  assert.throws(() => parseState(fs.readFileSync(stateFile(f), 'utf8').replace(/^slice_findings: .*$/m, 'slice_findings: "[]"')), /invalid slice findings/);
+  const restored = update('--restore-review', ...auditArgs(whole));
+  assert.deepEqual([restored.achieved_assurance, restored.slice_findings], ['A3', undefined]);
+
+  // A new commit ends the finding together with every other piece of evidence for the old head.
+  update(...slice({ audit_blockers: 1, audit_majors: 0 }));
+  const fixed = commitFile(f.repo, 'b', 'fixed', 'fix');
+  assert.equal(update('--next', 'audit again').achieved_assurance, 'A0');
+  assert.match(refused(), /ASSURANCE_GAP/);
+  // A finding that arrives before any full audit holds too, until that audit approves.
+  update(...auditArgs(writeReceipt(f, first, fixed, ['b'], { audit_blockers: 1, audit_majors: 0 })));
+  assert.match(refused(), /OPEN_BLOCKERS: .*slice/);
+  assert.equal(update('--to', 'AWAITING_REVIEW', ...auditArgs(writeReceipt(f, f.base, fixed, ['a', 'b'], CLEAN_AUDIT))).achieved_assurance, 'A2');
+});
+
 test('related versioned authors survive two slices and integrated review', () => {
   const f = fixture();
   const rev = toExecuting(f);

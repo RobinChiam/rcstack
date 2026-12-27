@@ -88,8 +88,11 @@ const META_FIELDS = Object.freeze([
   'verify_attempts',
   'updated_at',
 ]);
-/** Present only while they carry information: where BLOCKED returns to, and the pre-escalation tier. */
-const OPTIONAL_META = Object.freeze(['blocked_from', 'escalated_from_tier']);
+/**
+ * Present only while they carry information: where BLOCKED returns to, the pre-escalation tier, and
+ * the slice audits that requested changes at the recorded head.
+ */
+const OPTIONAL_META = Object.freeze(['blocked_from', 'escalated_from_tier', 'slice_findings']);
 const BODY_HEADINGS = Object.freeze(['## Active Goal', '## Admitted Receipts', '## Next Step', '## Open Blockers']);
 const NONE = '_None._';
 const BLOCKED_TAG = '[BLOCKED] ';
@@ -352,7 +355,15 @@ function capped(level) {
 }
 
 function evidenceSummary(meta) {
-  return Object.fromEntries(evidenceFields.map((k) => [k, meta[k]]));
+  const out = Object.fromEntries(evidenceFields.map((k) => [k, meta[k]]));
+  if (meta.slice_findings) out.slice_findings = meta.slice_findings;
+  return out;
+}
+
+/** Adverse slice audits as open blockers. They are derived, so no flag can resolve them. */
+function sliceBlockers(meta) {
+  return (meta.slice_findings ?? []).map((a) => `audit of slice ${a.base_sha.slice(0, 12)}..${a.head_sha.slice(0, 12)} by ${a.reviewer} requested changes ` +
+    `(${a.audit_blockers} Blocker(s), ${a.audit_majors} Major(s)); only a fresh audit of the whole task or a new commit clears it`);
 }
 
 function migrate(meta) {
@@ -366,7 +377,7 @@ function migrate(meta) {
 
 function validateEvidence(m, bad) {
   try {
-    for (const k of STRUCTURED) {
+    for (const k of [...STRUCTURED, ...(m.slice_findings === undefined ? [] : ['slice_findings'])]) {
       if (typeof m[k] !== 'string') bad('expected a JSON string for ' + k);
       m[k] = JSON.parse(m[k]);
     }
@@ -386,6 +397,9 @@ function validateEvidence(m, bad) {
         !m.contributors.every(c => a.contributors.some(x => sameContributor(c, x))) ||
         m.contributors.some(c => contributorConflict(c, a.reviewer))) bad('invalid stored audit');
   }
+  const findings = m.slice_findings;
+  if (findings !== undefined && (!Array.isArray(findings) || findings.length === 0 || rank(m.achieved_assurance) >= 2 ||
+      findings.some(x => validateAuditObject(x).errors.length || x.verdict !== 'CHANGES_REQUESTED' || x.head_sha !== m.head_sha))) bad('invalid slice findings');
   if (rank(m.achieved_assurance) >= 2 && (!a || a.verdict !== 'APPROVE' || a.audit_blockers !== 0)) bad('missing independent approval');
   if (m.achieved_assurance === 'A3' && (a.cross_family !== true || a.audit_majors !== 0)) bad('missing hardened approval');
   if (m.gap && rank(m.achieved_assurance) >= rank(m.required_assurance)) bad('gap must be below floor');
@@ -418,7 +432,10 @@ function updateEvidence(m, admission, integrated, head, flags) {
     m.degraded_reason = null;
   }
   if (m.degraded_single_harness && admission?.audit) fail('DEGRADED', 'use --restore-review with integrated evidence');
-  if (head !== m.head_sha) m.audit = null;
+  if (head !== m.head_sha) {
+    m.audit = null;
+    delete m.slice_findings;
+  }
   if (!admission) return;
   const roster = admission.contributors;
   if (integrated && admission.audit && m.contributors.some(c => contributorConflict(c, admission.audit.reviewer))) {
@@ -437,6 +454,13 @@ function updateEvidence(m, admission, integrated, head, flags) {
   if (integrated) {
     m.audit = admission.audit;
     m.achieved_assurance = admission.assurance;
+    if (admission.audit) delete m.slice_findings;
+  } else if (admission.audit && admission.head_sha === head) {
+    // A slice earns no credit, but what it found at this head is part of the whole task.
+    if (admission.audit.verdict === 'CHANGES_REQUESTED') {
+      m.slice_findings = [...(m.slice_findings ?? []), admission.audit];
+      m.achieved_assurance = capped(m.achieved_assurance);
+    } else if (admission.audit.audit_majors && m.achieved_assurance === 'A3') m.achieved_assurance = 'A2';
   }
 }
 
@@ -468,6 +492,7 @@ function reviewGate(m, state, id, flags) {
   if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
   const open = state.blockers.filter(b => !b.startsWith(BLOCKED_TAG));
   if (open.length) fail('OPEN_BLOCKERS', open.length + ' open blocker(s) remain');
+  if (m.slice_findings) fail('OPEN_BLOCKERS', sliceBlockers(m).join('; '));
   if (m.audit && (m.audit.audit_blockers || m.audit.verdict !== 'APPROVE' ||
       (m.risk_tier === 3 && m.audit.audit_majors))) fail('OPEN_BLOCKERS', 'ASSURANCE_GAP: audit findings prevent approval');
   if (rank(m.achieved_assurance) >= rank(m.required_assurance)) {
@@ -501,7 +526,7 @@ function validateMeta(meta) {
   const fields = meta.schema_version === 1 ? META_FIELDS : [...META_FIELDS, ...evidenceFields];
   for (const key of fields) if (!Object.hasOwn(meta, key)) bad(`missing "${key}"`);
   for (const key of Object.keys(meta)) {
-    if (!fields.includes(key) && !OPTIONAL_META.includes(key)) bad(`unknown key "${key}"`);
+    if (!fields.includes(key) && (!OPTIONAL_META.includes(key) || (key === 'slice_findings' && meta.schema_version === 1))) bad(`unknown key "${key}"`);
   }
   const int = (key, min, max = Number.MAX_SAFE_INTEGER) => {
     if (!Number.isInteger(meta[key]) || meta[key] < min || meta[key] > max) bad(`"${key}" must be an integer in ${min}..${max}`);
@@ -561,7 +586,7 @@ export function renderState(state) {
   const out = ['---'];
   for (const key of [...META_FIELDS, ...OPTIONAL_META, ...evidenceFields]) {
     if (meta[key] === undefined) continue;
-    const value = STRUCTURED.includes(key) ? JSON.stringify(meta[key]) : meta[key];
+    const value = STRUCTURED.includes(key) || key === 'slice_findings' ? JSON.stringify(meta[key]) : meta[key];
     out.push(`${key}: ${JSON.stringify(value)}`);
   }
   const list = (entries) => (entries.length > 0 ? entries.map((e) => `- ${e}`) : [NONE]);
@@ -1221,7 +1246,7 @@ function cmdShow(flags) {
   const ctx = context(flags);
   const { state, text } = requireState(ctx);
   if (flags['--json']) {
-    console.log(JSON.stringify({ ...state.meta, goal: state.goal, receipts: state.receipts, next: state.next, blockers: state.blockers }, null, 2));
+    console.log(JSON.stringify({ ...state.meta, goal: state.goal, receipts: state.receipts, next: state.next, blockers: [...state.blockers, ...sliceBlockers(state.meta)] }, null, 2));
   } else {
     process.stdout.write(text);
   }
