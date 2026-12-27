@@ -1702,6 +1702,36 @@ describe('transition', () => {
     assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x').rev, 3);
   });
 
+  test('a detached shadow HEAD is refused by every command instead of rolling tasks back', () => {
+    for (const branch of ['main', 'history/kept']) {
+      const f = fixture();
+      init(f);
+      ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit');
+      // The shadow branch need not be called main.
+      if (branch !== 'main') git(f.runtime, 'branch', '-q', '-m', branch);
+      git(f.runtime, 'tag', branch);
+      const shown = ok(f, 'show', '--json');
+      for (const target of ['HEAD~1', 'HEAD']) {
+        git(f.runtime, 'checkout', '-q', '--detach', target);
+        const before = [git(f.runtime, 'rev-parse', 'HEAD'), git(f.runtime, 'for-each-ref'), fs.readFileSync(stateFile(f), 'utf8')];
+        for (const command of [['show'], ['reconcile'], ['transition', '--expected-rev', '1', '--next', 'x'], ['close', '--expected-rev', '1', '--abandon'],
+          ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g']]) {
+          const res = run(f, ...command);
+          assert.equal(res.status, 1, `${target}: ${command[0]} ${res.stdout}`);
+          assert.match(res.stderr, /^rc-state: RUNTIME_DETACHED: .*git checkout <branch>/, `${target}: ${command[0]}`);
+          assert.ok(res.stderr.includes(f.runtime) && res.stderr.includes(`(branches: ${branch})`), res.stderr);
+          assert.equal(res.stdout, '');
+        }
+        assert.equal(gate(f).status, 'ERROR');
+        assert.deepEqual([git(f.runtime, 'rev-parse', 'HEAD'), git(f.runtime, 'for-each-ref'), fs.readFileSync(stateFile(f), 'utf8')], before);
+        // The repair in the message brings everything back.
+        git(f.runtime, 'checkout', '-q', branch, '--');
+        assert.deepEqual(ok(f, 'show', '--json'), shown);
+      }
+      assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x').rev, 3);
+    }
+  });
+
   test('a shadow history whose only commit is gone is an error too', () => {
     const f = fixture();
     init(f);

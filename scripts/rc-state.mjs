@@ -1142,6 +1142,12 @@ function committedText(ctx, rel = ctx.rel) {
       fail('GIT_FAILED', `the shadow history in ${ctx.runtimeDir} is damaged: HEAD names no readable commit, but the repository is not empty; nothing was changed. Inspect it with "git fsck" there and restore the missing object or ref`);
     }
   }
+  // Every task is read at HEAD and the next commit goes there: on an older commit that rolls all of them back.
+  if (!shadowGit(ctx.runtimeDir, ['symbolic-ref', '--quiet', 'HEAD']).ok) {
+    const branches = shadowGit(ctx.runtimeDir, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads']).stdout.trim().split('\n').join(', ');
+    fail('RUNTIME_DETACHED', `HEAD of the shadow repository in ${ctx.runtimeDir} is detached, so it may show an old revision of every task; nothing was read or changed. ` +
+      `To repair it, run "git checkout <branch>" there with the branch that holds the task history (branches: ${branches || 'none'}). If commits were made while it was detached, keep them first with "git branch <new-name>"`);
+  }
   const listed = shadowGit(ctx.runtimeDir, ['ls-tree', '--name-only', 'HEAD', '--', rel]);
   if (!listed.ok) fail('GIT_FAILED', `cannot read the shadow history: ${listed.stderr}`);
   if (listed.stdout.trim() === '') return null;
