@@ -291,7 +291,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
    - **Move:** `rc-state.mjs transition --repo <repo> --to <PHASE> --expected-rev <rev>`. A
      revision conflict means another writer moved the state: re-read it with `rc-state.mjs show`
      and decide again; never retry blindly. `BLOCKED` needs `--blocker "<reason>"` and returns
-     only to the phase it left. A human change request at `AWAITING_REVIEW` returns to `EXECUTING`.
+     only to the phase it left; a task suspended from `AWAITING_REVIEW` may instead return to
+     `EXECUTING`. A human change request at `AWAITING_REVIEW` returns to `EXECUTING`.
    - **Feature-local documents:** at `PLANNING` the spec is written to `specs/<feature>/spec.md`
      in the target repository; a sub-spec goes in a subdirectory of its parent spec's directory.
      Documents written before the audit (requirements, planning notes, the research brief) sit

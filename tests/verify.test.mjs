@@ -3620,6 +3620,13 @@ describe('routing reliability (DEC-043 through DEC-047)', () => {
     assert.match(read('contracts/review-map.md'), /Audited range.*Verified head/);
   });
 
+  test('the router names every phase a suspended task may return to, and no other', () => {
+    assert.match(router, /`BLOCKED` needs `--blocker "<reason>"` and returns only to the phase it left; a task suspended from `AWAITING_REVIEW` may instead return to `EXECUTING`\. A human change request at `AWAITING_REVIEW` returns to `EXECUTING`\./);
+    assert.doesNotMatch(router, /returns only to the phase it left\./, 'the rule is never stated without its exception');
+    // The Tier 3 step relies on that exception.
+    assert.match(router, /From `AWAITING_REVIEW`, or `BLOCKED` from it, first return to `EXECUTING`/);
+  });
+
   test('disclosing a gap does not authorize shipping or raise the computed level', () => {
     assert.match(router, /AWAITING_REVIEW.*not permission to ship.*SHIPPED.*explicit human acceptance.*exact revision.*overridden: true/);
     assert.match(router, /Never raise the recorded level, bypass blockers or waive a mandatory playbook condition/);
