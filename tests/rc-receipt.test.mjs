@@ -1112,6 +1112,65 @@ describe('audit evidence trust boundary and hardened checks', () => {
     }
   });
 
+  test('rejects a reviewer that is a contributor under another provider or harness label', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const run = (contributors, reviewer) => gate(f, recOverrides, null, {
+      auditPath: writeAudit(auditRecord(f.base, f.head, { contributors, reviewer })), contributors,
+    });
+    for (const [a, b] of [
+      ['openai/gpt-6.2-astra', 'azure/gpt-6.2-astra'],
+      ['openai/gpt-6.2-astra', 'azure/gpt-6-2-astra-high'],
+      ['openai/gpt-6.2', 'azure/gpt-6.2'],
+      ['openai/gpt-5-mini', 'azure/gpt-5-mini'],
+      ['Claude Sonnet 4.5', 'Sonnet 4.5 (Claude Code)'],
+      ['Claude Sonnet 4.5', 'claude-code:sonnet-4.5'],
+      ['Claude Sonnet 4.5 (Copilot)', 'Sonnet 4.5 (Cursor)'],
+      ['bedrock/claude-opus-5-5[1m]', 'vertex/claude-opus-5.5[1m]'],
+      ['us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'vertex/claude-sonnet-4-5@20250929'],
+      ['us.anthropic.claude-sonnet-4-5-v1:0', 'eu.anthropic.claude-sonnet-4-5'],
+      ['openrouter/anthropic/claude-opus-5.5:free', 'azure/claude-opus-5.5'],
+      ['azure/gpt-62-astra', 'openai/gpt-6.2-astra'],
+      ['Acme GPT 6.2 Astra', 'Zeta GPT 6.2 Astra'],
+      ['OpenAI GPT 6.2', 'Azure GPT 6.2'],
+      ['Cursor Sonnet 4.5', 'Claude Sonnet 4.5'],
+    ]) {
+      for (const [builder, reviewer] of [[a, b], [b, a]]) {
+        const result = run([builder], reviewer);
+        assert.equal(result.status, 'REJECTED', `${reviewer} reviewed ${builder} at ${result.assurance}`);
+        assert.match(result.reasons.join('\n'), /reviewer != builder/);
+      }
+    }
+    // Both labels stay in the roster as separate coauthors (DEC-057), and a real third model reviews them.
+    const coauthors = ['openai/gpt-6.2-astra', 'azure/gpt-6.2-astra'];
+    assert.deepEqual(validateContributors(coauthors), coauthors);
+    const reviewed = run(coauthors, 'google/gemini-4-neon');
+    assert.equal(reviewed.assurance, 'A3', reviewed.reasons.join('\n'));
+    assert.deepEqual(reviewed.contributors, coauthors);
+  });
+
+  test('genuinely different models still review one another, including every pair the shipped profile binds', () => {
+    const shipped = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8');
+    const names = [...new Set([...shipped.matchAll(/^ {4}model: "([^"]+)"$/gm)].map((m) => m[1]))];
+    assert.ok(names.length >= 8, names.join(', '));
+    assert.deepEqual(validateContributors(names), names);
+    const pairs = names.flatMap((a, i) => names.slice(i + 1).map((b) => [a, b]));
+    for (const [a, b] of [
+      ...pairs,
+      ['openai/gpt-6.2-astra', 'openai/gpt-6.2-sol'],
+      ['openai/gpt-6.2-astra', 'azure/gpt-6.1-astra'],
+      ['Claude Sonnet 4.5 (Cursor)', 'GPT 4.5 Sol (Cursor)'],
+      ['GPT 4 Mini', 'Gemini 4 Mini'],
+      ['gpt-5-mini', 'gpt-5-nano'],
+      ['Llama 3 70B', 'Qwen 3 70B'],
+      ['North Team 8', 'South Team 8'],
+      ['acme/north-team-8', 'acme/south-team-8'],
+    ]) {
+      assert.equal(contributorConflict(a, b), false, `${a} / ${b}`);
+      assert.equal(contributorConflict(b, a), false, `${b} / ${a}`);
+    }
+  });
+
   test('rejects unsafe audit file inputs: inside repo, symlinks (file & ancestor), non-regular files, oversized, malformed, duplicate JSON keys', () => {
     const f = makeRepo();
     const recOverrides = { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 };

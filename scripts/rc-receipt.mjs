@@ -108,9 +108,28 @@ export function sameContributor(a, b) {
   return sameModel(ta.join(' '), tb.join(' '));
 }
 
+// Provider and harness names people write before a model name with only a space or hyphen. The list
+// need not be complete: "provider/model" and "harness:model" are recognized by their separator.
+const PROVIDER_WORDS = new Set([
+  'openai', 'azure', 'anthropic', 'google', 'vertex', 'aws', 'amazon', 'bedrock', 'openrouter',
+  'cursor', 'copilot', 'github', 'codex', 'antigravity',
+]);
+
+/** A label's words without its provider path, "(harness)" or "[variant]" notes and release marks. */
+function coreWords(name) {
+  const wordsOf = (label) => contributorTokens(label).filter((t) => /[a-z]/.test(t) && t !== 'v');
+  const bare = String(name).replace(/\([^()]*\)|\[[^[\]]*\]/g, ' ');
+  // Cut after the last separator that still has a word and a number behind it: ":0" and ":free" are tags.
+  const words = [bare.replace(/^.*[/:](?=.*[a-z])(?=.*\d)/i, ''), bare, name].map(wordsOf).find((w) => w.length > 0) ?? [];
+  while (['preview', 'thinking'].includes(words.at(-1))) words.pop();
+  while (words.length > 1 && PROVIDER_WORDS.has(words[0])) words.shift();
+  return words;
+}
+
 // A partial label can disqualify a reviewer, but must never prove roster equality.
 // Compare complete word tokens (allowing a provider prefix or a variant suffix)
-// and ordered version components, independent of version placement.
+// and ordered version components, independent of version placement. A provider or
+// harness label shows no independence: compare the names without it, in any word order (DEC-133).
 export function contributorConflict(a, b) {
   if (sameContributor(a, b)) return true;
   const split = name => {
@@ -122,8 +141,18 @@ export function contributorConflict(a, b) {
   const right = split(b);
   const prefix = (x, y) => x.length > 0 && x.every((t, i) => t === y[i]);
   const contains = (x, y) => y.some((_, i) => prefix(x, y.slice(i)));
-  return (prefix(left.version, right.version) || prefix(right.version, left.version)) &&
-    (contains(left.words, right.words) || contains(right.words, left.words));
+  const coreLeft = coreWords(a);
+  const coreRight = coreWords(b);
+  const within = (x, y) => x.length > 0 && x.every(t => y.includes(t));
+  // An unlisted provider still leaves the same ending, such as "<provider> <family> <name>".
+  let shared = 0;
+  while (shared < Math.min(coreLeft.length, coreRight.length) && coreLeft.at(-1 - shared) === coreRight.at(-1 - shared)) shared += 1;
+  const sameEnding = shared > 0 && coreLeft.slice(-shared).filter(t => t.length > 1).length >= 2;
+  // "62" may be a compact "6.2"; only the reviewer check treats that doubt as a match.
+  return (prefix(left.version, right.version) || prefix(right.version, left.version) ||
+      left.version.join('') === right.version.join('')) &&
+    (contains(left.words, right.words) || contains(right.words, left.words) ||
+      within(coreLeft, right.words) || within(coreRight, left.words) || sameEnding);
 }
 
 function validateModelIdentity(raw, label = 'contributor') {
