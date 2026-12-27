@@ -1542,6 +1542,9 @@ function checkImports(root) {
     }
   }
   // package.json is forbidden from declaring dependencies, so it is judged even when git ignores it.
+  // Anything but a regular file is refused unread: npm would follow a link that read() does not.
+  const entry = lstat(path.join(root, 'package.json'));
+  if (entry && !entry.isFile()) errors.push('package.json must be a regular file, not a link, directory, pipe or device');
   const pkg = read(root, 'package.json', { evenIfIgnored: true });
   if (pkg !== null) {
     try {

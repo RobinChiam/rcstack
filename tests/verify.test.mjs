@@ -1237,6 +1237,47 @@ describe('repository validation', () => {
     for (const spec of ['../scripts/verify.mjs', './rc-cli.test.mjs']) assert.equal(withCode(root, `${IMP} "${spec}";`, 'tests/rc-log.test.mjs'), '', spec);
   });
 
+  test('a root package.json that is not a regular file fails without being read', (t) => {
+    const root = copyRepo();
+    const file = path.join(root, 'package.json');
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-outside-'));
+    tmpDirs.push(outside);
+    const target = path.join(outside, 'package.json');
+    const wanted = /^package\.json must be a regular file/m;
+
+    // The same bytes fail as a file and as a link, and a link fails whatever it leads to.
+    fs.writeFileSync(target, '{"dependencies":{"OUTSIDE-SENTINEL":"1"}}');
+    fs.copyFileSync(target, file);
+    assert.match(failures(root, 1), /package\.json declares dependencies/);
+    fs.rmSync(file);
+    fs.symlinkSync(target, file);
+    for (const text of ['{"dependencies":{"OUTSIDE-SENTINEL":"1"}}', '{}', 'OUTSIDE-SENTINEL']) {
+      fs.writeFileSync(target, text);
+      const report = failures(root, 1);
+      assert.match(report, wanted, text);
+      assert.doesNotMatch(report, /OUTSIDE-SENTINEL|declares|valid JSON/, 'the target is not read');
+    }
+    assert.equal(cli(root, ['--slice=1', '--include-ignored']).status, 1);
+    fs.rmSync(target);
+    assert.match(failures(root, 1), wanted, 'a dangling link');
+    fs.rmSync(file);
+
+    fs.mkdirSync(file);
+    assert.match(failures(root, 1), wanted, 'a directory');
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, '{"private":true,"dependencies":{}}');
+    assert.equal(failures(root, 1), '', 'a manifest without dependencies');
+    fs.rmSync(file);
+    // Other root entries stay outside the check, links included.
+    fs.symlinkSync(outside, path.join(root, 'custom'));
+    assert.equal(failures(root, 1), '', 'no manifest at all');
+
+    if (spawnChild('mkfifo', [file]).status !== 0) return t.skip('mkfifo is not available');
+    const res = spawnChild(process.execPath, [path.join(root, 'scripts/verify.mjs'), '--slice=1'], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(res.signal, null, 'verify did not hang on a pipe');
+    assert.match(res.stdout, /package\.json must be a regular file/);
+  });
+
   test('fails on a symbolic link anywhere in the source tree', () => {
     expectFailure((root) => fs.symlinkSync(path.join(root, 'README.md'), path.join(root, 'skills/rc-setup/README.md')), /skills\/rc-setup\/README\.md is a symbolic link/, 1);
   });
