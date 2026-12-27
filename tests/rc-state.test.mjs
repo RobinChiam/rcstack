@@ -1076,6 +1076,32 @@ describe('transition', () => {
     assert.equal(JSON.parse(res.stdout).admitted.slice, '\u00e9');
   });
 
+  test('a verification command or slice name of any length is admitted here as at the receipt gate, and shortened visibly', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+    const admit = (overrides) => {
+      const file = writeReceipt(f, f.base, head, ['src/export.js'], overrides);
+      const gate = spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', f.repo, '--receipt', file, '--json'], { encoding: 'utf8', env: ENV });
+      const res = run(f, 'transition', '--expected-rev', String(rev), '--admit-receipt', file);
+      assert.deepEqual([gate.status, res.status], [0, 0], `${JSON.parse(gate.stdout).reasons} ${res.stderr}`);
+      rev = res.json.rev;
+      return ok(f, 'show', '--json').receipts.at(-1);
+    };
+    const digest = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+    const exact = 'v'.repeat(300);
+    assert.ok(admit({ verify_cmd: exact }).endsWith(` | verify: ${exact} (exit 0)`), 'up to 300 characters nothing changes');
+    const over = 'v'.repeat(301);
+    assert.ok(admit({ verify_cmd: over }).endsWith(` | verify: ${exact}... [shortened: 301 characters, sha256 ${digest(over)}] (exit 0)`));
+    // The digest is that of the exact command, before its lines are joined; no character is cut in half.
+    const script = `node a.mjs\n${'v'.repeat(288)}\u{1f600}${'w'.repeat(200000)}`;
+    const entry = admit({ verify_cmd: script });
+    assert.ok(entry.endsWith(`verify: node a.mjs ${'v'.repeat(288)}... [shortened: ${script.length} characters, sha256 ${digest(script)}] (exit 0)`), entry.slice(0, 500));
+    assert.match(admit({ slice: 's'.repeat(301) }), /^A1 \| integrated \| s{300}\.\.\. \[shortened: 301 characters, sha256 [0-9a-f]{16}\] \| /);
+    // Text the user types keeps its own limit.
+    assert.match(run(f, 'transition', '--expected-rev', String(rev), '--next', 'n'.repeat(501)).stderr, /USAGE: --next is longer than 500 characters/);
+  });
+
   test('refuses AWAITING_REVIEW and SHIPPED below the assurance floor unless the gap is acknowledged', () => {
     const f = fixture();
     let rev = toExecuting(f);

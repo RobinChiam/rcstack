@@ -383,6 +383,20 @@ function oneLine(value, label, max = 500) {
   return text.startsWith('#') ? `\\${text}` : text;
 }
 
+const MAX_SUMMARY = 300;
+
+/**
+ * Receipt text as its one-line entry shows it. The receipt contract sets no length, so longer text is
+ * shortened here, never refused; its length and digest still identify the exact text.
+ */
+function receiptSummary(value, label) {
+  const text = oneLine(value, label, Infinity);
+  if (text.length <= MAX_SUMMARY) return text;
+  const digest = crypto.createHash('sha256').update(value).digest('hex').slice(0, 16);
+  // Never half of a character that takes two units.
+  return `${text.slice(0, MAX_SUMMARY).replace(/[\ud800-\udbff]$/, '')}... [shortened: ${value.length} characters, sha256 ${digest}]`;
+}
+
 /** A goal or next step. The marker of an empty section would read back as no text at all. */
 function sectionText(value, label) {
   const text = oneLine(value, label);
@@ -1525,9 +1539,9 @@ function cmdTransition(flags) {
     if (admission) {
       integrated = admission.base_sha === meta.base_sha && admission.head_sha === ctx.id.head;
       state.receipts.push(
-        `${admission.assurance} | ${integrated ? 'integrated' : 'slice'} | ${oneLine(admission.slice, 'slice', 300)} | ` +
+        `${admission.assurance} | ${integrated ? 'integrated' : 'slice'} | ${receiptSummary(admission.slice, 'slice')} | ` +
           `${short(admission.base_sha)}..${short(admission.head_sha)} | ${admission.files_touched.length} file(s) | ` +
-          `verify: ${oneLine(admission.verify_cmd, 'verify_cmd', 300)} (exit 0)`,
+          `verify: ${receiptSummary(admission.verify_cmd, 'verify_cmd')} (exit 0)`,
       );
     }
     if (ctx.id.head !== meta.head_sha && !integrated && meta.achieved_assurance !== 'A0') {
