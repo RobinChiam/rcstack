@@ -1623,6 +1623,31 @@ describe('audit evidence trust boundary and hardened checks', () => {
     }
   });
 
+  test('a version beside only provider, effort, mode, tier or tag words, or a 0x number, names no model', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const run = (reviewer, contributor = 'Violet 4', audited = contributor) => gate(f, recOverrides, null, {
+      auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: [audited], reviewer })), contributors: [contributor],
+    });
+    const { wrappers, efforts, modes, tags, tiers } = IDENTITY_WORDS;
+    // "codex" is a wrapper and also a model family, as in "Codex 5".
+    const listed = [...wrappers.filter((w) => w !== 'codex'), ...efforts, ...modes, ...tags, ...tiers];
+    const nameless = ['v1', 'v2.0', 'v1 high', 'high 1', 'preview 1', 'free 1', 'mini 1', 'openai 1', 'openai/mini-1', 'aws high preview 2', '1 v', 'Pro 4 (high)'];
+    const numbers = ['0xdeadbeef', '0x12345678', '0x550e8400e29b', '0XDEADBEEF', '0x1f', 'Violet 4 0xdeadbeef', 'openai/0xdeadbeef', 'conn0xdeadbeef'];
+    for (const name of [...nameless, ...numbers]) {
+      const reason = numbers.includes(name) ? 'contains an opaque identifier' : 'names no model';
+      rejects(run(name), new RegExp(`audit_evidence: reviewer identity .*${reason}`));
+      rejects(run('Nova 7', name), new RegExp(`audit_evidence: contributor identity .*${reason}`));
+      rejects(run('Nova 7', 'Violet 4', name), new RegExp(`audit_evidence: audit contributor identity .*${reason}`));
+      rejects(gate(f, {}, null, { contributors: [name] }), new RegExp(`audit_evidence: contributor identity .*${reason}`));
+    }
+    const refused = (name) => evaluateReceipt({ receiptText: '', repo: f.repo, contributors: [name] }).reasons.some((m) => m.startsWith('audit_evidence:'));
+    for (const word of listed) {
+      for (const name of [`${word} 1`, `${word}-2`, `openai/${word}-3`, `v4 ${word}`]) assert.ok(refused(name), name);
+      assert.ok(!refused(`Violet 4 ${word}`), `a real name keeps the label valid beside "${word}"`);
+    }
+  });
+
   test('versioned names stay valid beside date stamps, providers, placeholders and ordinary words', () => {
     const f = makeRepo();
     const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };

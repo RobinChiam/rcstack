@@ -45,3 +45,6 @@ unchanged and old history stays readable. An identifier is refused even beside a
 it in the label would add its digits to the version that the overlap check compares.
 Identifiers that begin with a letter and are not hexadecimal are not recognized, and role labels such
 as "reviewer 1" stay valid.
+A label also needs a word outside the `IDENTITY_WORDS` lists of providers, efforts, modes, tags and
+tiers, so a bare version or "high 1" is refused. Names such as "Google Flash 4", which the overlap check
+reads as the maker's family, must state that family to be admitted.

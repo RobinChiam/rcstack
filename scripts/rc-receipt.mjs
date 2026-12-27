@@ -318,8 +318,9 @@ function validateModelIdentity(raw, label = 'contributor') {
   return value;
 }
 
-// A UUID in any spelling, a bounded hexadecimal ID such as a hash or a shortened UUID, and a long mixed ID.
+// A 0x number, a UUID in any spelling, a bounded hexadecimal ID such as a hash or a shortened UUID, and a long mixed ID.
 const OPAQUE_ID = new RegExp([
+  '(?<!\\d)0x[0-9a-f]',
   '[0-9a-f]{8}(?:[\\s._:-]?[0-9a-f]{4}){3}[\\s._:-]?[0-9a-f]{12,}',
   '(?<![0-9a-z])(?=[a-f]*\\d)(?=\\d*[a-f])[0-9a-f]{8,}(?:[-_:][0-9a-f]{4,})*(?![0-9a-z])',
   '(?<![0-9a-z])(?=\\d+[a-z])[0-9a-z]{20,}(?![0-9a-z])',
@@ -333,8 +334,9 @@ const ROLE_WORDS = new Set([
 
 /**
  * Why a well-formed label is no evidence of a model, or null (DEC-142). An identifier is refused even
- * beside a name: its digits read as a version, and records must not store connection IDs. A placeholder
- * needs a real name beside it, because a number after "unknown" is not a version.
+ * beside a name: its digits read as a version, and records must not store connection IDs. A version needs
+ * a name beside it: a word that is neither a placeholder nor in the lists of provider, effort, mode, tier
+ * and tag words. A role word such as "reviewer" is no name beside a placeholder, but is accepted alone.
  * Applied at admission only, so task state written before this rule stays readable.
  */
 function modelNameError(value, label) {
@@ -343,10 +345,11 @@ function modelNameError(value, label) {
   }
   const { words } = wordsAndVersion(contributorTokens(value.replace(/(?<![a-z])n[\s./_-]?a(?![a-z])/gi, ' na ')));
   const isPlaceholder = (w) => PLACEHOLDER_WORDS.has(w) || PLACEHOLDER_STEM.test(w);
-  if (!words.some(isPlaceholder)) return null;
-  const isName = (w) => MAKER_FAMILY.get(w) === w || !(isPlaceholder(w) || ROLE_WORDS.has(w) ||
-    PROVIDER_WORDS.has(w) || GENERIC_WORDS.has(w) || EFFORT_MARKERS.has(w));
-  if (words.some(isName)) return null;
+  const isName = (w) => MAKER_FAMILY.get(w) === w || !(isPlaceholder(w) || PROVIDER_WORDS.has(w) || GENERIC_WORDS.has(w));
+  if (!words.some(isPlaceholder)) {
+    return words.some(isName) ? null : `${label} identity "${value}" names no model; give the model name and its version`;
+  }
+  if (words.some((w) => isName(w) && !ROLE_WORDS.has(w))) return null;
   return `${label} identity "${value}" is a numbered placeholder, not a versioned model name`;
 }
 
