@@ -182,8 +182,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      that profile, its domain rules, and `engineering/security-critical` (and load them on resume),
      and observe the Tier 3 human spec sign-off pause before continuing implementation. The phase
      does not rewind: write the threat-model brief and the spec while `BLOCKED`, and return to the
-     phase it left only on explicit approval. From `AWAITING_REVIEW`, first return to `EXECUTING`.
-     If the task is already `BLOCKED`, omit `--to BLOCKED` and pass `--resolve-blockers` only after
+     phase it left only on explicit approval. From `AWAITING_REVIEW`, or `BLOCKED` from it, first
+     return to `EXECUTING`. If the task is otherwise already `BLOCKED`, omit `--to BLOCKED` and pass `--resolve-blockers` only after
      approval. Escalation is one-way: only the human de-escalates.
    - **Playbook:** exactly one per task.
 
