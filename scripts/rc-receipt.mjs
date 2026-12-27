@@ -326,7 +326,10 @@ export function parseReceipt(text) {
     throw new Error(`receipt is not valid ${asJson ? 'JSON' : 'strict YAML'}: ${err.message}`);
   }
   // JSON.parse keeps the last of two conflicting values; the YAML parser already refuses them.
-  if (asJson) assertNoDuplicateJsonKeys(source, 'receipt');
+  if (asJson) {
+    assertNoDuplicateJsonKeys(source, 'receipt');
+    assertExactJsonIntegers(source, 'receipt');
+  }
   if (!isPlainObject(receipt)) throw new Error('receipt must be a mapping of fields');
   return receipt;
 }
@@ -485,6 +488,28 @@ function assertNoDuplicateJsonKeys(text, label) {
   }
 }
 
+/** True when a JSON number token is written as a mathematical integer, in any spelling ("1e2", "2.0"). */
+function isIntegerToken(token) {
+  const [, whole, fraction = '', exponent = '0'] = /^-?(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/.exec(token);
+  const digits = whole + fraction;
+  let end = digits.length;
+  while (end > 0 && digits[end - 1] === '0') end -= 1;
+  return end === 0 || Number(exponent) - fraction.length + (digits.length - end) >= 0;
+}
+
+/**
+ * JSON.parse rounds: "1e-400" becomes 0, a passing exit code or no open findings (DEC-143). Refuse any
+ * number in syntactically valid JSON text that is an integer only after rounding.
+ */
+function assertExactJsonIntegers(text, label) {
+  // Strings are matched whole, so digits inside them are never read as numbers.
+  for (const [, string, value, item] of text.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(?:\s*:\s*(-?\d[-+.\deE]*))?|(-?\d[-+.\deE]*)/g)) {
+    const token = value ?? item;
+    if (token === undefined || !Number.isInteger(Number(token)) || isIntegerToken(token)) continue;
+    throw new Error(`${label} JSON value${value === undefined ? '' : ` of "${JSON.parse(string)}"`} is not an exact integer`);
+  }
+}
+
 // Expand at most one trusted system alias. The caller still walks the entire destination.
 export function expandSystemAlias(resolved, root, entry, target) {
   const dir = resolved.split('/')[1];
@@ -636,6 +661,7 @@ function readAuditFile(auditPath, repoRoots) {
     throw new Error(`audit file is not valid JSON: ${err.message}`);
   }
   assertNoDuplicateJsonKeys(text, 'audit');
+  assertExactJsonIntegers(text, 'audit');
   return { record: parsed, seal: `${stamp}\n${text}` };
 }
 

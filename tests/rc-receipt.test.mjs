@@ -923,6 +923,62 @@ describe('receipt formats and CLI', () => {
     assert.throws(() => parseReceipt(`${toYaml(data)}verify_exit_code: 0\n`), /not valid strict YAML: .*duplicate/);
   });
 
+  test('a JSON count that would be rounded to an integer is rejected, from a file and from stdin', () => {
+    const f = makeRepo();
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const json = JSON.stringify(receipt(f.base, f.head, audited), null, 2);
+    const record = JSON.stringify(auditRecord(f.base, f.head), null, 2);
+    const run = (receiptDoc, auditDoc) => {
+      const file = path.join(SANDBOX, 'receipt-number.json');
+      fs.writeFileSync(file, receiptDoc);
+      const flags = ['--repo', f.repo, '--audit', writeAudit(auditDoc), '--contributor', 'Claude Opus 5.5'];
+      const fromFile = cli(['--receipt', file, ...flags]);
+      assert.equal(cli(['--receipt', '-', ...flags], receiptDoc).stdout, fromFile.stdout);
+      return { exit: fromFile.status, ...JSON.parse(fromFile.stdout) };
+    };
+    const control = run(json, record);
+    assert.equal(control.assurance, 'A3', control.reasons.join('\n'));
+    const put = (doc, field, token) => doc.replace(new RegExp(`"${field}": \\d`), () => `"${field}": ${token}`);
+    for (const token of ['1e-400', '1e-324', '-1e-400', '0.0000001E-500', `0.${'0'.repeat(400)}1`]) {
+      assert.equal(Math.abs(Number(token)), 0, 'the fixture rounds to zero');
+      for (const field of ['verify_exit_code', 'audit_blockers', 'audit_majors']) {
+        const result = run(put(json, field, token), record);
+        assert.equal(result.exit, 1, `${field}: ${token} admitted at ${result.assurance}`);
+        assert.match(result.reasons.join('\n'), new RegExp(`schema_completeness: receipt JSON value of "${field}" is not an exact integer`));
+      }
+      for (const field of ['audit_blockers', 'audit_majors']) {
+        const result = run(json, put(record, field, token));
+        assert.equal(result.exit, 1, `audit ${field}: ${token} admitted at ${result.assurance}`);
+        assert.match(result.reasons.join('\n'), new RegExp(`audit_evidence: audit JSON value of "${field}" is not an exact integer`));
+      }
+    }
+    assert.match(run(json, put(record, 'schema_version', '1.00000000000000000001')).reasons.join('\n'), /"schema_version" is not an exact integer/);
+    const spelled = json.replace('"verify_exit_code": 0', '"verify\\u005fexit_code" : 1e-400');
+    assert.match(run(`Done.\n\n\`\`\`json\n${spelled}\n\`\`\`\n`, record).reasons.join('\n'), /"verify_exit_code" is not an exact integer/);
+  });
+
+  test('exact integers keep every JSON spelling, and digits inside strings are not numbers', () => {
+    const data = receipt('a'.repeat(40), 'b'.repeat(40), { audit_blockers: 0, audit_majors: 0 });
+    const withMajors = (token) => parseReceipt(JSON.stringify(data).replace('"audit_majors":0', () => `"audit_majors":${token}`));
+    for (const [token, value] of [
+      ['0', 0], ['0.0', 0], ['0e-400', 0], ['0.000e5', 0], ['2.0', 2], ['1e2', 100], ['1.5e1', 15], ['1200e-2', 12], ['100E-2', 1],
+      ['9007199254740991', Number.MAX_SAFE_INTEGER],
+    ]) {
+      assert.equal(withMajors(token).audit_majors, value, token);
+      assert.deepEqual(schemaErrors(withMajors(token)), [], token);
+    }
+    for (const token of ['0.99999999999999999999', '9007199254740990.9999', '12e-400', '1200e-3000']) {
+      assert.throws(() => withMajors(token), /"audit_majors" is not an exact integer/, token);
+    }
+    // Values that no rounding hides keep their ordinary reason.
+    for (const token of ['1.5', '1e-3', '9007199254740992', '9007199254740993', '1e400', '-1']) {
+      assert.match(schemaErrors(withMajors(token)).join('\n'), /audit_majors must be an integer >= 0/, token);
+    }
+    const quoted = { ...data, slice: '1e-400', verify_cmd: 'echo "\\": 1e-400, " 1e-400', assumptions: ['1e-400', '"audit_majors": 1e-400'] };
+    assert.deepEqual(parseReceipt(JSON.stringify(quoted)), quoted);
+    assert.throws(() => parseReceipt(toYaml(data).replace('verify_exit_code: 0', 'verify_exit_code: 1e-400')), /not valid strict YAML/);
+  });
+
   test('an unquoted all-digit SHA is rejected with a hint to quote it', () => {
     const data = receipt('a'.repeat(40), 'b'.repeat(40));
     const yaml = toYaml(data).replace(`"${'a'.repeat(40)}"`, '1234567');
