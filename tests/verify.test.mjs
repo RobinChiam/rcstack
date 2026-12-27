@@ -748,6 +748,62 @@ describe('repository validation', () => {
     assert.match(res.stdout, /-> FAIL/);
   });
 
+  test('a name or argument cannot forge a line of output or reach a terminal as a control sequence', () => {
+    const [ESC, CR] = ['\u001b', '\r'];
+    const forged = `${CR}${ESC}[1A${ESC}[2K[PASS] forged${ESC}[8m`;
+    const shown = '\\u000d\\u001b[1A\\u001b[2K[PASS] forged\\u001b[8m';
+    const raw = /(?![\n\t])[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]|^\[PASS\] forged/mu;
+    const judge = (args, status) => {
+      const res = cli(ROOT, args);
+      assert.equal(res.status, status, res.stdout + res.stderr);
+      assert.doesNotMatch(res.stdout + res.stderr, raw, JSON.stringify(args));
+      return res;
+    };
+
+    // A file name, in a closed directory and in the specs tree.
+    const root = copyRepo();
+    for (const name of [`x${forged}`, 'y\u009b2K', 'z\u202egnp', 'w\u2028v', 'n\n[PASS] forged']) fs.writeFileSync(path.join(root, 'rules', name), '');
+    fs.mkdirSync(path.join(root, 'specs', `d${forged}`));
+    const out = judge(['--root', root, '--quiet'], 1).stdout;
+    for (const text of [`rules/x${shown} is not part`, 'rules/y\\u009b2K is not', 'rules/z\\u202egnp is not', 'rules/w\\u2028v is not', `specs/d${shown}/ has no spec.md`]) assert.ok(out.includes(text), text);
+
+    // A model name in a profile that fails, in both forms of the report, and in one that passes.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-output-'));
+    tmpDirs.push(dir);
+    const shipped = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
+    const file = path.join(dir, `p${CR}.yaml`);
+    const named = shipped.replace('"Claude Sonnet 5.5"', `"Nova${ESC}[2K\u009b1A\u202e 9"`);
+    fs.writeFileSync(file, named.replace('  sonnet:\n    primary: "neon"\n', ''));
+    const missing = 'no entry for builder model "Nova\\u001b[2K\\u009b1A\\u202e 9"';
+    assert.ok(judge(['--profile', file], 1).stdout.includes(missing));
+    assert.ok(judge(['--profile', file, '--domain', 'engineering'], 1).stderr.includes(missing));
+    fs.writeFileSync(file, named);
+    assert.match(judge(['--profile', file], 0).stdout, /^\[PASS\] profile .*p\\u000d\.yaml parses/m);
+    // The projection is still JSON, and the name in it is still the name in the file.
+    const { review_matrix: matrix } = JSON.parse(judge(['--profile', file, '--domain', 'engineering'], 0).stdout);
+    assert.ok(Object.hasOwn(matrix, `Nova${ESC}[2K\u009b1A\u202e 9`));
+
+    // Arguments: a specs directory on a passing run, and every message about a bad one.
+    const specs = path.join(dir, `ok${CR}\n[PASS] forged${ESC}[K`);
+    fs.mkdirSync(path.join(specs, 'a'), { recursive: true });
+    fs.writeFileSync(path.join(specs, 'a/spec.md'), '# a\n');
+    assert.ok(judge(['--specs', specs], 0).stdout.includes('ok\\u000d\\n[PASS] forged\\u001b[K follows'));
+    const hostile = `x\n[PASS] forged${forged}`;
+    for (const args of [[hostile], ['--slice', hostile], ['--root', hostile], ['--root', `${hostile}/..`], ['--specs', hostile], ['--profile', hostile], ['--profile', file, '--schema', hostile]]) judge(args, 1);
+  });
+
+  test('ordinary names are printed as they are', () => {
+    const root = copyRepo();
+    const names = ['café', '模型甲', 'пример', 'a b', 'back\\slash', '\u{1f469}\u200d\u{1f4bb}', 'tab\there', 'نص\u200cنص'];
+    for (const name of names) fs.writeFileSync(path.join(root, 'rules', name), '');
+    const res = cli(root, ['--slice=2', '--quiet']);
+    assert.equal(res.status, 1);
+    for (const name of names) assert.ok(res.stdout.includes(`       - rules/${name} is not part of`), name);
+    // The output of a tool keeps its lines, each behind the indentation of the message.
+    fs.appendFileSync(path.join(root, 'scripts/rc-log.mjs'), '\nconst = 1;\n');
+    assert.match(cli(root, ['--quiet']).stdout, /--check .* exited 1: .*\n {9}const = 1;\n {9} +\^\n/);
+  });
+
   test('CLI rejects an unknown slice or flag, and a value on a boolean flag', () => {
     assert.equal(cli(ROOT, ['--slice=4']).status, 1);
     assert.equal(cli(ROOT, ['--nope']).status, 1);

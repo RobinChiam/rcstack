@@ -2350,13 +2350,29 @@ export function runSpecsCheck({ specsPath, label, includeIgnored = false }) {
   return r;
 }
 
+/** Characters that can move a terminal's cursor, end a line or reorder text, except the tab. */
+const CONTROLS = /(?!\t)[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu;
+
+/**
+ * `text` as one line that cannot pass for another: file names, profile values and arguments come from
+ * elsewhere, so everything this script prints goes through here. The escapes are those of JSON.
+ */
+function printable(text) {
+  return String(text).replace(CONTROLS, (c) => (c === '\n' ? '\\n' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+}
+
+/** The same for text that has lines of its own, such as the output of a tool; each later one is indented. */
+function printableLines(text, indent) {
+  return String(text).split('\n').map(printable).join(`\n${indent}`);
+}
+
 function printReport(r, { quiet, label }) {
   for (const res of r.results) {
     if (res.ok) {
-      if (!quiet) console.log(`[PASS] ${res.name}`);
+      if (!quiet) console.log(`[PASS] ${printable(res.name)}`);
     } else {
-      console.log(`[FAIL] ${res.name}`);
-      for (const err of res.errors) console.log(`       - ${err.replace(/\n/g, '\n         ')}`);
+      console.log(`[FAIL] ${printable(res.name)}`);
+      for (const err of res.errors) console.log(`       - ${printableLines(err, '         ')}`);
     }
   }
   const failed = r.failures.length;
@@ -2405,12 +2421,12 @@ export function main(argv) {
       else if (flag === '--specs') opts.specs = value();
       else throw new Error(`unknown argument "${arg}"`);
     } catch (err) {
-      console.error(`verify: ${err.message}\n${USAGE}`);
+      console.error(`verify: ${printable(err.message)}\n${USAGE}`);
       return 1;
     }
   }
   if (opts.slice !== null && !['1', '2', '3'].includes(opts.slice)) {
-    console.error(`verify: --slice must be 1, 2 or 3 (got "${opts.slice}")\n${USAGE}`);
+    console.error(`verify: --slice must be 1, 2 or 3 (got "${printable(opts.slice)}")\n${USAGE}`);
     return 1;
   }
   if (opts.specs !== null && (opts.slice !== null || opts.root !== null || opts.profile !== null || opts.schema !== null)) {
@@ -2443,7 +2459,7 @@ export function main(argv) {
     if (opts.profile !== null) profilePath = selectedPath(opts.profile);
     if (opts.schema !== null) schemaPath = selectedPath(opts.schema);
   } catch (err) {
-    console.error(`verify: ${err.message}`);
+    console.error(`verify: ${printable(err.message)}`);
     return 1;
   }
 
@@ -2453,7 +2469,7 @@ export function main(argv) {
     const r = runProfileCheck({ profilePath, schemaPath: schemaPath ?? defaults.find((p) => fs.existsSync(p)) ?? defaults[0] });
     if (opts.domain !== null) {
       if (!r.ok) {
-        for (const failure of r.failures) for (const error of failure.errors) console.error(error);
+        for (const failure of r.failures) for (const error of failure.errors) console.error(printableLines(error, '  '));
         return 1;
       }
       const profile = r.profiles[`rcstack-${opts.domain}`];
@@ -2461,7 +2477,7 @@ export function main(argv) {
         console.error(`verify: profile has no ${opts.domain} domain`);
         return 1;
       }
-      console.log(JSON.stringify(profile, null, 2));
+      console.log(printableLines(JSON.stringify(profile, null, 2), ''));
       return 0;
     }
     printReport(r, { quiet: opts.quiet, label: 'verify --profile' });
@@ -2476,7 +2492,7 @@ export function main(argv) {
     // reported below
   }
   if (!rootStat?.isDirectory()) {
-    console.error(`verify: --root "${root}" is not a directory`);
+    console.error(`verify: --root "${printable(root)}" is not a directory`);
     return 1;
   }
   const slice = Number(opts.slice ?? 3);
