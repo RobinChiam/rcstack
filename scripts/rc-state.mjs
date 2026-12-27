@@ -273,6 +273,8 @@ function physicalCommonDir(repo, printed) {
 function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = {}) {
   // As supplied: collapsing "link/.." here could select another checkout than git opens.
   const repo = repoArg || '.';
+  // Both forms: collapsing "bad/.." drops a component that git, given the path as supplied, still walks through.
+  assertUsablePath(repo, 'repository path');
   assertUsablePath(path.resolve(repo), 'repository path');
   const top = runGit(repo, ['rev-parse', '--show-toplevel']);
   if (!top.ok) fail('NOT_A_REPO', `${repo} is not a git work tree`);

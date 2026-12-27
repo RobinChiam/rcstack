@@ -21,6 +21,9 @@ No change to receipts, the CLI, `--runtime-dir`, recorded tasks or existing repo
 - `--repo` reaches git as supplied. The physical work tree and git directory that git reports give the
   task its identity. An empty value still means the current directory.
 
+`--repo` is checked as supplied and in its absolute form. A component with a control character or a
+name that is not UTF-8 is refused even when a later `..` cancels it, since git still walks through it.
+
 ## Non-Overlapping File Slices
 
 | Work | Files | Depends on | Capability |

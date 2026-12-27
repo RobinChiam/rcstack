@@ -531,6 +531,40 @@ describe('init', () => {
     assert.match(run({ ...f, repo: `${near('missing')}/../widgets` }, 'show').stderr, /NOT_A_REPO/);
   });
 
+  test('--repo is refused for an unsupported component even when a later ".." cancels it', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    const refused = (res) => {
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /^rc-state: UNSUPPORTED_PATH: the repository path contains /);
+      assert.equal(fs.existsSync(f.runtime), false);
+    };
+    for (const side of ['a', 'b']) {
+      fs.mkdirSync(near(`far-${side}/deep`), { recursive: true });
+      git(near(''), 'clone', '-q', '--no-hardlinks', f.repo, near(`far-${side}/widgets`));
+    }
+    fs.symlinkSync(near('far-a/deep'), near('bad\tlink'));
+    for (const command of [['init', ...START, 'g'], ['show'], ['reconcile']]) {
+      refused(run({ ...f, repo: `${near('bad\tlink')}/../widgets` }, ...command));
+      refused(run({ ...f, repo: `${near('bad\tlink')}/../../widgets/../widgets` }, ...command));
+    }
+    // Not every file system stores a name that is not UTF-8. The name as it decodes leads elsewhere.
+    try {
+      fs.symlinkSync(near('far-a/deep'), Buffer.concat([Buffer.from(near('n')), Buffer.from([0xff])]));
+      fs.symlinkSync(near('far-b/deep'), near('n\ufffd'));
+    } catch {
+      return;
+    }
+    for (const prefix of ['"$1"/', '']) {
+      const script = `cd "$1" && repo=${prefix}n$'\\xff'/../widgets && shift && exec "$@" --repo "$repo"`;
+      refused(spawnSync('bash', ['-c', script, 'bash', near(''), process.execPath, SCRIPT, 'init', '--runtime-dir', f.runtime, ...START, 'g'], { encoding: 'utf8', env: ENV }));
+    }
+    // A cancelled component with an ordinary name is still opened the way git opens it.
+    fs.symlinkSync(near('far-a/deep'), near('l\u00efnk'));
+    assert.equal(init({ ...f, repo: `${near('l\u00efnk')}/../widgets` }).rev, 1);
+    assert.equal(ok({ ...f, repo: near('far-a/widgets') }, 'show', '--json').rev, 1);
+  });
+
   test('--base-sha takes a commit ID or a unique prefix of one, never a branch or tag that looks like it', () => {
     const f = fixture();
     const head = commitFile(f.repo, 'a.txt', 'a\n', 'second');
