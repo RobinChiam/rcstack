@@ -149,6 +149,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -192,6 +193,9 @@ if [ -n "$RC_HOME" ]; then
   install_args+=(--rcstack-home "$RC_HOME")
 fi
 
+# From here the promoter decides the outcome: a signal to this process alone must neither delete the
+# source under a running promotion nor report a finished one as failed (DEC-228).
+trap : HUP INT TERM
 bash "$unpacked_root/adapters/install.sh" "${install_args[@]}"
 exit
 }

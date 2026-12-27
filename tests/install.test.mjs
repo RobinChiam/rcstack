@@ -671,7 +671,7 @@ describe('release packaging and standalone installer', () => {
         left: [...snapshot(home), ...snapshot(tmp), ...snapshot(cwd)],
       };
     };
-    return { dir, home, text, run };
+    return { bin, dir, home, text, run };
   }
 
   test('release installer path options never swallow a following option', () => {
@@ -743,6 +743,32 @@ describe('release packaging and standalone installer', () => {
         assert.equal(res.status, status, res.stderr);
         assert.deepEqual([res.downloaded, res.promoted, res.left], [true, expected, []]);
       }
+    }
+  });
+
+  test('a signal to the release installer alone waits for the promoter and reports its result', () => {
+    for (const signal of ['HUP', 'TERM', 'INT']) {
+      for (const status of [0, 7]) {
+        // The promoter signals only its parent, outlives it if it can, and then looks for its own source.
+        const { home, run } = stubRelease(`kill -${signal} "$PPID"\nsleep 0.5\n[ -f "$0" ] && echo source-present || echo source-deleted\nexit ${status}\n`);
+        const res = run(['--home', home]);
+        const label = `${signal}, promoter exit ${status}`;
+        assert.match(res.stdout, /^source-present$/m, `${label}: ${res.stdout}`);
+        assert.equal(res.status, status, `${label}: ${res.signal ?? ''}${res.stderr}`);
+        assert.deepEqual(res.left, [], `${label}: the temporary directory is removed`);
+      }
+    }
+  });
+
+  test('a signal during the release download still stops before the promoter', () => {
+    for (const [signal, status] of [['HUP', 129], ['INT', 130], ['TERM', 143]]) {
+      const { bin, home, run } = stubRelease();
+      const curl = path.join(bin, 'curl');
+      const served = fs.readFileSync(curl, 'utf8');
+      fs.writeFileSync(curl, `${served}kill -${signal} "$PPID"\nsleep 0.2\n`);
+      const res = run(['--home', home]);
+      assert.equal(res.status, status, `${signal}: ${res.signal ?? ''}${res.stderr}`);
+      assert.deepEqual([res.downloaded, res.promoted, res.left], [true, null, []], signal);
     }
   });
 
