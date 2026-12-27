@@ -1037,6 +1037,45 @@ describe('transition', () => {
     assert.match(run(f, 'transition', '--to', 'VERIFYING', '--expected-rev', String(rev), '--allowed-paths', 'src/**').stderr, /--allowed-paths only applies together with --admit-receipt/);
   });
 
+  /** Admit what a shell `producer` writes for the file "$1" to stdin. */
+  function admitFrom(f, producer, file, rev) {
+    return spawnSync('bash', ['-c', `${producer} | "\${@:2}"`, 'fixture', file, process.execPath, SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime,
+      '--expected-rev', String(rev), '--admit-receipt', '-'], { encoding: 'utf8', env: ENV, timeout: 60000 });
+  }
+
+  test('a receipt on stdin may arrive late and may be larger than the pipe buffer', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+    const small = writeReceipt(f, f.base, head, ['src/export.js']);
+    const large = writeReceipt(f, f.base, head, ['src/export.js'], { assumptions: ['x'.repeat(400 * 1024)] });
+    for (const file of [small, large]) {
+      for (const producer of ['cat "$1"', '{ sleep 2; head -c 100 "$1"; sleep 1; tail -c +101 "$1"; }']) {
+        const res = admitFrom(f, producer, file, rev);
+        assert.equal(res.status, 0, `${producer} ${res.stderr}`);
+        rev = JSON.parse(res.stdout).rev;
+      }
+    }
+    assert.equal(ok(f, 'show', '--json').receipts.length, 4);
+  });
+
+  test('a receipt cut off or missing on stdin is refused, and a multi-byte character may be split between reads', () => {
+    const f = fixture();
+    const rev = toExecuting(f);
+    const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+    const file = writeReceipt(f, f.base, head, ['src/export.js'], { slice: '\u00e9' });
+    for (const producer of ['true', 'sleep 1', 'head -c 100 "$1"']) {
+      const res = admitFrom(f, producer, file, rev);
+      assert.equal(res.status, 1, producer);
+      assert.match(res.stderr, /RECEIPT_REJECTED/, producer);
+    }
+    assert.match(run(f, 'transition', '--expected-rev', String(rev), '--admit-receipt', path.join(f.repo, 'missing')).stderr, /USAGE: cannot read receipt/);
+    const at = fs.readFileSync(file).indexOf(0xc3) + 1;
+    const res = admitFrom(f, `{ head -c ${at} "$1"; sleep 1; tail -c +${at + 1} "$1"; }`, file, rev);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).admitted.slice, '\u00e9');
+  });
+
   test('refuses AWAITING_REVIEW and SHIPPED below the assurance floor unless the gap is acknowledged', () => {
     const f = fixture();
     let rev = toExecuting(f);

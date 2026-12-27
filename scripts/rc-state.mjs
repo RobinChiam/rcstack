@@ -817,6 +817,29 @@ function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/**
+ * Read all of stdin. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
+ * readFileSync(0) fails with EAGAIN whenever the producer is behind; wait for it instead.
+ */
+function readStdin() {
+  const chunk = Buffer.alloc(64 * 1024);
+  const chunks = [];
+  for (;;) {
+    let size = 0;
+    try {
+      size = fs.readSync(0, chunk, 0, chunk.length, null);
+    } catch (err) {
+      if (err.code === 'EAGAIN') {
+        sleep(20);
+        continue;
+      }
+      if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
+    }
+    if (size === 0) return Buffer.concat(chunks).toString('utf8');
+    chunks.push(Buffer.from(chunk.subarray(0, size)));
+  }
+}
+
 function lockPaths(runtimeDir) {
   return { lock: path.join(runtimeDir, '.rc-state.lock'), guard: path.join(runtimeDir, '.rc-state.lock.guard') };
 }
@@ -1373,7 +1396,7 @@ function cmdTransition(flags) {
   let allowedPaths = null;
   if (flags['--admit-receipt'] !== undefined) {
     try {
-      receiptText = fs.readFileSync(flags['--admit-receipt'] === '-' ? 0 : flags['--admit-receipt'], 'utf8');
+      receiptText = flags['--admit-receipt'] === '-' ? readStdin() : fs.readFileSync(flags['--admit-receipt'], 'utf8');
     } catch (err) {
       fail('USAGE', `cannot read receipt: ${err.message}`);
     }
