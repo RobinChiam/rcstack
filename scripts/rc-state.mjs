@@ -199,7 +199,8 @@ function realpathOrSelf(p) {
   const rest = [];
   for (;;) {
     try {
-      return path.join(fs.realpathSync(current), ...rest);
+      // `native`, because the other form looks a name up again after decoding it, which fails when it is not UTF-8.
+      return path.join(fs.realpathSync.native(current), ...rest);
     } catch {
       const parent = path.dirname(current);
       if (parent === current) return path.resolve(p);
@@ -226,8 +227,15 @@ function assertUsablePath(p, what) {
   }
 }
 
+/** The runtime directory as named and as it resolves: a plain link can lead to an unsupported name. */
+function assertUsableRuntime(runtimeDir) {
+  assertUsablePath(runtimeDir, 'runtime directory');
+  assertUsablePath(realpathOrSelf(runtimeDir), 'runtime directory');
+}
+
 /** Make sure the runtime directory is a local-only git repository of its own. */
 export function ensureRuntime(runtimeDir) {
+  assertUsableRuntime(runtimeDir);
   if (!hasShadowRepo(runtimeDir)) {
     fs.mkdirSync(runtimeDir, { recursive: true });
     const init = runGit(runtimeDir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
@@ -995,7 +1003,7 @@ function releaseLock(paths, token, staleMs) {
 
 function context(flags) {
   const runtimeDir = path.resolve(flags['--runtime-dir'] ?? path.join(os.homedir(), '.rcstack', 'runtime'));
-  assertUsablePath(runtimeDir, 'runtime directory');
+  assertUsableRuntime(runtimeDir);
   const id = repoIdentity(flags['--repo'] ?? process.cwd(), { branch: flags['--branch'], name: flags['--repo-name'] });
   if (isInside(realpathOrSelf(runtimeDir), realpathOrSelf(id.top))) {
     fail('RUNTIME_IN_REPO', 'the runtime directory is inside the target repository; task state never enters a target repo');

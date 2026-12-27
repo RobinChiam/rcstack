@@ -19,6 +19,9 @@ same for the runtime directory and refuses, with `UNSUPPORTED_PATH`, any reposit
 supplied or printed by git, that contains a control character or is not valid UTF-8. Node decodes such
 bytes to U+FFFD, which can name a neighbor, so a real U+FFFD in a name is refused as well.
 
+The runtime directory is judged both as named and as it resolves, in every command and in the exported
+`ensureRuntime`, before anything is created: a plain link can lead to an unsupported name.
+
 ## Non-Overlapping File Slices
 
 | Work | Files | Depends on | Capability |

@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
+import { ensureRuntime, parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
 import { sameModel } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
@@ -463,6 +463,43 @@ describe('init', () => {
     assert.deepEqual(fs.readdirSync(near('n\ufffd')).sort(), ['.git', 'README.md']);
     assert.equal(fs.existsSync(f.runtime), false);
     assert.equal(init({ ...f, runtime: near('plain r\u00fcntime') }).rev, 1, 'other characters are fine');
+  });
+
+  test('a runtime that resolves to an unsupported path is refused before anything is created in it', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    const targets = [near('bad\tdir')];
+    fs.mkdirSync(targets[0]);
+    fs.symlinkSync(targets[0], near('link-0'));
+    // Not every file system stores a name that is not UTF-8. A neighbor has the name as it decodes.
+    const bytes = Buffer.concat([Buffer.from(near('n')), Buffer.from([0xff])]);
+    try {
+      fs.mkdirSync(bytes);
+      fs.symlinkSync(bytes, near('link-1'));
+      fs.mkdirSync(near('n\ufffd'));
+      targets.push(bytes, near('n\ufffd'));
+      fs.symlinkSync(near('link-1'), near('link-2'));
+    } catch {
+      // only the control character is checked
+    }
+    const empty = () => { for (const dir of targets) assert.deepEqual(fs.readdirSync(dir), [], String(dir)); };
+    for (const link of ['link-0', 'link-1', 'link-2'].filter((name) => fs.lstatSync(near(name), { throwIfNoEntry: false }))) {
+      for (const runtime of [near(link), path.join(near(link), 'new', 'runtime')]) {
+        for (const command of [['init', ...START, 'g'], ['show'], ['reconcile'], ['transition', '--expected-rev', '1', '--next', 'x'], ['close', '--expected-rev', '1', '--abandon']]) {
+          const res = run({ ...f, runtime }, ...command);
+          assert.equal(res.status, 1, `${runtime}: ${command[0]}`);
+          assert.match(res.stderr, /^rc-state: UNSUPPORTED_PATH: the runtime directory contains /, `${runtime}: ${command[0]}`);
+        }
+        assert.throws(() => ensureRuntime(runtime), (err) => err instanceof StateError && err.code === 'UNSUPPORTED_PATH', runtime);
+        empty();
+      }
+    }
+    assert.throws(() => ensureRuntime(near('direct\tbad')), (err) => err.code === 'UNSUPPORTED_PATH');
+    assert.equal(fs.existsSync(near('direct\tbad')), false);
+    // A link to a supported name, and new directories below it, stay usable.
+    fs.mkdirSync(near('good r\u00fcntime'));
+    fs.symlinkSync(near('good r\u00fcntime'), near('link-good'));
+    for (const runtime of [near('link-good'), path.join(near('link-good'), 'new', 'runtime')]) assert.equal(init({ ...f, runtime }).rev, 1);
   });
 
   test('--repo selects the checkout git opens, not a sibling its collapsed path names', () => {
