@@ -1795,3 +1795,251 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** `adapters/install.sh` keeps all destination checks in one function. Preflight uses it to report every collision, and the real run calls it again immediately before the swap, where the first problem stops the install with the previous `dist` and metadata untouched and staging and lock removed. The window is narrowed, not closed: a destination changed between that second pass and the swap, or at any time after the swap, can still stop the install with the new `dist` live and the metadata, profiles, runtime or links not all updated. The checks before the later writes still protect the user's files there, except in the instant between such a check and its write, and running the installer again after removing the collision completes the install.
 - **Rejected Alternative:** Rolling the swap back when a later step fails, which would also have to undo profiles and links already written. Repeating only the checks that lacked a second pass, which lets the two lists drift apart.
 - **Guardrail:** `tests/install.test.mjs` plants each kind of collision during staging and expects one error and nothing but the planted entries; an upgrade keeps the same `dist` and metadata files with both swap methods. A collision after the swap stops the install and is repaired by running again, and harmless changes during staging do not stop it.
+
+## DEC-155 — Match model names through typographic hyphens and markup
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The model-name ban tries every pattern on the line as written and on a plain copy of it. In the copy, typographic hyphens and dashes (U+2010 to U+2015, U+2212) become `-`, soft hyphens and zero-width characters are removed, and whole runs of `*`, backticks, `~~` and emphasis underscores are removed. A dash or asterisk between spaces and an underscore inside a word stay, because they are punctuation or part of the word. The ban covers accidental spellings, not deliberate disguise: look-alike letters, character entities, HTML tags and links are out of scope.
+- **Rejected Alternative:** Removing only the marker character that touches a letter still passes a bold family name followed by its version. Matching only the plain copy would join underscore-separated names and lose spellings that are caught today.
+- **Guardrail:** `tests/verify.test.mjs` checks each hyphen, emphasis and zero-width spelling for built-in and profile-bound names, a repository copy with a pasted name, and ordinary marked-up prose that must pass.
+
+## DEC-156 — Check each reviewer against the bound builder
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every spelling bound to a builder capability is checked on its own. It must match exactly one `review_matrix` entry, and the effective primary, Tier 1 primary and fallback reviewers of that entry (an omitted fallback means `default_fallback`) must not match the bound model. This is in addition to the existing comparison of each reviewer with its matrix key. A profile that breaks either rule is invalid in `--profile` mode and in full validation, for legacy and consolidated files. A builder may still be the default fallback when its own entry names another fallback (DEC-024).
+- **Rejected Alternative:** Comparing reviewers only with the matrix key assumes that model matching is transitive, but two spellings can each match a third without matching each other. Picking the first of several matching entries would make the reviewer depend on file order.
+- **Guardrail:** `tests/verify.test.mjs` covers the three-spelling case in all four slots, a builder whose second spelling alone matches the reviewer, a builder that matches two entries, and the shipped profiles and default-fallback builder that must stay valid.
+
+## DEC-157 — Recognize a moved version in a one-word model name
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Two complete names denote the same model when they have the same words and the same ordered version numbers, also when there is only one word: `Zeta 9` and `9 Zeta` cannot review each other. This applies to every consumer of `sameModel`. Behind a provider prefix a moved version still needs two words, so a codename with a version stays a partial name of a longer catalog name, not another spelling of it, and the static reviewer lookup keeps asking for the full name (DEC-056).
+- **Rejected Alternative:** Keeping the two-word minimum lets one model review itself under a rearranged spelling. Dropping the minimum behind a prefix too would make a bare codename with a version equal to the full catalog name.
+- **Guardrail:** `tests/verify.test.mjs` checks moved, repunctuated and different versions in both argument orders, a bare codename, and a profile whose reviewer is the moved spelling of its builder. `tests/rc-cli.test.mjs` keeps partial names refused.
+
+## DEC-158 — Keep Tier 1 verification mandatory in every profile
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A profile whose Tier 1 sets `require_verify` to anything but `true` is invalid, in `--profile` mode and in full validation, for consolidated and legacy files. The message says to keep the flag on. A playbook satisfies the gate only when its workflow or exit gate uses `verify` as a whole word or names a script file called `verify`; part of another identifier does not count. `study/socratic-session` at its default Tier 1/A0 remains the only exemption (DEC-018, DEC-047) and needs no profile change.
+- **Rejected Alternative:** Trusting the profile flag lets a machine-local file add exemptions that DEC-018 reserves for one playbook. Substring matching accepts `verifyLater` as a verification step.
+- **Guardrail:** `tests/verify.test.mjs` disables the flag in a consolidated and a legacy profile, checks identifiers that contain the word against real instructions, and confirms the exemption ends above Tier 1.
+
+## DEC-159 — Fail verification when an owned path cannot be read
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Repository validation records every path a check tried to inspect and could not, for any reason other than absence, and fails one named check that lists each path and the system error. This covers file reads, directory listings and lookups below a directory that cannot be searched, including the repository root. A missing optional file still counts as absent. No extra path is opened: custom top-level entries stay uninspected, and an owned file whose content no check reads, such as an additional document, is not opened only to test its permissions.
+- **Rejected Alternative:** Treating every filesystem error as an empty list or a missing file skips the checks that depend on it and reports success. Probing the permissions of every file would read paths that validation has no reason to open.
+- **Guardrail:** `tests/verify.test.mjs` removes access from a malformed decisions log, the root, nested directories, a rule, a test file and `package.json`, and confirms that unreadable custom entries and a missing optional file still pass. Permissions are restored after each case.
+
+## DEC-160 — Match bound model names in linear time
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The matcher for a profile-bound name with its version moved or dropped treats everything between two words of the name as one run of separators and digits. It accepts exactly the same text as before, and its cost grows linearly with the length of a line.
+- **Rejected Alternative:** Limiting the length of a line or of a digit run would add a rule about ordinary text and leave the exponential pattern in place. A time limit around the scan would turn a slow line into an unexplained failure.
+- **Guardrail:** `tests/verify.test.mjs` scans long digit, separator, date and address runs with every shipped name in a child process with a generous limit, and compares the matcher with the earlier pattern on every gap of up to four characters from a seven-character alphabet.
+
+## DEC-161 — Require a usable object at the root of a schema file
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A schema file is usable only when it parses to a non-empty object that passes the keyword check. Null, booleans, numbers, strings, arrays and an empty object each fail the schema's own check with a reason, in full validation and in `--profile` mode. Checks that depend on the schema then report that it is unusable or are skipped, and the run fails. A boolean remains a valid schema inside another schema.
+- **Rejected Alternative:** Testing whether the parsed value is truthy confuses a null document with a missing one and silently omits the telemetry alignment checks.
+- **Guardrail:** `tests/verify.test.mjs` replaces both schema files with each invalid root, malformed JSON and an unsupported keyword, and expects a failed schema check, no pass label and no internal error.
+
+## DEC-162 — Validate schema keyword values and everything a reference reaches
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Amend DEC-007. A schema is refused when an assertion has a value of the wrong type (for example `uniqueItems` as text, a negative or fractional length, or a non-finite bound) and when a local `$ref` reaches anything that is not itself a schema this validator fully enforces, including the content of an annotation. Annotations nothing refers to stay inert. A `$ref` cycle that keeps judging the same value is refused; recursion through a property or an item is allowed.
+- **Rejected Alternative:** Checking only keyword names lets a mistyped rule do nothing. Refusing every reference into an annotation would reject valid schemas whose target can be checked.
+- **Guardrail:** `tests/verify.test.mjs` covers wrong and boundary values for each assertion, references into annotations directly and through other references, missing targets, four cycles and a recursive tree. Every script that uses `validateSchema()` gets the same refusal.
+
+## DEC-163 — Read imports as JavaScript separates them, and check real built-ins
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The import scan accepts any Unicode or escaped binding name and any string export name, and treats comments as separators between tokens, so no regex, string or template elsewhere in the file can hide a statement. A line continuation inside a string, CR LF included, is dropped before a specifier is judged. A `node:` specifier must name a built-in of the Node.js version that runs the check. The scan refuses `createRequire`, `getBuiltinModule`, `_load` and `import.meta.resolve` by name in `scripts/` and `tests/`, because it cannot follow what they load. As with a computed specifier, such a name in a comment must be reworded.
+- **Rejected Alternative:** Stripping comments first needs a tokenizer that knows regex literals, and guessing wrong hides the import. Accepting any `node:` label passes a script that cannot start. Refusing `node:module` entirely would forbid the built-in list this check uses.
+- **Guardrail:** `tests/verify.test.mjs` covers non-ASCII, escaped and string names, comments beside quotes and backticks in regex literals, invented built-ins and each refused loader, line continuations with all five line ends, and keeps ordinary comments, strings, `import.meta.url` and local imports valid.
+
+## DEC-164 — Keep relative imports inside `scripts/`
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Amend DEC-007, whose guardrail accepts any existing relative file. A script may import only `node:` built-ins and files inside `scripts/`; a test may also import files inside `tests/`. The normalized target decides, and any other target fails even when the file exists.
+- **Rejected Alternative:** Following imports into other directories would scan files the installer never copies, so the installed script would still fail to start.
+- **Guardrail:** `tests/verify.test.mjs` imports from `docs/`, `tests/`, `contracts/`, a custom directory and outside the checkout, statically and dynamically, and confirms that valid imports still pass.
+
+## DEC-165 — Require a root `package.json` to be a regular file
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A root `package.json` is optional, but if the entry exists it must be a regular file. A link, dangling or not, a directory, a pipe or a device fails without being opened. This reserves the entry type of one more name under the otherwise open root (DEC-015).
+- **Rejected Alternative:** Treating an unsafe entry as absent drops the dependency check while npm still follows the link. Following the link would read a file outside the checkout.
+- **Guardrail:** `tests/verify.test.mjs` links the same bytes that fail as a file, a harmless target and a missing one, tries a directory and a pipe, and confirms that no target content is reported and that other root links stay allowed.
+
+## DEC-166 — Judge every dependency manifest in the owned tree
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every `package.json` in the owned tree must be a regular file with valid JSON and no entry in `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies` or `workspaces`, and no `node_modules` entry may exist there. Any workspace fails because it can point into a custom directory that validation never reads. Nested paths that git ignores are skipped by default and judged with `--include-ignored`, which the installer uses; the root entries are always judged.
+- **Rejected Alternative:** Reading more fields of the root manifest misses a nested manifest without a root one. `overrides`, `bundleDependencies` and `imports` add no dependency by themselves, so refusing them would only add noise.
+- **Guardrail:** `tests/verify.test.mjs` covers a nested manifest with and without a root one, both workspace forms, each dependency field, nested `node_modules`, ignored paths, and harmless manifests that stay valid.
+
+## DEC-167 — Every decision field needs text of its own
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Each of the five fields of a decision entry must start a line, behind an optional list marker and emphasis, and must hold at least one letter or digit on that same line. Markup, punctuation and an HTML comment are not a value. When a field appears twice in one entry, every occurrence needs a value. The date must be the first thing after `Date:`.
+- **Rejected Alternative:** Accepting a value that starts on the next line would need a rule for where a field ends, and the next field could be read as the value. Accepting the label anywhere in the entry lets a mention inside another field stand in for a missing one.
+- **Guardrail:** `tests/verify.test.mjs` empties each field in five label forms with seven meaningless values, and keeps short, marked-up and non-Latin values valid.
+
+## DEC-168 — Required headings are compared one by one
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The level-2 headings of a skill, a playbook and the playbook template are compared with the required list entry by entry, by count, position and exact text. The failure message quotes each heading, so a heading that contains the old delimiter is visible as one heading. Headings of other levels are not compared.
+- **Rejected Alternative:** Joining both lists with a rarer delimiter keeps the same defect, because a Markdown heading may contain any delimiter.
+- **Guardrail:** `tests/verify.test.mjs` joins, swaps, removes and repeats required headings in a skill, a playbook and the template, and keeps a level-3 heading with the same text valid.
+
+## DEC-169 — A fenced example ends where Markdown ends it
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The section scan and the reference scan read a document through one function. A fenced block ends only at a bare fence of the same character, at least as long as the opening one and indented at most three spaces more; an example that is never closed runs to the end of the document. A line of backticks with another backtick after them is a code span, not a fence. The opening fence may have any indentation, as before, because a list item indents it.
+- **Rejected Alternative:** Toggling on every fence line shows the inside of a nested example as instructions. Reporting every unclosed fence would add a rule that no contract states; a required section behind one is already reported as missing.
+- **Guardrail:** `tests/verify.test.mjs` hides a heading and a path behind eight nested or unusual fences, with both line endings, checks unclosed examples and code spans that look like fences, and runs the full verifier on a skill with a nested example.
+
+## DEC-170 — A required section is a visible heading in one form
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** In a skill, a playbook and the playbook template, a required section is a `## ` heading at the start of its line, outside fenced code and HTML comments. A level-2 heading that is underlined, indented or inside a list item never satisfies the requirement and fails with its name and form. A comment that starts a line, up to the line with `-->`, holds no heading and is not section content, so a section with only a comment is empty. Paths named in a comment are still checked.
+- **Rejected Alternative:** Accepting the other forms as sections gives one contract several spellings that other tools search for as `## `. Removing every comment with one pattern would also remove text between comment markers shown in code.
+- **Guardrail:** `tests/verify.test.mjs` writes extra and required headings in each form in a skill and a playbook, hides them in comments, and keeps rules, tables, quotations, code and other heading levels valid.
+
+## DEC-171 — "./" in front of a reference changes nothing
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The reference scan drops a leading `./`, repeated or not, before it decides what a path in an inline code span refers to, so `./scripts/verify.mjs` is checked exactly like the bare spelling. Which text counts as a path does not change: only inline code spans outside fenced examples. A path that starts with `../`, a hidden name or a custom root is still not a reference.
+- **Rejected Alternative:** Resolving references against the directory of the document would change what every bare path means. Checking `../` paths would judge names outside the checkout.
+- **Guardrail:** `tests/verify.test.mjs` compares three `./` spellings with the bare one for eleven kinds of path, and runs the full verifier on a missing and an existing `./` reference.
+
+## DEC-172 — A line wrap does not hide a model name
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The model-name scan reads the lines of one paragraph together as well as one by one, so a pattern or bound name that wraps is found and reported at the line where it starts. A paragraph includes the wrapped lines of a list item and of a quotation, and wrapped text in an HTML comment counts too, because a model that loads the file reads it. Blank lines, list items, headings, rules and fences separate blocks, and lines of code are never joined.
+- **Rejected Alternative:** Treating every line break as a space would join list items, headings and code into names nobody wrote. Joining only neighbouring pairs of lines misses a name spread over three.
+- **Guardrail:** `tests/verify.test.mjs` wraps names in 22 ways and checks the reported line, keeps the words of 19 pairs of separate blocks valid, wraps a bound name in a rule, a skill and a playbook, and holds the time limit of DEC-160 on names repeated over 20,000 lines.
+
+## DEC-173 — A provider identifier in a profile is found wherever it is embedded
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Profile validation refuses a complete hyphenated UUID anywhere in a value or key, whatever stands before or after it. No boundary is required, because a prefix may end in "_", in another letter or in a hexadecimal digit, as in "node<uuid>". Partial identifiers and other hexadecimal text stay valid.
+- **Rejected Alternative:** A boundary on hexadecimal digits only accepts every prefix that ends in one of the letters a to f. A word boundary also accepts "_".
+- **Guardrail:** `tests/verify.test.mjs` embeds a synthetic UUID in 13 ways in a value, a nested sequence, a key and a nested key, and keeps 12 aliases, versions, dates and hexadecimal fragments valid.
+
+## DEC-174 — Only the ASCII space indents strict YAML
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The strict YAML subset refuses a line whose leading blanks include anything but the ASCII space, and names the character and the line. This covers mappings, sequences, comment lines and lines that only look empty. Blanks inside a value are not judged, so quoted non-ASCII content is unchanged. The rule holds for every script that uses the parser.
+- **Rejected Alternative:** Counting other blanks as indentation hides nesting that a reader cannot tell from two spaces. Skipping lines that hold only such blanks would leave one form of it silent.
+- **Guardrail:** `tests/verify.test.mjs` puts nine Unicode blanks at ten indentation boundaries and keeps them valid inside plain and quoted values and keys.
+
+## DEC-175 — Recursive globs match complete path segments
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A `**` segment matches every character a file name can hold, line terminators included, as `*` and `?` already did. A wildcard that is followed by another one in the same pattern takes its shortest match and is not tried again, so several wildcards no longer multiply the time. For every path git can report, the result is that of trying every split. A path with an empty segment ("a//b") is matched by `**` as well, which only widens the protected set.
+- **Rejected Alternative:** Capping the number of wildcards refuses valid patterns. A hand-written matcher instead of a RegExp would change the interface that the receipt script uses.
+- **Guardrail:** `tests/verify.test.mjs` matches names with four line terminators, compares 17 multi-wildcard globs with the plain translation on every path of up to seven characters over three letters, and matches 50,000-character paths in a child killed after 60 seconds.
+
+## DEC-176 — The verifier refuses arguments it would ignore
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `--schema` requires `--profile`, and cannot be combined with `--root`, which only selects the default schema. `-h` takes no value. An empty or blank path for `--root`, `--profile`, `--schema` or `--specs` is a usage error, and so is giving one of them twice. Each exits 1 without a verdict. Every combination in the usage text still works.
+- **Rejected Alternative:** Letting the last or the more specific argument win reports a pass for a path the caller did not get checked.
+- **Guardrail:** `tests/verify.test.mjs` runs 23 refused argument lists, each of which must print no verdict, and 12 documented ones.
+
+## DEC-177 — Check the input that the filesystem selects
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `--specs`, `--profile`, `--schema` and `--root` resolve everything up to the last `..` of their argument the way the filesystem walks it, so `link/../x` means `x` beside the link's target. What follows the last `..` keeps its links, so a linked specs directory is still refused. The spelling in the output changes only where the two readings select different directories. An argument whose part before `..` does not exist is refused with exit code 1 instead of being folded into another path.
+- **Rejected Alternative:** Folding `..` as text validates a file the caller did not select. Refusing every `..` after a link would reject paths that other tools open without trouble.
+- **Guardrail:** `tests/verify.test.mjs` runs all four options against an invalid selected input beside a valid folded one, and the reverse, with absolute and relative paths, and covers a missing directory, a final link and unchanged output for ordinary directories.
+
+## DEC-178 — A "?" in a path makes it a pattern, not a reference
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The reference scan reads `?` as part of a path and skips the path as it skips one with `*`, wherever the `?` stands, including at the end. These are the two wildcards that the profile globs know. A pattern below an uninstalled directory of `~/.rcstack/dist/` is still reported, as with `*`.
+- **Rejected Alternative:** Reading a final `?` as punctuation would cut `x.mj?` back to a name that does not exist. Treating brackets as wildcards would skip real paths in usage text such as `[scripts/verify.mjs]`.
+- **Guardrail:** `tests/verify.test.mjs` runs twelve patterns with `?` and with `*`, keeps literal paths beside a pattern checked, and passes the full verifier with a pattern in a skill.
+
+## DEC-179 — An ignored name excuses only one entry on disk
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A file name that is not valid UTF-8 is read with a replacement character, so two different names can look the same. An ignored path that contains that character is skipped only when each part of it names exactly one entry of its directory. Otherwise nothing under that name is skipped, and the ignored entry is judged together with the tracked one. All other names are handled as before.
+- **Rejected Alternative:** Reading every directory as raw bytes would change every path the verifier handles for a case that ordinary checkouts never have. Judging every ignored path with such a name would fail a checkout that has only the ignored file.
+- **Guardrail:** `tests/verify.test.mjs` puts a tracked and an ignored file, and a tracked and an ignored directory, under names that decode alike, in both directions, in a specs tree and in an owned directory, and keeps the ignored file alone skipped.
+
+## DEC-180 — The verifier prints names and arguments with visible escapes
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Everything `scripts/verify.mjs` prints goes through one helper that writes control characters, line and paragraph separators and bidirectional embeddings, overrides and isolates as JSON escapes. A line feed inside a check name or an argument is escaped; in an error message it stays a line break behind the indentation, because tool output has lines. The JSON of `--domain` parses to the same values. Tabs, joiners, direction marks and other scripts are printed as they are, as in DEC-102.
+- **Rejected Alternative:** Refusing control characters in the YAML parser covers profile values only, and changes what the state and receipt scripts can read. Escaping at each place that builds a message is easy to forget in the next one.
+- **Guardrail:** `tests/verify.test.mjs` puts carriage returns, escape sequences, C1 controls, separators and overrides in file names, a specs directory, a model name, a profile path and every path argument, and prints eight ordinary names unchanged.
+
+## DEC-181 — Text scans take time proportional to the text
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The import, heading and code-span scans and the plain scalar reader of the shared YAML parser run in linear time. The import scan fills one table per token kind from the end of the text and looks each keyword up in it; the grammar it accepts is unchanged. No size limit is added, so a large file is still judged in full.
+- **Rejected Alternative:** Refusing files above a fixed size, which bounds the delay but refuses valid files and leaves the scans quadratic below the limit. A bounded binding list in the import pattern would let a long enough list hide a load.
+- **Guardrail:** `tests/verify.test.mjs` runs nine repeated tokens through slice 1 with a real load behind each, and 200,000 repeated characters through the heading, reference and scalar scans, in children killed after 60 seconds. The change was compared with the previous scans on every repository file and on a million generated inputs, with no difference.
+
+## DEC-182 — Model names in a profile are printable ASCII, and identity errs towards the same model
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Profile validation refuses a model name with a character outside printable ASCII, naming the model and the character, as the receipt gate does at admission. Telemetry has no such refusal, so the shared comparison is conservative there: words of any script in front of a name are a provider, invisible characters are dropped, width and style variants are unified, a mark counts only with the letter before it, and an ASCII word with foreign or accented letters in place of some of its own, or in addition, is still that word. Two different names wholly in another script are different, and nothing is transliterated. ASCII names compare as before.
+- **Rejected Alternative:** Treating every difference outside ASCII as a different model, which let a prefix, a mark or a look-alike letter pass a model off as its own reviewer. Dropping every such character, as before, made all names in another script equal. A table of look-alike letters is never complete.
+- **Guardrail:** `tests/verify.test.mjs` disguises each of the eight shipped names at every position with prefixes, marks, invisible characters and look-alike, accented, wide and extra letters. Each must be the same model in both directions and be refused as reviewer by an A3 telemetry row, and a sample of them by a profile. Different shipped names stay different.
+
+## DEC-183 — The shipped profile covers every Tier 3 path of the repo law
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** From slice 2, full validation reads the paths in the "Tier 3 Paths" list of `AGENTS.md` and fails unless a `tier3_path_patterns` entry of `profiles/rcstack-main.yaml` matches each one. A missing, empty, fenced or commented-out list fails, and so does an item without a code span. A listed pattern must be an entry of the profile itself. `--profile` does not apply the rule, because that file may belong to another project. The shipped tree now has 71 checks.
+- **Rejected Alternative:** Hardcoding the five paths in the validator, which leaves a third list to keep in step. Applying the rule to every profile would refuse valid profiles of other projects.
+- **Guardrail:** `tests/verify.test.mjs` removes the five patterns together and one at a time, adds a path to `AGENTS.md` alone, hides the list in four ways, and validates a profile without these patterns through `--profile`.
+
+## DEC-184 — The verifier asks git about the named directory only
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The verifier drops nine variables that point git at another repository, index, object store or prefix, now including `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_CEILING_DIRECTORIES`, and configuration injected through `GIT_CONFIG_COUNT` with its keys and values or `GIT_CONFIG_PARAMETERS`. An excludes file named only there hides nothing. The repository's ignore files and the configuration files of the user and the system still count. A `safe.directory` passed that way is dropped too; git then refuses the repository, and every path is judged.
+- **Rejected Alternative:** Overriding `core.excludesFile` for the call would also drop the one the user configured, which is a documented source. Removing only the injected keys that name an excludes file misses an include that leads to one.
+- **Guardrail:** `tests/verify.test.mjs` sets the nine variables one at a time and together, records what git receives, injects an excludes file in three ways, and keeps the configured sources working.
+
+## DEC-185 — Hold every tier gate at its required level in every profile
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A profile is invalid when Tier 2 or Tier 3 sets any of the seven gate flags to anything but `true`, or when Tier 1 does so for `require_verify` (DEC-158). This adds `require_spec`, `require_review_map` and `log_telemetry` to the four gates already held. The rule covers consolidated and legacy files, in `--profile` mode and in full validation. Tier 0 has no required gate, and a profile may switch any gate on for a lower tier.
+- **Rejected Alternative:** Pinning exact values per tier would also refuse a stricter profile. Holding only the gates behind A2 and A3 evidence lets a machine-local file drop the spec, the Review Map or the telemetry row that the tier promises.
+- **Guardrail:** `tests/verify.test.mjs` lowers every required gate at every tier in both formats and raises every optional one, against a table written out in the test.
