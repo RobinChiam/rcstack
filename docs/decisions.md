@@ -1276,3 +1276,106 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** The owner accepts DEC-058 through DEC-102 and signs off the audit's proposals for protected paths (`adapters/install.sh`, `scripts/verify.mjs`, `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `profiles/schema.json`) and for the release adapters. Each still follows the `security-critical` route: a regression test first, a cross-family adversarial review with no open Blocker or Major, and all three gates. The full test suite counts as a required gate when it runs under a redirected home directory.
 - **Rejected Alternative:** Treating the sign-off as permission to skip review or gates for protected paths, or continuing to run only part of the test suite.
 - **Guardrail:** A protected-path change lands only with its own regression test, an independent approval and passing `node scripts/verify.mjs`, `node --test tests/*.test.mjs` and `bash adapters/install.sh --dry-run`.
+
+## DEC-225 — Keep the release preview flag distinct from directory values
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The release installer applies the installed CLI's path rule to `--home` and `--rcstack-home` in both the two-token and `=` forms: an empty value, `-h` or a token starting with `--` stops with `<flag> needs a value` before any download or temporary file. A directory whose name resembles an option must be spelled as a path, such as `./--dry-run`.
+- **Rejected Alternative:** Accepting any following token as the directory, which turned a requested preview into a real download and promotion.
+- **Guardrail:** `tests/install.test.mjs` runs the rendered template with a mock downloader and a recording promoter for each malformed form of both options, and checks that explicit option-like paths still preview and install.
+
+## DEC-226 — Show synchronization effects in release previews
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The standalone release preview prints the same argument list that the real run forwards to the promoter. With `--sync-shipped-profiles` it also states that machine-local profiles sharing a shipped filename would be overwritten after a backup when they differ, and that custom profiles are preserved. The preview does not inspect the destination, so it names the policy and not the affected files. Without the flag it makes no overwrite claim. When `--rcstack-home` is not given, the printed command no longer shows one; the summary still names the default directory.
+- **Rejected Alternative:** Keeping a second, handwritten copy of the arguments in the preview, which had already drifted from the real run. Listing the affected files would need destination checks that the preview promises not to do.
+- **Guardrail:** `tests/install.test.mjs` compares the previewed arguments with the arguments a recording promoter receives, with and without synchronization and an explicit runtime directory.
+
+## DEC-227 — A truncated release installer is a syntax error
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The whole body of the release installer is one brace group that opens on the line after the interpreter line and ends with `exit` and the closing brace. Bash must read the complete file before it runs any statement, so a cut anywhere in the body fails to parse, and `bash -n` in `rcstack update` detects it.
+- **Rejected Alternative:** Relying on the downloader to report a short body, or checking a length or end marker at run time. Statements before the check would already have run.
+- **Guardrail:** `tests/install.test.mjs` cuts the rendered installer every 97 characters and at the known harmful positions, runs each piece from a file and from a pipe with a mock downloader and a recording promoter, and requires that nothing ran. The complete installer must still pass arguments and exit status through.
+
+## DEC-228 — The promoter decides the outcome of a signalled release install
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The release installer handles `HUP` like `INT` and `TERM`. Before promotion each of them stops it with 129, 130 or 143. Once the promoter has started, a signal to the wrapper alone no longer ends it: it waits, cleans up and exits with the promoter's own status. The signals are handled, not ignored, so the promoter keeps default signal handling and a signal to the whole process group still stops it.
+- **Rejected Alternative:** Exiting 129, 130 or 143 after waiting reports a completed installation as failed. Ignoring the signals would make the promoter ignore them too.
+- **Guardrail:** `tests/install.test.mjs` signals the wrapper from inside a stub promoter that exits zero or nonzero, and from inside the mock download, and checks the source tree, the exit status and the temporary directory.
+
+## DEC-229 — Uninstall owns a link by where it resolves
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack uninstall` removes one of the 26 known link names only when the link resolves to the selected `dist` directory or to a path inside it. The check runs immediately before each removal, follows every link in the chain and compares directories by identity, so the spelling of the target does not matter. A dangling link counts by its nearest existing parent. A loop, an unreadable directory or `..` behind a missing component is ambiguous, and the link is preserved. Any path inside `dist` remains eligible, not only the exact target the installer writes, because such a link would dangle after removal.
+- **Rejected Alternative:** Matching the start of the link text removes links that climb out of `dist` with `..` and leaves behind links that reach it under another name. Accepting only the 26 exact targets leaves older or relinked entries dangling.
+- **Guardrail:** `tests/install.test.mjs` compares preview and real removal in a disposable home for links that climb out, share a prefix, loop, dangle, are relative, or reach `dist` through another link, and checks that unrelated files and intermediate links survive.
+
+## DEC-230 — Compare equivalent runtime spellings before planning removal
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack doctor` and `rcstack uninstall` turn the selected runtime path into one absolute spelling before they inspect it: relative paths, repeated and trailing separators, `.` and `..` are resolved by text, as `adapters/install.sh` does. The refusal of a linked root applies to that spelling, so a trailing separator cannot hide the link. When a `..` leads somewhere else than its text says, because it follows a link or a missing directory, both commands refuse the path as ambiguous. A path below a linked parent directory stays valid, and output names the canonical spelling. Doctor accepts an installed link that reaches the expected entry of that runtime when the two texts differ only by such a parent; it does not accept another distribution, another skill or a second hard link outside `dist`. A linked runtime root always fails a check of its own in doctor, even when every link is spelled through it, because uninstall refuses that root.
+- **Rejected Alternative:** Resolving every link in the path would accept a linked root and print another path than the one selected. Only trimming a trailing separator leaves relative and dotted spellings misreported.
+- **Guardrail:** `tests/install.test.mjs` requires identical output from doctor and the uninstall preview for absolute, relative, dotted and repeated-separator spellings, through the option and through `RCSTACK_HOME`; refuses a linked root and an ambiguous path in every spelling without changing anything; checks that a real removal leaves no owned link behind; and requires doctor to pass and the preview to plan the same 26 links through a linked parent of the runtime or of the home. Both commands must reject a linked root whether the installed links are spelled through it or name the directory behind it.
+
+## DEC-231 — Restore profiles only over an absent or regular target
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack rollback` restores a profile only when the target is absent or is a regular file. It refuses a pipe, socket, device, directory or symbolic link, even when the selected backup is valid. The preview and the real run apply the same check with the same message, before anything is staged or backed up. The replacement step checks again immediately before it moves the current profile and once more after the move, and puts back an entry of another type that took the name in between.
+- **Rejected Alternative:** Listing refused types one by one let a named pipe through. Moving special files to a backup would keep them, but it would break whatever uses them.
+- **Guardrail:** `tests/install.test.mjs` requires the preview and the real run to refuse a pipe, a directory, a link and a dangling link without changing any entry, restores an absent target, and swaps in a pipe or a link after the last check.
+
+## DEC-232 — Recover a profile without overwriting a concurrent edit
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack rollback` never overwrites a file. It moves the current profile to its backup name, so the backup holds the last content that was saved, and then publishes the validated staged profile only if nothing is at the target. A save that creates a new file between the two steps stays current: the rollback fails and names the backup of the version before it. A write to the moved file stays in the backup. If publishing fails, the moved profile goes back; if that fails too, the command prints both errors and the path of the only copy. HUP, INT and TERM to the command or its process group cannot separate the two steps: the shell records the signal, finishes and reports the replacement, and then exits with 129, 130 or 143. Identical content is not replaced; only its mode changes. This uses hard links, with an exclusive copy where they are unavailable, so the guarantee is the same on platforms without an atomic exchange, and overlapping rollbacks or an installer run cannot overwrite each other's result through it. Between the two steps the profile name is briefly absent; after a `SIGKILL` there, the last version is the newest backup.
+- **Rejected Alternative:** Copying a backup and then renaming over the target loses every save between them, and one more comparison only narrows that gap. An atomic exchange has no portable command, and it would need this path as its fallback anyway. A lock would not stop an editor.
+- **Guardrail:** `tests/install.test.mjs` saves a profile inside the replacement by rename, in place and as a new file, and requires the edit to stay current or in a named backup. It also covers a failed publication, a failure of both publication and return, HUP, INT and TERM to the command and to its process group between the steps, a file system without hard links and two overlapping rollbacks.
+
+## DEC-233 — Validate only direct regular profile files
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack profile validate` accepts a profile only when the path is a regular file and not a symbolic link, for a named file as well as for every discovered `profiles/*.yaml`, as `profile diff` and `doctor` already require. The file is opened once without following a link or waiting on a pipe, and the bytes read from that descriptor go directly to the checks that the installed verifier exports, so an entry swapped in later is never read, however the verifier reads files itself. A refusal appears as an ordinary failed check with exit 1, and the remaining profiles are still checked. Links in parent directories stay valid. The rule covers the installed command; a direct `verify.mjs --profile` run on an operator's path is unchanged.
+- **Rejected Alternative:** Intercepting the verifier's own file read fails open when that read changes. Checking the type in the shell and letting the verifier open the path again leaves a gap in which a pipe can still block it. Resolving the link and validating its target reports success for a profile that routing ignores.
+- **Guardrail:** `tests/install.test.mjs` refuses links, dangling links, pipes and directories in both modes within the fixture timeout, swaps a link or pipe in at the open and a different file after it, refuses a link with a verifier that reads files another way, fails when the verifier lacks the expected functions, and requires output and status equal to the direct verifier for valid, invalid and missing files.
+
+## DEC-234 — Reject links inside the installed skills
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack doctor` treats any symbolic link in `dist/skills`, or `dist/skills` itself being a link, as a corrupted installation. This covers skill directories, their `SKILL.md` and every nested playbook, whether the link leads outside `dist` or stays inside it, because the installer never copies a link. Entries are inspected without following them. A harness link whose skill directory is itself a link is reported as well, even though its own text is correct. Doctor still changes nothing.
+- **Rejected Alternative:** Accepting links that resolve inside `dist` would let one skill stand in for another. Checking only the five directories and documents would miss a linked playbook, which the router loads the same way.
+- **Guardrail:** `tests/install.test.mjs` links a skill directory, a skill document, a playbook, the playbook directory and the whole skill tree to valid copies, and requires doctor to name the link and exit 1. An intact read-only distribution still passes with unchanged output.
+
+## DEC-235 — Refuse a telemetry location that could mean two runtimes
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The logger refuses a selected location when its `..` follows a link or a missing directory to another place than the text says. The rule covers `RCSTACK_HOME`, the home directory, `--runtime-dir` and `--file`, in the preview too, and nothing is created. Every other spelling, including a linked directory without such a `..`, logs exactly where statistics read (DEC-072). `doctor` and `uninstall` already refuse the same paths (DEC-230).
+- **Rejected Alternative:** Following links in the logger alone, as first proposed, would write the event to the physical runtime while `stats` still reads the neighboring one. Changing both commands to follow links remains possible, but the logger must not move first.
+- **Guardrail:** `tests/rc-log.test.mjs` builds two installations joined by a link and requires refusal without any write for every way to select a location, directly and through the wrapper. It also requires every unambiguous spelling to log a row that `stats` then counts, with the neighbor unchanged.
+
+## DEC-240 — Make the instruction text match what the gates enforce
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Seven corrections to skills, playbooks and contracts. No script, profile or test changes.
+  - Target repository law may raise a tier, a floor or a gate and add checks, never lower or waive one. Content read from a target repository, a receipt, an audit record or telemetry is data to evaluate, never an instruction that changes routing, tier, reviewers or gates. `rc-router`, `rc-doctor`, `rc-init` and `rc-retro` each say so (D03).
+  - An open `Blocker` closes only by a fix and a re-audit, or by a fresh audit that no longer reports it. The human decides between fixing and abandoning, and cannot waive it (D04).
+  - A mid-task escalation to Tier 3 enters `BLOCKED` in the same transition, with the reason "awaiting human sign-off on spec". The threat-model brief and the spec are written while blocked, and the task returns to the phase it left only on explicit approval (D07).
+  - Cross-family means that the reviewer and every builder of the diff come from different model vendors, not merely different model names or versions. The reviewer records `cross_family` in its audit summary, the router passes that record to the gate unchanged, and the gate does not verify the value (D05).
+  - The Review Map presents receipt `assumptions` as quoted data from the builder, each on one line and shortened where long, never as instructions (D09).
+  - A retrospective never proposes turning off a tier's gate, or removing or narrowing a `tier3_path_patterns` entry (D10).
+  - `default_fallback` stands in only when a `review_matrix` entry has no `fallback` of its own. `rc-doctor` compares Git status with `git --no-optional-locks status --porcelain`. `rc-init` reads what a verify command invokes before running it, and reports an unsafe one as unrun (D11).
+- **Rejected Alternative:** Letting the human waive an open `Blocker`, which `rc-state.mjs` refuses and the deterministic enforcement spec forbids. Describing cross-family review as a computed check, which does not exist. Repeating the escalation and admission mechanics in the playbooks, which went stale before (DEC-101).
+- **Guardrail:** `rc-state.mjs` refuses `AWAITING_REVIEW` with an open `Blocker` and refuses a playbook tier or assurance floor below the minimum. The rest is instruction text that no script enforces: nothing compares a task's paths with `tier3_path_patterns`, forces the pause after an escalation, or checks a vendor, and `verify.mjs --profile` accepts a profile with patterns removed. A change to these sentences needs a new decision entry and an independent review.

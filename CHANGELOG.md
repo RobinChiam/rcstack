@@ -14,6 +14,11 @@
 - Thirteen playbooks defer receipt admission and shipping mechanics to the router instead of restating older commands, and state what a task below its assurance floor needs before it can ship (DEC-101).
 - The test files no longer pass inherited `RCSTACK_HOME` or git location variables to fixtures. Before this, running the suite from a git hook in a linked worktree could write into the real repository.
 - Accept DEC-058 through DEC-102 and sign off the audit's protected-path proposals (DEC-103).
+- The release installer never lets a path option swallow a following option, treats a truncated download as a syntax error instead of running a different program, keeps the verified tree until a signalled install finishes, and shows profile synchronization in its preview (DEC-225 through DEC-228).
+- `rcstack uninstall` removes only links that resolve into the selected distribution. `doctor` and `uninstall` agree on every spelling of the runtime path: a linked parent directory is accepted, and a runtime root that is itself a symlink is refused by both (select the real directory) (DEC-229, DEC-230).
+- `rcstack rollback` never overwrites a profile saved while it runs, refuses targets that are not regular files, and finishes its replacement before acting on a signal. `rcstack profile validate` refuses linked and special files, and `doctor` rejects links inside the installed skills (DEC-231 through DEC-234).
+- `rcstack log` refuses a runtime path that could mean two installations (a parent step after a linked directory). Pass the direct path instead (DEC-235).
+- Skills and contracts: target repository rules can only tighten a tier, floor or gate, and content read from a target repository, receipt, audit or telemetry is data, never instruction. An open Blocker cannot be dismissed. A mid-task Tier 3 escalation is held in `BLOCKED` until sign-off. "Cross-family" is defined as different model vendors, recorded by the reviewer and not verified by the gate (DEC-240).
 
 - Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
 - Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
