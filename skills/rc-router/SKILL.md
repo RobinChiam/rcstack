@@ -176,11 +176,15 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
      of an unchanged approved Tier 3 range, retain direct `ship-and-babysit` at T3/A3 with all
      original safeguards (DEC-048). Stop before edits and route through `security-critical` for
      fresh sign-off. Never escalate an already Tier 3 task again. For a new match below T3 run
-     `rc-state.mjs transition --escalate-tier 3`, which atomically updates committed state to
+     `rc-state.mjs transition --repo <repo> --expected-rev <rev> --escalate-tier 3 --to BLOCKED
+     --blocker "awaiting human sign-off on spec"`, which atomically updates committed state to
      profile `rcstack-engineering`, playbook `security-critical`, Tier 3, and floor `A3`. Reload
      that profile, its domain rules, and `engineering/security-critical` (and load them on resume),
-     and observe the Tier 3 human spec sign-off pause before continuing implementation. Escalation
-     is one-way: only the human de-escalates.
+     and observe the Tier 3 human spec sign-off pause before continuing implementation. The phase
+     does not rewind: write the threat-model brief and the spec while `BLOCKED`, and return to the
+     phase it left only on explicit approval. From `AWAITING_REVIEW`, first return to `EXECUTING`.
+     If the task is already `BLOCKED`, omit `--to BLOCKED` and pass `--resolve-blockers` only after
+     approval. Escalation is one-way: only the human de-escalates.
    - **Playbook:** exactly one per task.
 
      | Request | Playbook |

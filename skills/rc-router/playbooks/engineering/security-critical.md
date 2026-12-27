@@ -36,8 +36,9 @@ The auto-escalated track for auth, sandboxing, containers, symlinks, infrastruct
 
 ## Workflow Phases
 
-1. **TRIAGE** — state is open at Tier 3, either from `rc-state.mjs init` or from
-   `rc-state.mjs transition --escalate-tier 3`. List every Tier 3 path in scope and the trust
+1. **TRIAGE** — state is open at Tier 3, either from `rc-state.mjs init` or from the router's
+   **Tier 3 auto-escalation** step, which holds the task in `BLOCKED` while the work of steps 1-3
+   is done and until sign-off. List every Tier 3 path in scope and the trust
    boundary each one protects.
 2. **RESEARCHING** — `systems_research` writes `contracts/research-brief.md`: current behavior
    cited by `file:line`, the threat model (who controls which input), existing guardrails and
@@ -65,7 +66,8 @@ The auto-escalated track for auth, sandboxing, containers, symlinks, infrastruct
 
 ## Exit Gate & Definition of Done
 
-- Human sign-off on the spec was given before `EXECUTING` began.
+- Human sign-off on the spec was given before `EXECUTING` began, or before it resumed after a
+  mid-task escalation.
 - The canonical verify command exits `0`, and `mechanical`, `behavioral`, and `hardened` all passed.
 - Every receipt was `ADMITTED` by `rc-receipt.mjs`; the integrated receipt is tagged `A3`.
 - A cross-family reviewer that is not the builder audited in a fresh context; `0` open
