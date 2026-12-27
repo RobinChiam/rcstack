@@ -87,6 +87,18 @@ function install(home, args = [], { script = path.join(ROOT, 'adapters/install.s
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, out: `${res.stdout}\n${res.stderr}` };
 }
 
+/** Environment whose `cp` runs a shell snippet once, on the first copy an install makes into staging. */
+function shimDuringStaging(snippet) {
+  const bin = freshDir('shim');
+  const real = spawnSync('bash', ['-c', 'command -v cp'], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
+  const once = path.join(bin, 'done');
+  fs.writeFileSync(path.join(bin, 'cp'), `#!/usr/bin/env bash
+if [ ! -e '${once}' ]; then : >'${once}'; ${snippet}; fi
+exec '${real}' "$@"
+`, { mode: 0o755 });
+  return { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+}
+
 /** Every entry under dir with its type (and link target), for before/after comparison. */
 function snapshot(dir) {
   const out = [];
@@ -1684,6 +1696,60 @@ describe('refusals', () => {
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /dist is a symbolic link; refusing to replace it/);
     assert.deepEqual(snapshot(home), before);
+  });
+
+  test('refuses a dist directory that rcstack did not create, in dry-run and for real', () => {
+    for (const [label, make] of [
+      ['a web project build', (dist) => {
+        fs.mkdirSync(path.join(dist, 'assets'), { recursive: true });
+        fs.writeFileSync(path.join(dist, 'index.html'), 'mine\n');
+      }],
+      ['a single hidden file', (dist) => {
+        fs.mkdirSync(dist, { recursive: true });
+        fs.writeFileSync(path.join(dist, '.keep'), '');
+      }],
+      ['a marker that is only a symbolic link', (dist) => {
+        fs.mkdirSync(path.join(dist, 'skills', 'rc-router'), { recursive: true });
+        fs.symlinkSync(path.join(ROOT, 'skills/rc-router/SKILL.md'), path.join(dist, 'skills/rc-router/SKILL.md'));
+      }],
+    ]) {
+      const home = freshHome();
+      const project = freshDir('project');
+      make(path.join(project, 'dist'));
+      const before = snapshot(project);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, ['--rcstack-home', project, ...args]);
+        assert.equal(res.status, 1, `${label} ${args.join(' ')}\n${res.out}`);
+        assert.match(res.stderr, /COLLISION: .*\/dist exists but is not an rcstack distribution .*move it aside or choose another --rcstack-home/, label);
+        assert.deepEqual(snapshot(project), before, `${label}: nothing changed`);
+        assert.deepEqual(snapshot(home), [], label);
+      }
+    }
+  });
+
+  test('still replaces an empty dist, and an rcstack dist whose metadata was never written', () => {
+    const home = freshHome();
+    const rc = path.join(home, '.rcstack');
+    fs.mkdirSync(path.join(rc, 'dist'), { recursive: true });
+    const first = install(home);
+    assert.equal(first.status, 0, first.out);
+    // The state a crash between the swap and the metadata write leaves: a re-run must repair it.
+    fs.rmSync(path.join(rc, 'install-meta.json'));
+    const preview = install(home, ['--dry-run']);
+    assert.equal(preview.status, 0, preview.out);
+    const repaired = install(home);
+    assert.equal(repaired.status, 0, repaired.out);
+    assert.ok(fs.existsSync(path.join(rc, 'install-meta.json')));
+    assertLinks(home);
+  });
+
+  test('refuses a foreign dist that appears while the new one is being staged', () => {
+    const home = freshHome();
+    const dist = path.join(home, '.rcstack', 'dist');
+    const res = install(home, [], { env: shimDuringStaging(`mkdir -p '${dist}'; echo mine >'${dist}/index.html'`) });
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.stderr, /error: .*\/dist exists but is not an rcstack distribution/);
+    assert.deepEqual(snapshot(path.join(home, '.rcstack')), ['dist/', 'dist/index.html [5]'], 'no staging directory, lock or metadata is left');
   });
 
   test('treats a dangling symlink in a parent path as a collision, in dry-run and for real', () => {

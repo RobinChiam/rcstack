@@ -195,8 +195,23 @@ collide() {
   say "COLLISION: $1" >&2
   collisions=$((collisions + 1))
 }
-[ ! -L "$DIST" ] || collide "$DIST is a symbolic link; refusing to replace it"
-for dir in "$RC_HOME" "$DIST" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do
+# The swap deletes the previous dist, so it may only replace an empty directory or a tree this
+# installer made. The marker is inside the tree, not install-meta.json: that file is written after the
+# swap, and a run that crashed between the two must stay repairable by running again.
+# $1 reports a problem: collide in preflight, die right before the swap.
+check_dist() {
+  local entries marker="$DIST/skills/rc-router/SKILL.md"
+  if [ -L "$DIST" ]; then
+    "$1" "$DIST is a symbolic link; refusing to replace it"
+  elif [ ! -d "$DIST" ]; then
+    if present "$DIST"; then "$1" "$DIST exists and is not a directory"; fi
+  elif [ -L "$marker" ] || [ ! -f "$marker" ]; then
+    entries="$(find "$DIST/." ! -name . -prune -print 2>/dev/null)" || entries="unreadable"
+    [ -z "$entries" ] || "$1" "$DIST exists but is not an rcstack distribution (it has no skills/rc-router/SKILL.md); move it aside or choose another --rcstack-home"
+  fi
+}
+check_dist collide
+for dir in "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do
   if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory"; fi
 done
 meta="$RC_HOME/install-meta.json"
@@ -328,6 +343,7 @@ fi
 # ---------------------------------------------------------------------------- 2. swap
 say "$DO atomically swap staging into $DIST"
 if [ "$DRY_RUN" -eq 0 ]; then
+  check_dist die
   if [ ! -e "$DIST" ]; then
     mv "$STAGE" "$DIST"
     STAGE=""
