@@ -7,7 +7,7 @@
  *
  * Validates one event against contracts/telemetry-event.schema.json, applies the cross-field rules
  * JSON Schema cannot express (no self-review, no unaudited A2/A3), and appends one compact line to
- * <runtime-dir>/telemetry.jsonl (default ~/.rcstack/runtime).
+ * <runtime-dir>/telemetry.jsonl (default $RCSTACK_HOME/runtime when nonempty, else ~/.rcstack/runtime).
  *
  * Prints one JSON object. Exit status: 0 appended (or valid under --dry-run), 1 rejected.
  * Zero dependencies: Node.js >= 20 built-ins only.
@@ -18,24 +18,64 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { validateSchema, sameModel, PLAYBOOKS, ASSURANCE_LEVELS, ANY_OF_MISMATCH } from './verify.mjs';
+import { checkSchemaKeywords, validateSchema, sameModel, normalizeModelName, PLAYBOOKS, ASSURANCE_LEVELS, ANY_OF_MISMATCH, TELEMETRY_REQUIRED_FIELDS } from './verify.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_SCHEMA = path.join(HERE, '..', 'contracts', 'telemetry-event.schema.json');
+
+let contract;
+function shippedContract() {
+  if (!contract) {
+    const schema = JSON.parse(fs.readFileSync(DEFAULT_SCHEMA, 'utf8'));
+    checkSchemaKeywords(schema);
+    contract = schema;
+  }
+  return contract;
+}
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
 // Harness effort suffixes do not create extra consensus seats or independent reviewers (DEC-037).
+// Every recognized trailing marker is removed; an empty result is no identity at all (DEC-071).
 const CONSENSUS_EFFORT_MARKERS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
 function consensusModelIdentity(name) {
   const tokens = String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
-  while (tokens.length > 1 && CONSENSUS_EFFORT_MARKERS.has(tokens.at(-1))) tokens.pop();
+  while (tokens.length > 0 && CONSENSUS_EFFORT_MARKERS.has(tokens.at(-1))) tokens.pop();
   return tokens.join(' ');
 }
 function sameConsensusModel(a, b) {
-  return sameModel(consensusModelIdentity(a), consensusModelIdentity(b));
+  const x = consensusModelIdentity(a);
+  const y = consensusModelIdentity(b);
+  if (!x || !y || !sameModel(x, y)) return false;
+  // Preserve matches based on provider prefixes or version movement. Only the flattened
+  // spelling can hide two different explicit component boundaries (DEC-073).
+  if (normalizeModelName(x) !== normalizeModelName(y)) return true;
+  // Both spellings have the same letters and digits. Align by digit offsets, not array
+  // index: a compact snapshot can absorb a neighboring version without moving later runs.
+  const components = label => {
+    const spaced = label.replace(/\b(?:\d{4} \d{2} \d{2}|\d{8})\b/g,
+      stamp => '#' + stamp.replaceAll(' ', '') + '#');
+    const explicit = new Map();
+    let offset = 0;
+    for (const run of spaced.match(/\d+(?: \d+)*/g) ?? []) {
+      const end = offset + run.replaceAll(' ', '').length;
+      if (run.includes(' ')) explicit.set(`${offset}-${end}`, run);
+      offset = end;
+    }
+    return explicit;
+  };
+  const right = components(y);
+  for (const [span, run] of components(x)) {
+    if (right.has(span) && right.get(span) !== run) return false;
+  }
+  return true;
+}
+
+/** The declared-identity comparison this appender applies to an event of the given playbook. */
+export function modelComparator(playbook) {
+  return playbook === 'consensus' ? sameConsensusModel : sameModel;
 }
 
 /** Count models using the active playbook's declared-identity comparison. */
@@ -58,7 +98,7 @@ function independentlyReviewed(event, compare = sameModel) {
 /** Cross-field rules. Call only on a schema-valid event. */
 export function semanticErrors(event) {
   const errors = [];
-  const compare = event.playbook === 'consensus' ? sameConsensusModel : sameModel;
+  const compare = modelComparator(event.playbook);
   for (const field of ['builders', 'reviewers']) {
     const list = event[field];
     const twin = list.find((name, i) => list.slice(0, i).some((other) => compare(other, name)));
@@ -92,7 +132,13 @@ export function semanticErrors(event) {
   // or blind rounds. A below-minimum participant attempt is incomplete and must not be logged as
   // a completed consensus run; degraded single-harness runs keep the zero-reviewer / <=A1 cap.
   if (event.playbook === 'consensus') {
-    const distinctBuilders = distinctModelCount(event.builders, compare);
+    for (const field of ['builders', 'reviewers']) {
+      for (const name of event[field]) {
+        if (consensusModelIdentity(name) === '') errors.push(`consensus ${field} entry "${name}" has no model identity after removing effort markers`);
+      }
+    }
+    const named = event.builders.filter((name) => consensusModelIdentity(name) !== '');
+    const distinctBuilders = distinctModelCount(named, compare);
     if (distinctBuilders < 3) {
       errors.push(`consensus requires at least 3 identity-distinct contributors in builders (got ${distinctBuilders})`);
     }
@@ -116,6 +162,12 @@ export function semanticErrors(event) {
     } else if (!independentlyReviewed(event, compare)) {
       errors.push(`achieved_assurance ${event.achieved_assurance} requires an independent audit: every builder needs a reviewer other than itself`);
     }
+  }
+
+  // Branch labels may nest with "/", but never name an absolute POSIX, Windows drive-rooted or
+  // network location from any machine. The diagnostic never echoes the supplied path (DEC-074).
+  if (/^(?:[\\/]|[A-Za-z]:[\\/])/.test(event.branch)) {
+    errors.push('branch must be a branch name, not an absolute filesystem path');
   }
 
   if (event.escalated_from_tier !== null && event.escalated_from_tier >= event.risk_tier) {
@@ -144,10 +196,13 @@ export function semanticErrors(event) {
 }
 
 /** Schema errors, then (only when the shape is valid) cross-field errors. */
-export function validateEvent(event, schema) {
+export function validateEvent(event, schema = shippedContract()) {
   if (!isPlainObject(event)) return ['$: the telemetry payload must be a JSON object'];
-  const errors = validateSchema(event, schema);
-  if (errors.length === 0) return semanticErrors(event);
+  // Extra constraints cannot replace the event contract or mask its specific diagnostics.
+  const canonical = shippedContract();
+  const extra = schema === canonical ? [] : validateSchema(event, schema);
+  const errors = validateSchema(event, canonical);
+  if (errors.length === 0) return extra.length ? extra : semanticErrors(event);
   // If every property passed shape/type checks and only a root cross-field rule failed,
   // return the specific semantic errors instead of a generic shape mismatch.
   if (errors.length === 1 && errors[0] === `$: ${ANY_OF_MISMATCH}`) {
@@ -160,40 +215,45 @@ export function validateEvent(event, schema) {
 /** Append one line. Refuses to follow a symlink, and repairs a missing trailing newline first. */
 export function appendLine(file, line) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  let prefix = '';
+  // Reject known non-regular entries before opening. Check the descriptor again after open.
   try {
-    const st = fs.lstatSync(file);
-    if (!st.isFile()) throw new Error(`${file} is not a regular file`);
-    if (st.size > 0) {
-      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      try {
-        const last = Buffer.alloc(1);
-        fs.readSync(fd, last, 0, 1, st.size - 1);
-        if (last[0] !== 0x0a) prefix = '\n';
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
+    if (!fs.lstatSync(file).isFile()) throw new Error(`${file} is not a regular file`);
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
-  const data = `${prefix}${line}\n`;
-  const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW;
+  // One descriptor serves the separator decision and the append, so a log renamed into place
+  // between them cannot pair one file's last byte with another file's contents (DEC-069).
+  // O_NONBLOCK keeps a pipe swapped in after the check from blocking the open; fstat rejects it.
+  const flags = fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
   const fd = fs.openSync(file, flags, 0o600);
   try {
-    fs.writeSync(fd, data);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Error(`${file} is not a regular file`);
+    let prefix = '';
+    if (st.size > 0) {
+      const last = Buffer.alloc(1);
+      if (fs.readSync(fd, last, 0, 1, st.size - 1) !== 1) throw new Error('telemetry log changed while reading its tail');
+      if (last[0] !== 0x0a) prefix = '\n';
+    }
+    // Count UTF-8 bytes, not characters, including any repaired separator (DEC-068).
+    const data = Buffer.from(`${prefix}${line}\n`, 'utf8');
+    const written = fs.writeSync(fd, data);
+    // Truncation after a short write could erase a concurrent writer's bytes.
+    if (written !== data.length) {
+      throw new Error(`short write: ${written} of ${data.length} bytes appended. Partial bytes were left in place.`);
+    }
+    return data.length;
   } finally {
     fs.closeSync(fd);
   }
-  return Buffer.byteLength(data);
 }
 
 const USAGE = `Usage: node scripts/rc-log.mjs [--json '<payload>'] [--runtime-dir <dir>] [--file <path>] [--schema <path>] [--dry-run]
 
   --json         telemetry event as a JSON object (default: read it from stdin)
-  --runtime-dir  directory holding telemetry.jsonl (default: ~/.rcstack/runtime)
+  --runtime-dir  directory holding telemetry.jsonl (default: $RCSTACK_HOME/runtime, else ~/.rcstack/runtime)
   --file         append to this file instead of <runtime-dir>/telemetry.jsonl
-  --schema       event schema (default: contracts/telemetry-event.schema.json next to this script)
+  --schema       additional event constraints (the shipped telemetry contract always applies)
   --dry-run      validate and print the line without writing anything
 Prints a JSON result. Exit status: 0 appended or valid, 1 rejected.`;
 
@@ -208,11 +268,18 @@ export function main(argv) {
     const arg = argv[i];
     const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
     const flag = eq === -1 ? arg : arg.slice(0, eq);
+    // A value is never empty, and a separate value never starts with "--" (DEC-067): otherwise a
+    // missing argument could swallow --dry-run, or an empty one could resolve to the working directory.
     const value = () => {
-      if (eq !== -1) return arg.slice(eq + 1);
-      i += 1;
-      if (i >= argv.length) throw new Error(`${flag} needs a value`);
-      return argv[i];
+      let v;
+      if (eq !== -1) v = arg.slice(eq + 1);
+      else {
+        i += 1;
+        if (i >= argv.length || argv[i].startsWith('--')) throw new Error(`${flag} needs a value`);
+        v = argv[i];
+      }
+      if (v === '') throw new Error(`${flag} needs a nonempty value`);
+      return v;
     };
     try {
       if ((flag === '--help' || flag === '--dry-run') && eq !== -1) throw new Error(`${flag} takes no value`);
@@ -233,9 +300,17 @@ export function main(argv) {
 
   let schema;
   try {
-    schema = JSON.parse(fs.readFileSync(opts.schema, 'utf8'));
+    schema = shippedContract();
   } catch (err) {
-    return reject([`cannot load schema ${opts.schema}: ${err.message}`]);
+    return reject([`cannot load schema ${DEFAULT_SCHEMA}: ${err.message}`]);
+  }
+  if (opts.schema !== DEFAULT_SCHEMA) {
+    try {
+      const file = fs.realpathSync.native(opts.schema);
+      if (file !== fs.realpathSync.native(DEFAULT_SCHEMA)) schema = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (err) {
+      return reject([`cannot load schema ${opts.schema}: ${err.message}`]);
+    }
   }
 
   let event;
@@ -253,11 +328,20 @@ export function main(argv) {
   }
   if (errors.length > 0) return reject(errors);
 
-  // Canonical key order (the schema's `required` list) keeps rows diffable.
+  // The canonical field list fixes the stored shape and order, whatever the schema layout (DEC-070).
   const ordered = {};
-  for (const key of schema.required) ordered[key] = event[key];
+  for (const key of TELEMETRY_REQUIRED_FIELDS) ordered[key] = event[key];
   const line = JSON.stringify(ordered);
-  const file = path.resolve(opts.file ?? path.join(opts.runtimeDir ?? path.join(os.homedir(), '.rcstack', 'runtime'), 'telemetry.jsonl'));
+  // Explicit flags win; otherwise a nonempty RCSTACK_HOME selects the runtime that stats reads (DEC-072).
+  let runtimeDir = opts.runtimeDir;
+  if (opts.file === null && runtimeDir === null) {
+    const override = process.env.RCSTACK_HOME;
+    if (override) {
+      if (/[\r\n]/.test(override)) return reject(['RCSTACK_HOME must not contain a newline']);
+      runtimeDir = path.join(override, 'runtime');
+    } else runtimeDir = path.join(os.homedir(), '.rcstack', 'runtime');
+  }
+  const file = path.resolve(opts.file ?? path.join(runtimeDir, 'telemetry.jsonl'));
 
   if (opts.dryRun) {
     console.log(JSON.stringify({ status: 'DRY_RUN', file, line }, null, 2));

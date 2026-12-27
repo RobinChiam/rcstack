@@ -2,11 +2,11 @@
 /**
  * scripts/rc-cli.mjs — structured zero-dependency subcommands for the `rcstack` CLI (v0.3.1):
  *   route <playbook>     static profile & playbook routing projection
- *   who-reviews <model>  review_matrix lookup with sameModel identity matching
+ *   who-reviews <model>  review_matrix lookup with effort-normalized identity matching
  *   stats                telemetry.jsonl summary (excluding degraded runs from reviewer metrics)
  *   gate                 non-interactive pre-push / CI assurance gate
  *
- * Node.js >=20 ESM built-ins + ./verify.mjs only (zero npm dependencies).
+ * Node.js >=20 ESM built-ins and local scripts only (zero npm dependencies).
  */
 
 import fs from 'node:fs';
@@ -22,12 +22,17 @@ import {
   checkProfileText,
   sameModel,
   isGateExempt,
+  validateSchema,
+  ANY_OF_MISMATCH,
 } from './verify.mjs';
+import { sameContributor, contributorConflict } from './rc-receipt.mjs';
+import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, modelComparator } from './rc-log.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSURANCE_RANK = Object.freeze({ A0: 0, A1: 1, A2: 2, A3: 3 });
 const DOMAINS = Object.freeze(['engineering', 'study', 'research']);
 const MAIN_PROFILE = 'rcstack-main.yaml';
+const EFFORT_MARKERS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
 
 const USAGE = `Usage: node scripts/rc-cli.mjs <route|who-reviews|stats|gate> [options]
 
@@ -47,11 +52,28 @@ function fail(message, asJson = false) {
 
 function resolvePaths(opts) {
   const homeDir = opts.home ?? process.env.HOME ?? os.homedir();
-  const rcHome = opts.rcstackHome ?? process.env.RCSTACK_HOME ?? path.join(homeDir, '.rcstack');
+  const rcHome = opts.rcstackHome ?? (process.env.RCSTACK_HOME || path.join(homeDir, '.rcstack'));
   if (`${homeDir}${rcHome}`.includes('\n')) throw new Error('paths must not contain a newline');
   const distDir = path.join(rcHome, 'dist');
   const runtimeDir = opts.runtimeDir ?? path.join(rcHome, 'runtime');
   return { homeDir, rcHome, distDir, runtimeDir };
+}
+
+// DEC-087 / DEC-090: read only a regular file, without following a final link or waiting on a
+// writer, and only the entry that was inspected before opening.
+function readRegularFile(file, label, leaf = fs.lstatSync(file)) {
+  if (!leaf.isFile()) throw new Error(`${label} path is not a regular file: ${file}`);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile()) throw new Error(`${label} path is not a regular file: ${file}`);
+    if (opened.dev !== leaf.dev || opened.ino !== leaf.ino) {
+      throw new Error(`${label} file changed during open: ${file}`);
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function loadSchema(distDir) {
@@ -62,7 +84,7 @@ function loadSchema(distDir) {
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate) && !fs.lstatSync(candidate).isSymbolicLink()) {
-      return JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      return JSON.parse(readRegularFile(candidate, 'profile schema'));
     }
   }
   throw new Error(`profile schema.json not found under ${distDir}`);
@@ -89,7 +111,7 @@ function loadEffectiveProfile(rcHome, distDir, domain) {
     throw new Error(`no routing profile found in ${path.join(rcHome, 'profiles')} or ${shippedDefault}`);
   }
 
-  const text = fs.readFileSync(sourcePath, 'utf8');
+  const text = readRegularFile(sourcePath, 'routing profile');
   const docRes = checkProfileDocument(text, schema);
   if (docRes.errors.length === 0 && docRes.profiles[`rcstack-${domain}`]) {
     return { profile: docRes.profiles[`rcstack-${domain}`], sourcePath, sourceKind };
@@ -108,43 +130,68 @@ function parseFrontmatter(markdown) {
   return parseYaml(match[1]);
 }
 
+// DEC-064: static lookups compare identities after removing recognized effort labels, require a
+// unique matrix row and reject every reviewer option (primary, tier1_primary, effective or
+// default fallback) that conflicts with the supplied builder or its matched row.
 function resolveReviewerFor(profile, builderModel, tier) {
-  const caps = profile.capabilities ?? {};
-  for (const [cap, binding] of Object.entries(caps)) {
-    if (binding?.exclusive === true && typeof binding.model === 'string' && sameModel(binding.model, builderModel)) {
-      return { error: `"${builderModel}" is bound to exclusive capability "${cap}" and cannot build or be reviewed` };
+  // Retain exact catalog matches even when a label contains only numbers or effort words.
+  // DEC-095: also compare each recognized trailing effort variant of the supplied name with the
+  // complete catalog label, so an extra suffix cannot detach a numeric or effort-only label.
+  const effortMatch = (label, name) => {
+    const tokens = String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
+    while (tokens.length > 1 && EFFORT_MARKERS.has(tokens.at(-1))) {
+      tokens.pop();
+      if (sameModel(label, tokens.join(' '))) return true;
     }
-  }
+    return false;
+  };
+  const matchesModel = (a, b) => sameModel(a, b) || sameContributor(a, b) || effortMatch(a, b);
+  const exclusive = Object.entries(profile.capabilities ?? {}).filter(([, binding]) => binding?.exclusive === true);
+  const exclusiveRole = (model) => exclusive.find(([, binding]) => matchesModel(binding.model, model))?.[0];
+  const role = exclusiveRole(builderModel);
+  if (role) return { error: `"${builderModel}" is bound to exclusive capability "${role}" and cannot build or be reviewed` };
   const matrix = profile.review_matrix ?? {};
   const entries = Object.entries(matrix).filter(([k]) => k !== 'default_fallback');
-  const found = entries.find(([key]) => sameModel(key, builderModel));
+  const matches = entries.filter(([key]) => matchesModel(key, builderModel));
+  if (matches.length > 1) {
+    return { error: `builder "${builderModel}" is ambiguous: it matches review_matrix entries ${matches.map(([k]) => `"${k}"`).join(', ')}` };
+  }
+  const found = matches[0];
   const defaultFb = matrix.default_fallback;
-  if (found) {
-    const [canonical, entry] = found;
-    const effectiveFallback = entry.fallback ?? defaultFb;
-    const activePrimary = tier === 1 && entry.tier1_primary ? entry.tier1_primary : entry.primary;
-    return {
+  const result = found
+    ? {
       listed: true,
-      builder: canonical,
-      primary: entry.primary,
-      tier1_primary: entry.tier1_primary ?? null,
-      active_primary: activePrimary,
-      fallback: effectiveFallback,
+      builder: found[0],
+      primary: found[1].primary,
+      tier1_primary: found[1].tier1_primary ?? null,
+      active_primary: tier === 1 && found[1].tier1_primary ? found[1].tier1_primary : found[1].primary,
+      fallback: found[1].fallback ?? defaultFb,
+    }
+    : {
+      listed: false,
+      builder: builderModel,
+      primary: null,
+      tier1_primary: null,
+      active_primary: defaultFb ?? null,
+      fallback: defaultFb ?? null,
     };
+  const builders = found ? [builderModel, found[0]] : [builderModel];
+  for (const slot of ['primary', 'tier1_primary', 'fallback']) {
+    const reviewer = result[slot];
+    if (reviewer === null || reviewer === undefined) continue;
+    const reviewerRole = exclusiveRole(reviewer);
+    if (reviewerRole) return { error: `reviewer "${reviewer}" is bound to exclusive capability "${reviewerRole}"` };
+    const self = builders.find((b) => sameModel(reviewer, b) || contributorConflict(reviewer, b) ||
+      effortMatch(reviewer, b) || effortMatch(b, reviewer));
+    if (self !== undefined) {
+      const where = found ? slot : 'default_fallback';
+      return { error: `reviewer "${reviewer}" (${where}) conflicts with builder "${self}" (self-review forbidden)` };
+    }
   }
-  if (defaultFb && sameModel(defaultFb, builderModel)) {
-    return { error: `unlisted builder "${builderModel}" equals default_fallback "${defaultFb}" (self-review forbidden)` };
-  }
-  return {
-    listed: false,
-    builder: builderModel,
-    primary: null,
-    tier1_primary: null,
-    active_primary: defaultFb ?? null,
-    fallback: defaultFb ?? null,
-  };
+  return result;
 }
 
+// A standalone --json argument selects JSON for option parsing errors too (DEC-094).
 function parseCommonFlags(argv, { positionalMax = 0, allow = [] } = {}) {
   const opts = { positional: [], json: false };
   const allowSet = new Set([...allow, '--home', '--rcstack-home', '--json', '-h', '--help']);
@@ -193,7 +240,7 @@ function cmdRoute(argv) {
   try {
     opts = parseCommonFlags(argv, { positionalMax: 1, allow: ['--domain', '--tier'] });
   } catch (err) {
-    return fail(err.message);
+    return fail(err.message, argv.includes('--json'));
   }
   if (opts.help) {
     console.log(USAGE);
@@ -222,14 +269,23 @@ function cmdRoute(argv) {
     if (!fs.existsSync(pbPath) || fs.lstatSync(pbPath).isSymbolicLink()) {
       return fail(`installed playbook missing: ${pbPath}`, opts.json);
     }
-    const fm = parseFrontmatter(fs.readFileSync(pbPath, 'utf8'));
+    const fm = parseFrontmatter(readRegularFile(pbPath, 'installed playbook'));
 
-    let tier = fm.default_tier;
+    // DEC-065: the installed default must be a valid tier, and the projection keeps the higher of
+    // the registered and installed defaults so damaged local metadata cannot lower the gates.
+    if (!Number.isInteger(fm.default_tier) || fm.default_tier < 0 || fm.default_tier > 3) {
+      return fail(`invalid default_tier in installed playbook: ${pbPath}`, opts.json);
+    }
+    if (typeof fm.required_assurance !== 'string' || !Object.hasOwn(ASSURANCE_RANK, fm.required_assurance)) {
+      return fail(`invalid required_assurance in installed playbook: ${pbPath}`, opts.json);
+    }
+    const minimumTier = Math.max(pbMeta.tier, fm.default_tier);
+    let tier = minimumTier;
     if (opts.tier !== undefined) {
       if (!/^[0-3]$/.test(opts.tier)) return fail(`invalid --tier "${opts.tier}" (expected 0..3)`, opts.json);
       const requested = Number(opts.tier);
-      if (requested < fm.default_tier) {
-        return fail(`cannot lower tier to T${requested} below playbook default T${fm.default_tier}`, opts.json);
+      if (requested < minimumTier) {
+        return fail(`cannot lower tier to T${requested} below playbook minimum T${minimumTier}`, opts.json);
       }
       tier = requested;
     }
@@ -245,7 +301,7 @@ function cmdRoute(argv) {
       tier,
       assurance: fm.required_assurance,
     };
-    const verifyExempt = tier === fm.default_tier &&
+    const verifyExempt = tier === fm.default_tier && tier === pbMeta.tier &&
       isGateExempt('require_verify', pbMeta) && isGateExempt('require_verify', installed);
     const requiredAssurance = verifyExempt
       ? fm.required_assurance
@@ -276,7 +332,9 @@ function cmdRoute(argv) {
 
     const reviewers = {};
     for (const model of builderModels) {
-      reviewers[model] = resolveReviewerFor(profile, model, tier);
+      const rev = resolveReviewerFor(profile, model, tier);
+      if (rev.error) return fail(rev.error, opts.json);
+      reviewers[model] = rev;
     }
 
     const gates = {
@@ -340,7 +398,7 @@ function cmdWhoReviews(argv) {
   try {
     opts = parseCommonFlags(argv, { positionalMax: 1, allow: ['--domain', '--tier'] });
   } catch (err) {
-    return fail(err.message);
+    return fail(err.message, argv.includes('--json'));
   }
   if (opts.help) {
     console.log(USAGE);
@@ -396,9 +454,60 @@ function parseSinceCutoff(since) {
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(since)) {
     const ts = Date.parse(`${since}T00:00:00Z`);
-    if (!Number.isNaN(ts)) return ts;
+    if (!Number.isNaN(ts) && new Date(ts).toISOString().slice(0, 10) === since) return ts;
   }
   throw new Error(`invalid --since "${since}" (expected <N>d, <N>h, or YYYY-MM-DD)`);
+}
+
+function telemetryRowErrors(row, schema) {
+  // DEC-099: uniqueItems compares entries deeply, so reject non-string participants first.
+  for (const field of ['builders', 'reviewers']) {
+    const list = row?.[field];
+    if (Array.isArray(list) && list.some((item) => typeof item !== 'string')) {
+      return [`$.${field}: entries must be strings`];
+    }
+  }
+  const errors = validateSchema(row, schema);
+  if (errors.length) {
+    // DEC-017 preserves historical degraded rows. Validate every original field and
+    // tolerate only a lone write-policy mismatch that disappears without audit credit.
+    if (row?.schema_version !== 1 || row.degraded_single_harness !== true ||
+        errors.length !== 1 || errors[0] !== `$: ${ANY_OF_MISMATCH}`) return errors;
+    const uncredited = {
+      ...row, reviewers: [], audit_accepted: {}, audit_dismissed: {},
+      achieved_assurance: ['A2', 'A3'].includes(row.achieved_assurance) ? 'A1' : row.achieved_assurance,
+    };
+    if (validateSchema(uncredited, schema).length) return errors;
+  }
+  // The pattern admits impossible dates (February 30), so round-trip it as rc-log.mjs does.
+  const parsed = new Date(row.ts);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 19) !== row.ts.slice(0, 19)) {
+    return [`ts "${row.ts}" is not a real date-time`];
+  }
+  return [];
+}
+
+/**
+ * DEC-088: map each audit-count key of an audited event to the reviewer it names. An exact
+ * declared spelling wins; otherwise the appender's playbook comparison must find one owner.
+ */
+function auditCountOwners(row) {
+  const compare = modelComparator(row.playbook);
+  const owners = new Map();
+  for (const field of ['audit_accepted', 'audit_dismissed']) {
+    for (const key of Object.keys(row[field])) {
+      if (row.reviewers.includes(key)) {
+        owners.set(key, key);
+        continue;
+      }
+      const matches = row.reviewers.filter((r) => compare(r, key));
+      if (matches.length !== 1) {
+        return { error: `${field} key "${key}" ${matches.length ? 'matches several' : 'matches no'} declared reviewer` };
+      }
+      owners.set(key, matches[0]);
+    }
+  }
+  return { owners };
 }
 
 function cmdStats(argv) {
@@ -406,7 +515,7 @@ function cmdStats(argv) {
   try {
     opts = parseCommonFlags(argv, { positionalMax: 0, allow: ['--since', '--repo', '--profile', '--runtime-dir'] });
   } catch (err) {
-    return fail(err.message);
+    return fail(err.message, argv.includes('--json'));
   }
   if (opts.help) {
     console.log(USAGE);
@@ -435,9 +544,19 @@ function cmdStats(argv) {
       reviewers: Object.create(null),
     };
 
-    if (fs.existsSync(logFile)) {
-      if (fs.lstatSync(logFile).isSymbolicLink()) return fail(`refusing to read symlinked telemetry file: ${logFile}`, opts.json);
-      const lines = fs.readFileSync(logFile, 'utf8').split(/\r?\n/);
+    // DEC-087: only a genuinely missing path means no events; other lookup errors surface.
+    let leaf = null;
+    try {
+      leaf = fs.lstatSync(logFile);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+    if (leaf !== null) {
+      if (leaf.isSymbolicLink()) return fail(`refusing to read symlinked telemetry file: ${logFile}`, opts.json);
+      const text = readRegularFile(logFile, 'telemetry', leaf);
+      // DEC-093: the statistics schema uses the same bounded regular-file read.
+      const rowSchema = JSON.parse(readRegularFile(TELEMETRY_SCHEMA, 'telemetry schema'));
+      const lines = text.split(/\r?\n/);
       lines.forEach((line, idx) => {
         if (line.trim() === '') return;
         let row;
@@ -448,9 +567,12 @@ function cmdStats(argv) {
           console.error(`rcstack stats: warning: line ${idx + 1} is invalid JSON (${err.message})`);
           return;
         }
-        if (!row || typeof row !== 'object' || typeof row.ts !== 'string' || !Array.isArray(row.builders)) {
+        const problems = telemetryRowErrors(row, rowSchema);
+        const attribution = problems.length === 0 && row.degraded_single_harness !== true ? auditCountOwners(row) : null;
+        if (attribution?.error) problems.push(attribution.error);
+        if (problems.length > 0) {
           summary.malformed_rows += 1;
-          console.error(`rcstack stats: warning: line ${idx + 1} is missing required telemetry fields`);
+          console.error(`rcstack stats: warning: line ${idx + 1} is not a well-formed telemetry event (${problems[0]})`);
           return;
         }
         if (cutoff !== null) {
@@ -485,13 +607,11 @@ function cmdStats(argv) {
             if (!summary.reviewers[r]) summary.reviewers[r] = { runs: 0, accepted: 0, dismissed: 0 };
             summary.reviewers[r].runs += 1;
           }
-          for (const [m, count] of Object.entries(row.audit_accepted ?? {})) {
-            if (!summary.reviewers[m]) summary.reviewers[m] = { runs: 0, accepted: 0, dismissed: 0 };
-            summary.reviewers[m].accepted += Number(count);
+          for (const [m, count] of Object.entries(row.audit_accepted)) {
+            summary.reviewers[attribution.owners.get(m)].accepted += Number(count);
           }
-          for (const [m, count] of Object.entries(row.audit_dismissed ?? {})) {
-            if (!summary.reviewers[m]) summary.reviewers[m] = { runs: 0, accepted: 0, dismissed: 0 };
-            summary.reviewers[m].dismissed += Number(count);
+          for (const [m, count] of Object.entries(row.audit_dismissed)) {
+            summary.reviewers[attribution.owners.get(m)].dismissed += Number(count);
           }
         }
       });
@@ -511,6 +631,9 @@ function cmdStats(argv) {
     console.log(`  runs:            ${summary.total_runs} (floor met: ${summary.floor_met}, assurance gaps: ${summary.assurance_gaps}, degraded: ${summary.degraded_runs}, overrides: ${summary.overridden_runs}, escalations: ${summary.escalated_runs})`);
     console.log(`  verify attempts: total ${summary.verify_attempts_total}, avg ${summary.verify_attempts_avg}`);
     if (summary.malformed_rows > 0) console.log(`  malformed rows:  ${summary.malformed_rows}`);
+    if (Object.keys(summary.by_profile).length > 0) {
+      console.log(`  by profile:      ${Object.entries(summary.by_profile).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+    }
     if (Object.keys(summary.by_tier).length > 0) {
       console.log(`  by tier:         ${Object.entries(summary.by_tier).map(([k, v]) => `${k}=${v}`).join(', ')}`);
     }
@@ -538,7 +661,7 @@ function cmdGate(argv) {
       allow: ['--repo', '--runtime-dir', '--receipt', '--audit', '--contributor', '--min-assurance', '--require-state'],
     });
   } catch (err) {
-    return fail(err.message);
+    return fail(err.message, argv.includes('--json'));
   }
   if (opts.help) {
     console.log(USAGE);
@@ -577,9 +700,27 @@ function cmdGate(argv) {
       }
       const floor = opts.minAssurance ?? 'A1';
       const admitted = res.status === 0 && parsed.status === 'ADMITTED';
-      const head = spawnSync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' });
-      const stale = admitted && (head.status !== 0 || head.stdout.trim() !== parsed.head_sha);
-      if (stale) parsed.reasons = ['receipt does not cover current HEAD'];
+      // Recheck the live target after admission: HEAD, then a clean tree with the validator's
+      // read-only status flags, then HEAD again, so a staged edit or a switch between the
+      // child's view and these checks cannot pass (DEC-063).
+      const liveGit = (argv) => {
+        const r = spawnSync('git', ['-C', repoDir, ...argv], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+        return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '' };
+      };
+      let stale = false;
+      if (admitted) {
+        const headArgs = ['rev-parse', '--verify', 'HEAD'];
+        const before = liveGit(headArgs);
+        const tree = liveGit(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+        const after = liveGit(headArgs);
+        const reasons = [];
+        if (!before.ok || before.stdout.trim() !== parsed.head_sha) reasons.push('receipt does not cover current HEAD');
+        if (!tree.ok) reasons.push('git status failed on the target after admission');
+        else if (tree.stdout.trim() !== '') reasons.push('target working tree is not clean after admission');
+        if (!after.ok || after.stdout.trim() !== before.stdout.trim()) reasons.push('target HEAD changed during gate check');
+        stale = reasons.length > 0;
+        if (stale) parsed.reasons = reasons;
+      }
       const metFloor = admitted && !stale && (ASSURANCE_RANK[parsed.assurance] ?? -1) >= ASSURANCE_RANK[floor];
       const out = {
         mode: 'receipt',
@@ -595,13 +736,14 @@ function cmdGate(argv) {
 
     // Mode B / C: shadow-git state check
     const stateScript = path.join(HERE, 'rc-state.mjs');
-    const rec = spawnSync(process.execPath, [stateScript, 'reconcile', '--repo', repoDir, '--runtime-dir', runtimeDir], {
-      encoding: 'utf8',
-    });
-    if (rec.status !== 0 && rec.status !== 2) {
-      return fail(`rc-state reconcile failed: ${rec.stderr || rec.stdout}`, opts.json);
-    }
-    const recData = JSON.parse(rec.stdout);
+    const reconcile = () => {
+      const rec = spawnSync(process.execPath, [stateScript, 'reconcile', '--repo', repoDir, '--runtime-dir', runtimeDir], {
+        encoding: 'utf8',
+      });
+      if (rec.status !== 0 && rec.status !== 2) throw new Error(`rc-state reconcile failed: ${rec.stderr || rec.stdout}`);
+      return JSON.parse(rec.stdout);
+    };
+    const recData = reconcile();
 
     if (!recData.state) {
       if (opts.requireState) {
@@ -616,19 +758,36 @@ function cmdGate(argv) {
       return 0;
     }
 
-    const show = spawnSync(process.execPath, [stateScript, 'show', '--repo', repoDir, '--runtime-dir', runtimeDir, '--json'], {
+    const readShow = () => spawnSync(process.execPath, [stateScript, 'show', '--repo', repoDir, '--runtime-dir', runtimeDir, '--json'], {
       encoding: 'utf8',
     });
+    const show = readShow();
     if (show.status !== 0) return fail(`rc-state show failed: ${show.stderr || show.stdout}`, opts.json);
     const state = JSON.parse(show.stdout);
+    // Reconcile again after reading the state, so the drift, identity and assurance in one
+    // decision come from the same task and the same Git view (DEC-062).
+    const finalRec = reconcile();
+    // A replacement can repeat the revision, range and summary, so confirm the complete task
+    // after the final reconciliation; a missing or changed record fails (DEC-066).
+    const confirm = readShow();
 
     const reasons = [];
-    if (state.rev !== recData.state.rev || state.head_sha !== recData.state.head_sha) {
-      reasons.push('state changed during gate check');
-    }
+    // Every field a reconciliation summary shares with the full task must match it.
+    const sameTask = (summary, full) => Boolean(summary && full) &&
+      Object.keys(summary).every((key) => JSON.stringify(summary[key]) === JSON.stringify(full[key]));
+    const sameGit = ['branch', 'head_sha', 'dirty_paths'].every((key) => recData.git?.[key] === finalRec.git?.[key]);
+    const consistent = sameTask(recData.state, state) && sameTask(finalRec.state, state) &&
+      confirm.status === 0 && confirm.stdout === show.stdout && sameGit;
+    if (!consistent) reasons.push('state changed during gate check');
     if (state.audit?.audit_blockers > 0 || state.audit?.verdict === 'CHANGES_REQUESTED') reasons.push('unresolved audit findings');
-    if (!recData.in_sync) {
-      reasons.push(`git drift detected (${(recData.drift ?? []).join('; ') || 'working tree or HEAD moved'})`);
+    const inSync = recData.in_sync === true && finalRec.in_sync === true && consistent;
+    if (recData.in_sync !== true || finalRec.in_sync !== true) {
+      const driftData = recData.in_sync !== true ? recData : finalRec;
+      const describe = (d) => (d && typeof d === 'object'
+        ? [d.code, d.detail].filter((part) => typeof part === 'string' && part !== '').join(': ')
+        : String(d ?? ''));
+      const details = (Array.isArray(driftData.drift) ? driftData.drift : []).map(describe).filter(Boolean);
+      reasons.push(`git drift detected (${details.join('; ') || 'working tree or HEAD moved'})`);
     }
     if (Array.isArray(state.blockers) && state.blockers.length > 0) {
       reasons.push(`open blocker(s): ${state.blockers.join('; ')}`);
@@ -650,7 +809,7 @@ function cmdGate(argv) {
       degraded_reason: state.degraded_reason,
       overridden: state.overridden,
       required_assurance: floor,
-      in_sync: recData.in_sync,
+      in_sync: inSync,
       reasons,
     };
     if (opts.json) console.log(JSON.stringify(out, null, 2));
@@ -676,6 +835,13 @@ export function main(argv) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exit(main(process.argv.slice(2)));
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
+
+if (isMainModule()) process.exitCode = main(process.argv.slice(2));

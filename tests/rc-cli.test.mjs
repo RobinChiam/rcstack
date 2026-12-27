@@ -34,8 +34,9 @@ function freshDir(prefix) {
 }
 
 function gitEnv() {
+  const { RCSTACK_HOME: _inherited, ...inherited } = process.env;
   return {
-    ...process.env,
+    ...inherited,
     GIT_CONFIG_GLOBAL: os.devNull,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'rcstack-test',
@@ -58,6 +59,24 @@ function installSandbox() {
 function runCli(cli, home, args) {
   return spawnSync(cli, args, { encoding: 'utf8', env: { ...gitEnv(), HOME: home } });
 }
+
+test('fixture runtime isolation keeps structured commands under the test home', () => {
+  const home = freshDir('isolated-home');
+  const old = process.env.RCSTACK_HOME;
+  try {
+    process.env.RCSTACK_HOME = freshDir('inherited-runtime');
+    assert.equal(Object.hasOwn(gitEnv(), 'RCSTACK_HOME'), false);
+    const direct = runCli(process.execPath, home, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--json']);
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.equal(JSON.parse(direct.stdout).file, path.join(home, '.rcstack/runtime/telemetry.jsonl'));
+    const result = runCli(path.join(ROOT, 'adapters/rcstack.sh'), home, ['stats', '--json']);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(path.join(home, '.rcstack/dist')), result.stderr);
+  } finally {
+    if (old === undefined) delete process.env.RCSTACK_HOME;
+    else process.env.RCSTACK_HOME = old;
+  }
+});
 
 describe('rcstack route & who-reviews (scripts/rc-cli.mjs)', () => {
   test('route projects tier, floor, capability chains, and reviewers and rejects tier downgrade', () => {
@@ -1488,4 +1507,964 @@ describe('v0.3.6 artifact-build fixture walkthrough and vibe-iterate exception (
       /stale or missing output_sha256/,
     );
   });
+});
+
+test('structured CLI runs through a directory alias and stays inert on import', () => {
+  const dir = freshDir('cli-entry');
+  const real = path.join(dir, 'real');
+  const alias = path.join(dir, 'alias');
+  const scripts = path.join(real, 'dist/scripts');
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const name of fs.readdirSync(path.join(ROOT, 'scripts'))) {
+    fs.copyFileSync(path.join(ROOT, 'scripts', name), path.join(scripts, name));
+  }
+  fs.symlinkSync(real, alias, 'dir');
+  const repo = freshDir('entry-repo');
+  const env = { ...gitEnv(), HOME: dir };
+  const git = (...args) => {
+    const cmd = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env });
+    assert.equal(cmd.status, 0, cmd.stderr);
+    return cmd.stdout.trim();
+  };
+  git('init', '-q', '-b', 'fixture');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, 'note'), 'change');
+  git('add', 'note');
+  git('commit', '-qm', 'measured');
+  const receipt = path.join(dir, 'receipt.json');
+  fs.writeFileSync(receipt, JSON.stringify({
+    slice: 'note', base_sha: base, head_sha: git('rev-parse', 'HEAD'), files_touched: ['note'],
+    verify_cmd: 'test -s note', verify_exit_code: 0, checks_passed: ['mechanical'],
+    audit_blockers: null, audit_majors: null, assumptions: [], review_hotspot: ['note:1'],
+  }));
+  git('commit', '--allow-empty', '-qm', 'advance');
+  for (const root of [real, alias]) {
+    const result = spawnSync(path.join(ROOT, 'adapters/rcstack.sh'),
+      ['gate', '--require-state', '--repo', repo, '--json'], {
+        encoding: 'utf8', cwd: dir, env: { ...env, RCSTACK_HOME: root },
+      });
+    assert.equal(result.status, 1, result.stderr + result.stdout);
+    const gate = JSON.parse(result.stdout);
+    assert.equal(gate.status, 'FAIL');
+    assert.match(gate.reasons[0], /no active rcstack task state/);
+    const stale = spawnSync(path.join(ROOT, 'adapters/rcstack.sh'),
+      ['gate', '--repo', repo, '--receipt', receipt, '--json'], {
+        encoding: 'utf8', cwd: dir, env: { ...env, RCSTACK_HOME: root },
+      });
+    assert.equal(stale.status, 1, stale.stderr + stale.stdout);
+    assert.match(JSON.parse(stale.stdout).reasons[0], /current HEAD/);
+  }
+  const host = path.join(dir, 'host.mjs');
+  fs.writeFileSync(host, '');
+  const imported = spawnSync(process.execPath, ['--import=./alias/dist/scripts/rc-cli.mjs', host],
+    { encoding: 'utf8', cwd: dir, env });
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.equal(imported.stdout, '');
+  assert.equal(imported.stderr, '');
+});
+
+function gateFixture() {
+  const home = freshDir('gate-home');
+  const repo = freshDir('gate-target');
+  const cwd = freshDir('outside-target');
+  const rc = path.join(home, '.rcstack');
+  const runtime = path.join(rc, 'runtime');
+  const env = { ...gitEnv(), HOME: home };
+  const exec = (file, argv, extra = {}) => spawnSync(file, argv, {
+    encoding: 'utf8', cwd, env: { ...env, ...extra },
+  });
+  const git = (...args) => {
+    const cmd = exec('git', ['-C', repo, ...args]);
+    assert.equal(cmd.status, 0, cmd.stderr);
+    return cmd.stdout.trim();
+  };
+  const state = (verb, ...args) => {
+    const result = exec(process.execPath, [path.join(ROOT, 'scripts/rc-state.mjs'), verb,
+      '--repo', repo, '--runtime-dir', runtime, ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const gate = (args = [], extra = {}) => {
+    const result = exec(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'),
+      'gate', '--repo', repo, '--json', ...args], extra);
+    assert.ok(result.stdout, result.stderr);
+    return { exit: result.status, data: JSON.parse(result.stdout) };
+  };
+  git('init', '-q', '-b', 'fixture');
+  fs.writeFileSync(path.join(repo, 'note'), 'original');
+  git('add', 'note');
+  git('commit', '-qm', 'initial');
+  return { repo, cwd, home, rc, runtime, git, state, gate };
+}
+
+test('gate treats an empty RCSTACK_HOME as unset outside the target repository', () => {
+  const { repo, home, rc, runtime, state, gate } = gateFixture();
+  const empty = { RCSTACK_HOME: '' };
+  assert.equal(gate([], empty).exit, 0, 'genuinely idle');
+  state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'test');
+  fs.appendFileSync(path.join(repo, 'note'), ' changed');
+  const expected = gate();
+  assert.equal(expected.exit, 1);
+  assert.equal(expected.data.in_sync, false);
+  assert.equal(expected.data.required_assurance, 'A2');
+  assert.deepEqual(gate([], empty), expected);
+  assert.deepEqual(gate(['--home', home], empty), expected);
+  assert.deepEqual(gate(['--rcstack-home', rc], empty), expected);
+  assert.deepEqual(gate(['--runtime-dir', runtime], empty), expected);
+  const other = freshDir('intentionally-idle');
+  assert.equal(gate([], { RCSTACK_HOME: other }).exit, 0);
+  assert.deepEqual(gate([], { HOME: other, RCSTACK_HOME: rc }), expected);
+  assert.equal(gate(['--home', home], { RCSTACK_HOME: other }).exit, 0);
+  assert.equal(gate(['--rcstack-home', other], empty).exit, 0);
+  const conflict = { HOME: freshDir('other-home'), RCSTACK_HOME: other };
+  assert.equal(gate([], conflict).exit, 0);
+  assert.deepEqual(gate(['--home', home], { ...empty, HOME: other }), expected);
+  assert.deepEqual(gate(['--rcstack-home', rc], conflict), expected);
+  assert.deepEqual(gate(['--rcstack-home', other, '--runtime-dir', runtime], conflict), expected);
+});
+
+// These fixtures schedule a real Git change after a child takes a snapshot. They
+// leave the child's result untouched and check that the scheduling point ran.
+function gateAfterChange(f, script, change, args = []) {
+  const hook = path.join(f.cwd, 'after-snapshot.cjs');
+  const marker = path.join(f.cwd, 'changed');
+  fs.writeFileSync(hook, `
+    const fs = require('node:fs');
+    const { spawnSync } = require('node:child_process');
+    const { basename } = require('node:path');
+    if (basename(process.argv[1]) === ${JSON.stringify(script)} &&
+        (process.argv[2] === 'reconcile' || process.argv[2] === '--receipt')) {
+      process.on('exit', () => {
+        if (fs.existsSync('changed')) return;
+        const res = spawnSync('git', ['-C', ${JSON.stringify(f.repo)}, ...${JSON.stringify(change)}]);
+        fs.writeFileSync('changed', String(res.status));
+      });
+    }
+  `);
+  const result = f.gate(args, { NODE_OPTIONS: '--require ./after-snapshot.cjs' });
+  assert.equal(fs.readFileSync(marker, 'utf8'), '0');
+  return result;
+}
+
+function gateEvidence(f) {
+  const base = f.git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.repo, 'note'), 'revision under review');
+  f.git('commit', '-qam', 'change');
+  const head = f.git('rev-parse', 'HEAD');
+  const range = { base_sha: base, head_sha: head, audit_blockers: 0, audit_majors: 0 };
+  const receipt = path.join(f.home, 'receipt.json');
+  const audit = path.join(f.home, 'audit.json');
+  fs.writeFileSync(receipt, JSON.stringify({
+    ...range, slice: 'edit note', files_touched: ['note'], verify_cmd: 'test -s note', verify_exit_code: 0,
+    checks_passed: ['mechanical', 'behavioral'], assumptions: [], review_hotspot: ['note:1'],
+  }));
+  fs.writeFileSync(audit, JSON.stringify({
+    ...range, schema_version: 1, verified_head: head, contributors: ['Writer 1'],
+    reviewer: 'Reader 2', fresh_context: true, cross_family: false, verdict: 'APPROVE',
+  }));
+  return { base, head, receipt, proof: ['--audit', audit, '--contributor', 'Writer 1'] };
+}
+
+test('gate state snapshot rejects a branch switch between two failing tasks with equal revisions', () => {
+  const f = gateFixture();
+  const { base, receipt, proof } = gateEvidence(f);
+  const init = ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build',
+    '--tier', '2', '--base-sha', base, '--goal', 'gate'];
+  f.state(...init);
+  f.state('transition', '--expected-rev', '1', '--blocker', 'pending change');
+  f.git('checkout', '-qb', 'alternate');
+  f.state(...init);
+  f.state('transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof);
+  assert.equal(f.gate().exit, 0);
+  f.git('commit', '--allow-empty', '-qm', 'advance');
+  assert.equal(f.gate().exit, 1, 'alternate is stale');
+  f.git('checkout', '-q', 'fixture');
+  assert.equal(f.gate().exit, 1, 'first task has a blocker');
+  const mixed = gateAfterChange(f, 'rc-state.mjs', ['checkout', '-q', 'alternate']);
+  assert.equal(f.gate().exit, 1, 'alternate still fails');
+  assert.equal(mixed.exit, 1, JSON.stringify(mixed.data));
+  assert.equal(mixed.data.status, 'FAIL');
+});
+
+test('gate state snapshot rejects a new commit during the two state reads', () => {
+  const f = gateFixture();
+  const { base, receipt, proof } = gateEvidence(f);
+  f.state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build',
+    '--tier', '2', '--base-sha', base, '--goal', 'gate');
+  f.state('transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof);
+  assert.equal(f.gate().exit, 0);
+  const result = gateAfterChange(f, 'rc-state.mjs', ['commit', '--allow-empty', '-qm', 'advance']);
+  assert.equal(f.gate().exit, 1);
+  assert.equal(result.exit, 1, JSON.stringify(result.data));
+  assert.equal(result.data.in_sync, false);
+});
+
+test('gate state snapshot rejects a working change on the same HEAD during the state reads', () => {
+  const f = gateFixture();
+  const { base, receipt, proof } = gateEvidence(f);
+  f.state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build',
+    '--tier', '2', '--base-sha', base, '--goal', 'gate');
+  f.state('transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof);
+  assert.equal(f.gate().exit, 0);
+  const head = f.git('rev-parse', 'HEAD');
+  const result = gateAfterChange(f, 'rc-state.mjs', ['rm', '-q', '--cached', 'note']);
+  assert.equal(f.git('rev-parse', 'HEAD'), head);
+  assert.equal(f.gate().exit, 1);
+  assert.equal(result.exit, 1, JSON.stringify(result.data));
+  assert.equal(result.data.status, 'FAIL');
+  assert.equal(result.data.in_sync, false);
+});
+
+test('gate receipt snapshot rejects a stale-to-dirty switch between validation and the HEAD check', () => {
+  const f = gateFixture();
+  const { head, receipt, proof } = gateEvidence(f);
+  const args = ['--receipt', receipt, ...proof, '--min-assurance', 'A2'];
+  assert.equal(f.gate(args).exit, 0, 'clean and current');
+  f.git('branch', 'measured', head);
+  fs.writeFileSync(path.join(f.repo, 'note'), 'later change');
+  f.git('commit', '-qam', 'advance');
+  const start = f.gate(args);
+  assert.equal(start.exit, 1);
+  assert.match(start.data.reasons[0], /current HEAD/);
+  const result = gateAfterChange(f, 'rc-receipt.mjs', ['symbolic-ref', 'HEAD', 'refs/heads/measured'], args);
+  assert.equal(f.git('rev-parse', 'HEAD'), head);
+  assert.ok(f.git('status', '--porcelain'), 'changed index is dirty against the measured commit');
+  assert.equal(f.gate(args).exit, 1, 'current but dirty');
+  assert.equal(result.exit, 1, JSON.stringify(result.data));
+  assert.equal(result.data.status, 'FAIL');
+  assert.equal(result.data.achieved_assurance, null);
+  assert.match(result.data.reasons.join(' '), /changed|current HEAD|dirty|clean/i);
+});
+
+test('gate receipt snapshot rejects a new staged change even if HEAD never moves', () => {
+  const f = gateFixture();
+  const { head, receipt, proof } = gateEvidence(f);
+  const args = ['--receipt', receipt, ...proof];
+  assert.equal(f.gate(args).exit, 0);
+  const result = gateAfterChange(f, 'rc-receipt.mjs', ['rm', '--cached', '-q', 'note'], args);
+  assert.equal(f.git('rev-parse', 'HEAD'), head);
+  assert.equal(f.gate(args).exit, 1);
+  assert.equal(result.exit, 1, JSON.stringify(result.data));
+  assert.equal(result.data.achieved_assurance, null);
+});
+
+test('gate receipt snapshot keeps stdin receipts and rejects an untracked file on the measured head', () => {
+  const f = gateFixture();
+  const { receipt, proof } = gateEvidence(f);
+  const viaStdin = () => {
+    const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', f.repo,
+      '--receipt', '-', ...proof, '--min-assurance', 'A2', '--json'], {
+      encoding: 'utf8', cwd: f.cwd, env: { ...gitEnv(), HOME: f.home }, input: fs.readFileSync(receipt, 'utf8'),
+    });
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  const clean = viaStdin();
+  assert.equal(clean.exit, 0, JSON.stringify(clean.data));
+  assert.equal(clean.data.achieved_assurance, 'A2');
+  fs.writeFileSync(path.join(f.repo, 'untracked'), 'new');
+  const dirty = viaStdin();
+  assert.equal(dirty.exit, 1);
+  assert.equal(dirty.data.achieved_assurance, null);
+  assert.equal(f.gate(['--receipt', receipt, ...proof]).exit, 1, 'file input agrees');
+});
+
+function projectionFixture() {
+  const home = freshDir('projection-home');
+  const rc = path.join(home, '.rcstack');
+  const dist = path.join(rc, 'dist');
+  const profiles = path.join(dist, 'defaults/profiles');
+  const playbooks = path.join(dist, 'skills/rc-router/playbooks');
+  fs.mkdirSync(path.dirname(profiles), { recursive: true });
+  fs.mkdirSync(path.dirname(playbooks), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'profiles'), profiles, { recursive: true });
+  fs.cpSync(path.join(ROOT, 'skills/rc-router/playbooks'), playbooks, { recursive: true });
+  const profile = path.join(profiles, 'rcstack-main.yaml');
+  const run = (...args) => {
+    const res = runCli(process.execPath, home, [path.join(ROOT, 'scripts/rc-cli.mjs'), ...args, '--json']);
+    assert.ok(res.stdout, res.stderr);
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  return { home, rc, profiles, profile, playbooks, run };
+}
+
+test('reviewer lookup uses the configured identity for effort labels and exclusive models', () => {
+  const { run } = projectionFixture();
+  for (const tier of ['1', '2']) {
+    const lookup = (name) => run('who-reviews', name, '--tier', tier);
+    const plain = lookup('GPT 6.2 Sol');
+    assert.equal(plain.exit, 0);
+    assert.equal(plain.data.listed, true);
+    for (const name of ['GPT 6.2 Sol high', 'gpt-6.2-sol-xhigh', 'GPT 6.2 Sol (medium)']) {
+      const choice = lookup(name);
+      assert.equal(choice.exit, 0, JSON.stringify(choice.data));
+      assert.deepEqual(choice.data, plain.data);
+    }
+    for (const name of ['Gemini 4 Hydrogen', 'Gemini 4 Hydrogen max']) {
+      const exclusive = lookup(name);
+      assert.equal(exclusive.exit, 1);
+      assert.match(exclusive.data.error, /exclusive/);
+    }
+    const unknown = lookup('Unlisted 8');
+    assert.equal(unknown.exit, 0);
+    assert.equal(unknown.data.listed, false);
+    assert.equal(unknown.data.fallback, 'GPT 6.2 Sol');
+  }
+});
+
+test('reviewer lookup rejects an ambiguous name regardless of matrix order', () => {
+  const { profile, run } = projectionFixture();
+  const text = fs.readFileSync(profile, 'utf8')
+    .replaceAll('Gemini 4 Neon', 'North Team 8').replaceAll('Claude Opus 5.5', 'South Team 8');
+  const reversed = text.replace('  neon:\n    primary: "opus"\n  opus:\n    primary: "neon"',
+    '  opus:\n    primary: "neon"\n  neon:\n    primary: "opus"');
+  assert.notEqual(reversed, text);
+  for (const content of [text, reversed]) {
+    fs.writeFileSync(profile, content);
+    assert.equal(run('who-reviews', 'North Team 8').exit, 0);
+    assert.equal(run('who-reviews', 'South Team 8').exit, 0);
+    const result = run('who-reviews', 'Team 8');
+    assert.equal(result.exit, 1, JSON.stringify(result.data));
+    assert.match(result.data.error, /ambiguous/i);
+    assert.equal(result.data.active_primary, undefined);
+  }
+});
+
+test('reviewer lookup checks the actual builder against each proposed reviewer', () => {
+  const { profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  const aliases = original.replace('\ninvariants:', '\n  lookup:\n    driver_kind: "codex"\n    model: "gpt62astra"\n  other:\n    driver_kind: "codex"\n    model: "gpt-astra-6.2"\ninvariants:');
+  for (const entry of ['primary: "other"', 'primary: "opus"\n    fallback: "other"']) {
+    const changed = aliases.replace('  astra:\n    primary: "opus"', '  lookup:\n    ' + entry);
+    assert.notEqual(changed, aliases);
+    fs.writeFileSync(profile, changed);
+    for (const args of [['who-reviews', 'GPT 6.2 Astra'], ['route', 'feature-build']]) {
+      const result = run(...args);
+      assert.equal(result.exit, 1, JSON.stringify(result.data));
+      assert.match(result.data.error, /review|conflict/i);
+    }
+  }
+});
+
+test('reviewer lookup checks tier1 and default fallback slots and keeps the shipped route', () => {
+  const { profile, run } = projectionFixture();
+  const shipped = run('route', 'feature-build');
+  assert.equal(shipped.exit, 0, JSON.stringify(shipped.data));
+  assert.ok(Object.keys(shipped.data.reviewers).length > 0);
+  for (const name of ['GPT 6.2', 'GPT 6.2 high']) {
+    const unlisted = run('who-reviews', name);
+    assert.equal(unlisted.exit, 1, JSON.stringify(unlisted.data));
+    assert.match(unlisted.data.error, /conflict/);
+  }
+  const original = fs.readFileSync(profile, 'utf8');
+  const changed = original
+    .replace('\ninvariants:', '\n  solalias:\n    driver_kind: "codex"\n    model: "GPT 6.2 Sol high"\ninvariants:')
+    .replace('    tier1_primary: "neon"', '    tier1_primary: "solalias"');
+  assert.notEqual(changed, original);
+  fs.writeFileSync(profile, changed);
+  for (const tier of ['1', '2']) {
+    const result = run('who-reviews', 'GPT 6.2 Sol', '--tier', tier);
+    assert.equal(result.exit, 1, JSON.stringify(result.data));
+    assert.match(result.data.error, /tier1_primary.*conflict/);
+  }
+});
+
+test('reviewer lookup preserves exact catalog names even when effort normalization removes every word', () => {
+  const { profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  for (const name of ['2081', 'Xhigh', '7 Max']) {
+    fs.writeFileSync(profile, original.replace('GPT 6.2 Sol', name));
+    const result = run('who-reviews', name);
+    assert.equal(result.exit, 0);
+    assert.equal(result.data.listed, true, name);
+    assert.equal(result.data.active_primary, 'Claude Opus 5.5');
+    const route = run('route', 'feature-build');
+    assert.equal(route.exit, 0);
+    assert.equal(route.data.reviewers[name].fallback, 'Gemini 4 Neon');
+    fs.writeFileSync(profile, original.replace('Gemini 4 Hydrogen', name));
+    const denied = run('who-reviews', name);
+    assert.equal(denied.exit, 1);
+    assert.match(denied.data.error, /exclusive/);
+  }
+});
+
+test('reviewer lookup excludes aliases of exclusive models from every reviewer slot', () => {
+  const { profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  const alias = original.replace('\ninvariants:',
+    '\n  candidate:\n    driver_kind: "antigravity"\n    model: "Gemini 4 Hydrogen high"\ninvariants:');
+  const row = '  opus:\n    primary: "neon"';
+  for (const slot of ['primary', 'tier1_primary', 'fallback', 'default_fallback']) {
+    const invalid = slot === 'default_fallback' ? alias.replace('default_fallback: "sol"', 'default_fallback: "candidate"')
+      : alias.replace(row, slot === 'primary' ? '  opus:\n    primary: "candidate"' : row + '\n    ' + slot + ': "candidate"');
+    assert.notEqual(invalid, alias);
+    fs.writeFileSync(profile, invalid);
+    for (const args of [['who-reviews', 'Claude Opus 5.5'], ['route', 'feature-build']]) {
+      const result = run(...args);
+      assert.equal(result.exit, 1, slot);
+      assert.match(result.data.error, /exclusive/);
+    }
+    if (slot === 'default_fallback') assert.equal(run('who-reviews', 'Unlisted 8').exit, 1);
+    fs.writeFileSync(profile, invalid.replace('Gemini 4 Hydrogen high', 'Gemini 5 Hydrogen high'));
+    assert.equal(run('who-reviews', 'Claude Opus 5.5').exit, 0);
+  }
+});
+
+test('route preserves registered risk floors if the installed default tier is lower', () => {
+  const { playbooks, run } = projectionFixture();
+  for (const [domain, name, tier] of [
+    ['engineering', 'security-critical', 3], ['research', 'research-report', 2], ['study', 'socratic-session', 1],
+  ]) {
+    const file = path.join(playbooks, domain, name + '.md');
+    const source = fs.readFileSync(file, 'utf8');
+    const original = run('route', name);
+    assert.equal(original.exit, 0);
+    assert.equal(original.data.tier, tier);
+    const lower = tier - 1;
+    const damaged = source.replace('default_tier: ' + tier, 'default_tier: ' + lower);
+    assert.notEqual(damaged, source);
+    fs.writeFileSync(file, damaged);
+    const downgrade = run('route', name, '--tier', String(lower));
+    assert.equal(downgrade.exit, 1, JSON.stringify(downgrade.data));
+    assert.match(downgrade.data.error, /cannot lower tier/i);
+    for (const args of [[], ['--tier', String(tier)]]) {
+      const projected = run('route', name, ...args);
+      assert.equal(projected.exit, 0, JSON.stringify(projected.data));
+      assert.equal(projected.data.tier, tier);
+      assert.equal(projected.data.required_assurance, 'A' + tier);
+      assert.equal(projected.data.gates.require_verify, true);
+      if (tier >= 2) assert.deepEqual(projected.data.gates, original.data.gates);
+    }
+    fs.writeFileSync(file, source.replace('default_tier: ' + tier, 'default_tier: invalid'));
+    assert.equal(run('route', name).exit, 1);
+    fs.writeFileSync(file, source);
+    assert.deepEqual(run('route', name), original);
+  }
+});
+
+test('route preserves a stronger installed tier without extending the Socratic exception', () => {
+  const { playbooks, run } = projectionFixture();
+  const file = path.join(playbooks, 'study/socratic-session.md');
+  const source = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, source.replace('default_tier: 1', 'default_tier: 2'));
+  assert.equal(run('route', 'socratic-session', '--tier', '1').exit, 1);
+  const actual = run('route', 'socratic-session');
+  assert.equal(actual.exit, 0);
+  assert.equal(actual.data.tier, 2);
+  assert.equal(actual.data.required_assurance, 'A2');
+  assert.equal(actual.data.gates.require_verify, true);
+});
+
+test('route preserves only valid assurance levels and the intact T1 Socratic exemption', () => {
+  const { playbooks, run } = projectionFixture();
+  for (const [domain, name, assurance] of [
+    ['engineering', 'security-critical', 'A3'], ['research', 'research-report', 'A2'], ['study', 'socratic-session', 'A0'],
+  ]) {
+    const file = path.join(playbooks, domain, name + '.md');
+    const source = fs.readFileSync(file, 'utf8');
+    const projected = run('route', name);
+    assert.equal(projected.exit, 0);
+    assert.equal(projected.data.required_assurance, assurance);
+    if (name === 'socratic-session') {
+      assert.equal(projected.data.gates.require_verify, false);
+      assert.deepEqual(run('route', name, '--tier', '1'), projected);
+    }
+    for (const invalid of ['', 'required_assurance: A9', 'required_assurance: 1', 'required_assurance: constructor']) {
+      const damaged = source.replace('required_assurance: ' + assurance, invalid);
+      assert.notEqual(damaged, source);
+      fs.writeFileSync(file, damaged);
+      for (const args of [[], ['--tier', '3']]) {
+        const bad = run('route', name, ...args);
+        assert.equal(bad.exit, 1, JSON.stringify(bad.data));
+        assert.match(bad.data.error, /required_assurance/);
+      }
+    }
+    fs.writeFileSync(file, source);
+  }
+});
+
+for (const change of ['close', 'new revision', 'lost evidence', 'blocker', 'higher floor']) {
+  test('gate task replacement detects ' + change + ' after the state read', () => {
+    const f = gateFixture();
+    const { base, receipt, proof } = gateEvidence(f);
+    const start = ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build',
+      '--tier', '2', '--base-sha', base, '--goal', 'inspect'];
+    const approve = ['transition', '--expected-rev', '1', '--admit-receipt', receipt, ...proof];
+    f.state(...start);
+    f.state(...approve);
+    assert.equal(f.gate().exit, 0, 'stable approved task');
+    const before = f.state('reconcile');
+    const replace = [['close', '--abandon', '--expected-rev', '2']];
+    if (change === 'new revision') {
+      replace[0] = ['transition', '--expected-rev', '2', '--blocker', 'open'];
+    } else if (change !== 'close') {
+      replace.push([...start, ...(change === 'higher floor' ? ['--required-assurance', 'A3'] : [])]);
+      replace.push(change === 'lost evidence' ? ['transition', '--expected-rev', '1', '--next', 'check']
+        : [...approve, ...(change === 'blocker' ? ['--blocker', 'open'] : [])]);
+    }
+    // Run real state changes once, after show has emitted the original task.
+    fs.writeFileSync(path.join(f.cwd, 'replace.cjs'), `
+      const fs = require('node:fs');
+      if (process.argv[2] === 'show') process.on('exit', () => {
+        if (fs.existsSync('applied')) return;
+        const { spawnSync } = require('node:child_process');
+        for (const cmd of ${JSON.stringify(replace)}) {
+          const result = spawnSync(process.execPath, [process.argv[1], ...cmd,
+            '--repo', ${JSON.stringify(f.repo)}, '--runtime-dir', ${JSON.stringify(f.runtime)}],
+            { env: { ...process.env, NODE_OPTIONS: '' } });
+          if (result.status !== 0) throw Error(String(result.stderr));
+        }
+        fs.writeFileSync('applied', 'once');
+      });
+    `);
+    const mixed = f.gate(['--require-state'], { NODE_OPTIONS: '--require ./replace.cjs' });
+    assert.equal(fs.readFileSync(path.join(f.cwd, 'applied'), 'utf8'), 'once');
+    assert.equal(f.gate(['--require-state']).exit, 1, 'replacement must fail independently');
+    if (change === 'blocker' || change === 'higher floor') {
+      assert.deepEqual(f.state('reconcile'), before, 'summaries alone omit the changed field');
+    }
+    assert.equal(mixed.exit, 1, JSON.stringify(mixed.data));
+    assert.equal(mixed.data.status, 'FAIL');
+    assert.equal(mixed.data.in_sync, false);
+    assert.ok(mixed.data.reasons.some(reason => /state changed/i.test(reason)));
+  });
+}
+
+function statsFixture() {
+  const home = freshDir('stats-home');
+  const runtime = freshDir('stats-runtime');
+  const file = path.join(runtime, 'telemetry.jsonl');
+  const event = (extra = {}) => ({
+    schema_version: 1, ts: '2026-02-28T00:00:00Z', repo: 'sample', branch: 'topic',
+    profile: 'rcstack-engineering', playbook: 'feature-build', risk_tier: 2,
+    required_assurance: 'A2', achieved_assurance: 'A2', builders: ['Writer 1'], reviewers: ['Reader 2'],
+    degraded_single_harness: false, verify_attempts: 2, audit_accepted: { 'Reader 2': 3 },
+    audit_dismissed: { 'Reader 2': 1 }, overridden: false, escalated_from_tier: null, ...extra,
+  });
+  const write = (rows) => fs.writeFileSync(file, rows.map(row => JSON.stringify(row) + '\n').join(''));
+  const run = (...args) => runCli(process.execPath, home, [
+    path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', runtime, '--json', ...args,
+  ]);
+  return { home, file, runtime, event, write, run };
+}
+
+test('stats rejects malformed rows before changing totals and continues at the next valid event', () => {
+  const { file, event, write, run } = statsFixture();
+  const malformed = [
+    { ts: event().ts, builders: ['Writer 1'] }, event({ reviewers: {} }), event({ reviewers: 'Reader 2' }),
+    event({ audit_accepted: { 'Reader 2': 'three' } }), event({ verify_attempts: -1 }), event({ builders: [] }),
+    event({ risk_tier: 8 }), event({ achieved_assurance: 'invalid' }), event({ ts: '2026-02-30T00:00:00Z' }),
+    event({ degraded_single_harness: 'no' }), event({ overridden: null }), null,
+  ];
+  write([event(), ...malformed, event({ verify_attempts: 4 })]);
+  const before = fs.readFileSync(file);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const stats = JSON.parse(result.stdout);
+  assert.equal(stats.malformed_rows, malformed.length);
+  assert.equal(stats.total_runs, 2);
+  assert.equal(stats.floor_met, 2);
+  assert.deepEqual(stats.by_tier, { T2: 2 });
+  assert.equal(stats.verify_attempts_total, 6);
+  assert.equal(stats.verify_attempts_avg, 3);
+  assert.deepEqual(stats.reviewers, { 'Reader 2': { runs: 2, accepted: 6, dismissed: 2 } });
+  for (let i = 0; i < malformed.length; i++) assert.match(result.stderr, new RegExp('warning: line ' + (i + 2) + '\\b'));
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('stats rejects malformed rows but preserves historical degraded records without reviewer credit', () => {
+  const { event, write, run } = statsFixture();
+  const historical = event({
+    degraded_single_harness: true, reviewers: ['Former 5'], audit_accepted: { 'Former 5': 7 },
+    audit_dismissed: { 'Former 5': 2 }, achieved_assurance: 'A3',
+  });
+  write([historical, { ...historical, verify_attempts: 'wrong' }, event()]);
+  const result = run('--repo', 'sample');
+  assert.equal(result.status, 0, result.stderr);
+  const stats = JSON.parse(result.stdout);
+  assert.equal(stats.total_runs, 2);
+  assert.equal(stats.degraded_runs, 1);
+  assert.equal(stats.malformed_rows, 1);
+  assert.equal(stats.floor_met, 2);
+  assert.equal(stats.verify_attempts_total, 4);
+  assert.deepEqual(stats.reviewers, { 'Reader 2': { runs: 1, accepted: 3, dismissed: 1 } });
+  assert.match(result.stderr, /warning: line 2\b/);
+});
+
+test('stats rejects malformed rows under additional constraints without ignoring the legacy exception', () => {
+  const { home, file, runtime, event, write } = statsFixture();
+  const dist = path.join(home, 'dist');
+  fs.mkdirSync(path.join(dist, 'contracts'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'scripts'), path.join(dist, 'scripts'), { recursive: true });
+  const schemaName = 'contracts/telemetry-event.schema.json';
+  const contract = JSON.parse(fs.readFileSync(path.join(ROOT, schemaName), 'utf8'));
+  contract.allOf.push({ properties: { verify_attempts: { maximum: 2 } } });
+  fs.writeFileSync(path.join(dist, schemaName), JSON.stringify(contract));
+  const legacy = event({ degraded_single_harness: true });
+  write([event(), legacy, event({ verify_attempts: 3 }), { ...legacy, verify_attempts: 4 }]);
+  const before = fs.readFileSync(file);
+  const result = runCli(process.execPath, home, [
+    path.join(dist, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', runtime, '--json',
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  const stats = JSON.parse(result.stdout);
+  assert.equal(stats.total_runs, 2);
+  assert.equal(stats.degraded_runs, 1);
+  assert.equal(stats.malformed_rows, 2);
+  assert.equal(stats.reviewers['Reader 2'].runs, 1);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('structured output reaches a pipe in full before exit', () => {
+  const { home, runtime, event, write } = statsFixture();
+  const count = 2500;
+  write(Array.from({ length: count }, (_, i) => event({
+    builders: ['Writer ' + i], reviewers: ['Reviewer ' + i], audit_accepted: {}, audit_dismissed: {},
+  })));
+  const args = [process.execPath, path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', runtime, '--json'];
+  const options = { cwd: home, env: { ...gitEnv(), HOME: home }, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 };
+  const direct = spawnSync('bash', ['-c', '"$@" > report.json', 'fixture', ...args], options);
+  assert.equal(direct.status, 0, direct.stderr);
+  const expected = fs.readFileSync(path.join(home, 'report.json'), 'utf8');
+  assert.equal(JSON.parse(expected).total_runs, count);
+  assert.ok(expected.length > 128 * 1024);
+  const piped = spawnSync('bash', ['-c', 'set -o pipefail; "$@" | cat', 'fixture', ...args], options);
+  assert.equal(piped.status, 0, piped.stderr);
+  assert.equal(piped.stdout.length, expected.length);
+  assert.equal(piped.stdout, expected);
+  const invalid = spawnSync('bash', ['-c', 'set -o pipefail; "$@" --since invalid | cat', 'fixture', ...args], options);
+  assert.equal(invalid.status, 1);
+  assert.equal(JSON.parse(invalid.stdout).status, 'ERROR');
+});
+
+test('stats calendar filters reject rollovers and keep a valid UTC cutoff inclusive', () => {
+  const { event, write, run } = statsFixture();
+  write([event({ ts: '2024-02-28T23:59:59Z' }), event({ ts: '2024-02-29T00:00:00Z' }), event({ ts: '2024-03-01T00:00:00Z' })]);
+  for (const since of ['2026-02-29', '2026-02-31', '2024-02-30', '2026-04-31', '2026-00-01', '2026-13-01', '2026-01-00']) {
+    const result = run('--since', since);
+    assert.equal(result.status, 1, since + ' ' + result.stdout);
+    assert.match(JSON.parse(result.stdout).error, /invalid --since/);
+  }
+  for (const [since, expected] of [['2024-02-28', 3], ['2024-02-29', 2], ['2024-03-01', 1], ['2024-03-02', 0]]) {
+    const result = run('--since=' + since);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).total_runs, expected);
+  }
+  assert.equal(run('--since', '3d').status, 0);
+  assert.equal(run('--since', '2h').status, 0);
+});
+
+test('stats file inspection distinguishes a missing log from a broken path and a FIFO', () => {
+  const { file, home, runtime, write, event, run } = statsFixture();
+  const inspect = (dir) => spawnSync(process.execPath, [
+    path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', dir, '--json',
+  ], { env: { ...gitEnv(), HOME: home }, cwd: home, timeout: 5000, encoding: 'utf8' });
+  const absent = run();
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.equal(JSON.parse(absent.stdout).total_runs, 0);
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, '');
+  const empty = run();
+  assert.equal(empty.status, 0);
+  assert.equal(JSON.parse(empty.stdout).total_runs, 0);
+  assert.equal(fs.statSync(file).size, 0);
+  const missing = inspect(path.join(home, 'absent-runtime'));
+  assert.equal(missing.status, 0);
+  assert.equal(JSON.parse(missing.stdout).total_runs, 0);
+  write([event()]);
+  const broken = inspect(file);
+  assert.equal(broken.status, 1, broken.stdout);
+  assert.equal(JSON.parse(broken.stdout).status, 'ERROR');
+  assert.equal(JSON.parse(run().stdout).total_runs, 1);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  const directory = inspect(runtime);
+  assert.equal(directory.status, 1);
+  assert.match(JSON.parse(directory.stdout).error, /regular file/);
+  assert.deepEqual(fs.readdirSync(file), []);
+  fs.rmdirSync(file);
+  assert.equal(spawnSync('mkfifo', [file]).status, 0);
+  const fifo = inspect(runtime);
+  assert.equal(fifo.error, undefined);
+  assert.equal(fifo.status, 1, fifo.stdout);
+  assert.match(JSON.parse(fifo.stdout).error, /regular file/);
+  assert.ok(fs.lstatSync(file).isFIFO());
+});
+
+test('stats file inspection preserves refusal of linked telemetry', () => {
+  const { home, file, run } = statsFixture();
+  const other = path.join(home, 'other');
+  fs.writeFileSync(other, '');
+  fs.symlinkSync(other, file);
+  for (const dangling of [false, true]) {
+    if (dangling) fs.unlinkSync(other);
+    const result = run();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(JSON.parse(result.stdout).error, /symlink/i);
+  }
+});
+
+test('stats file inspection propagates permission errors at lookup and open', async (t) => {
+  const { file, home, runtime, write, event } = statsFixture();
+  write([event()]);
+  const before = fs.readFileSync(file);
+  const { main } = await import('../scripts/rc-cli.mjs');
+  const messages = [];
+  const output = t.mock.method(console, 'log', (message) => messages.push(JSON.parse(message)));
+  // Inject EACCES deterministically, including when tests run with elevated filesystem access.
+  for (const name of ['lstatSync', 'openSync']) {
+    const original = fs[name];
+    const denied = t.mock.method(fs, name, (target, ...args) => {
+      if (target === file) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return original(target, ...args);
+    });
+    const code = main(['stats', '--home', home, '--runtime-dir', runtime, '--json']);
+    denied.mock.restore();
+    assert.equal(code, 1, name);
+    const result = messages.pop();
+    assert.equal(result.status, 'ERROR');
+    assert.match(result.error, /EACCES/);
+  }
+  output.mock.restore();
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('statistics attribute accepted aliases to the reviewer actually declared in each event', () => {
+  const { home, event, write, run } = statsFixture();
+  const rows = [
+    event({ audit_accepted: { 'reader-2': 3 }, audit_dismissed: { 'READER 2': 1 } }),
+    event({ reviewers: ['Reader 2', 'Judge 3'], audit_accepted: { 'Judge 3': 4 }, audit_dismissed: { 'reader-2': 2 } }),
+    event({ profile: 'rcstack-research', playbook: 'consensus', builders: ['Writer 1', 'Guest 4', 'Guest 5'],
+      reviewers: ['Observer 9 medium'], audit_accepted: { 'observer-9': 8 }, audit_dismissed: { 'Observer 9 high': 2 } }),
+  ];
+  for (const row of rows) {
+    const accepted = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-log.mjs'), '--dry-run', '--file', path.join(home, 'test')],
+      { env: { ...gitEnv(), HOME: home }, input: JSON.stringify(row), encoding: 'utf8' });
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  }
+  write([...rows, event({ degraded_single_harness: true, reviewers: ['Reader 2'], audit_accepted: { 'reader-2': 99 } })]);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.total_runs, 4);
+  assert.equal(data.malformed_rows, 0);
+  assert.deepEqual(data.reviewers, {
+    'Reader 2': { runs: 2, accepted: 3, dismissed: 3 },
+    'Judge 3': { runs: 1, accepted: 4, dismissed: 0 },
+    'Observer 9 medium': { runs: 1, accepted: 8, dismissed: 2 },
+  });
+});
+
+test('statistics attribute exact keys first and exclude ambiguous or unowned counts with a warning', () => {
+  const { home, event, write, run } = statsFixture();
+  const logger = (row) => spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-log.mjs'), '--dry-run', '--file', path.join(home, 'test')],
+    { env: { ...gitEnv(), HOME: home }, input: JSON.stringify(row), encoding: 'utf8' });
+  const exact = event({ reviewers: ['Acme Reader 2', 'Beta Reader 2'],
+    audit_accepted: { 'Acme Reader 2': 5, 'beta-reader-2': 1 }, audit_dismissed: { 'Beta Reader 2': 2 } });
+  const ambiguous = event({ reviewers: ['Acme Reader 2', 'Beta Reader 2'], audit_accepted: { 'Reader 2': 7 }, audit_dismissed: {} });
+  const unowned = event({ audit_accepted: { 'Reader 2': 1, 'Ghost 6': 9 } });
+  const historicalTwins = event({ reviewers: ['Reader 2', 'Acme Reader 2'],
+    audit_accepted: { 'Reader 2': 4 }, audit_dismissed: { 'Acme Reader 2': 3 } });
+  for (const row of [exact, ambiguous]) assert.equal(logger(row).status, 0);
+  for (const row of [unowned, historicalTwins]) assert.notEqual(logger(row).status, 0);
+  write([exact, ambiguous, unowned, historicalTwins, event()]);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.total_runs, 3);
+  assert.equal(data.malformed_rows, 2);
+  assert.deepEqual(data.reviewers, {
+    'Acme Reader 2': { runs: 2, accepted: 5, dismissed: 3 },
+    'Beta Reader 2': { runs: 1, accepted: 1, dismissed: 2 },
+    'Reader 2': { runs: 2, accepted: 7, dismissed: 1 },
+  });
+  assert.match(result.stderr, /warning: line 2\b.*"Reader 2" matches several/);
+  assert.match(result.stderr, /warning: line 3\b.*"Ghost 6" matches no/);
+  assert.doesNotMatch(result.stderr, /warning: line [145]\b/);
+});
+
+test('gate drift reasons name the actual Git changes in JSON and plain text', () => {
+  const f = gateFixture();
+  f.state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'unchanged');
+  const clean = f.gate();
+  assert.equal(clean.exit, 1, 'the assurance floor still applies');
+  assert.ok(clean.data.reasons.every(reason => !reason.includes('git drift')));
+  f.git('commit', '--allow-empty', '-qm', 'advance');
+  fs.appendFileSync(path.join(f.repo, 'note'), 'updated');
+  const drift = f.gate();
+  assert.equal(drift.exit, 1);
+  assert.equal(drift.data.in_sync, false);
+  const human = runCli(process.execPath, f.home, [
+    path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', f.repo,
+  ]);
+  assert.equal(human.status, 1);
+  for (const text of [drift.data.reasons.join(' '), human.stdout]) {
+    assert.match(text, /git drift detected/);
+    assert.match(text, /HEAD_MOVED/);
+    assert.match(text, /DIRTY_TREE/);
+    assert.match(text, /uncommitted or untracked/);
+    assert.doesNotMatch(text, /\[object Object\]/);
+  }
+});
+
+test('routing input types cannot hang the structured CLI on a named pipe', () => {
+  const { home, rc, profiles, profile, playbooks } = projectionFixture();
+  const invoke = (...args) => spawnSync(process.execPath,
+    [path.join(ROOT, 'scripts/rc-cli.mjs'), ...args, '--json'], {
+      cwd: home, env: { ...gitEnv(), HOME: home }, encoding: 'utf8', timeout: 3000,
+    });
+  const local = path.join(rc, 'profiles', 'rcstack-main.yaml');
+  fs.mkdirSync(path.dirname(local), { recursive: true });
+  const route = ['route', 'feature-build'];
+  const who = ['who-reviews', 'GPT 6.2 Sol'];
+  for (const [file, args] of [
+    [local, who], [profile, route], [path.join(profiles, 'schema.json'), who],
+    [path.join(playbooks, 'engineering', 'feature-build.md'), route],
+  ]) {
+    const saved = file + '.saved';
+    assert.equal(invoke(...args).status, 0);
+    if (file !== local) fs.renameSync(file, saved);
+    assert.equal(spawnSync('mkfifo', [file]).status, 0);
+    const blocked = invoke(...args);
+    assert.equal(blocked.error, undefined, file);
+    assert.equal(blocked.status, 1, blocked.stdout);
+    assert.match(JSON.parse(blocked.stdout).error, /regular file/);
+    assert.ok(fs.lstatSync(file).isFIFO());
+    fs.unlinkSync(file);
+    if (file !== local) fs.renameSync(saved, file);
+    assert.equal(invoke(...args).status, 0);
+  }
+});
+
+test('statistics schema inspection refuses a pipe without blocking or changing the log', () => {
+  const { home, runtime, file, event, write } = statsFixture();
+  const copy = path.join(home, 'distribution');
+  fs.cpSync(path.join(ROOT, 'scripts'), path.join(copy, 'scripts'), { recursive: true });
+  const schema = path.join(copy, 'contracts', 'telemetry-event.schema.json');
+  fs.mkdirSync(path.dirname(schema));
+  const normal = () => fs.copyFileSync(path.join(ROOT, 'contracts', 'telemetry-event.schema.json'), schema);
+  const read = () => spawnSync(process.execPath, [path.join(copy, 'scripts/rc-cli.mjs'),
+    'stats', '--runtime-dir', runtime, '--json'], {
+    env: { ...gitEnv(), HOME: home }, cwd: home, encoding: 'utf8', timeout: 3000,
+  });
+  normal();
+  for (const rows of [[], [event()]]) {
+    write(rows);
+    const prior = fs.readFileSync(file);
+    assert.equal(JSON.parse(read().stdout).total_runs, rows.length);
+    fs.unlinkSync(schema);
+    assert.equal(spawnSync('mkfifo', [schema]).status, 0);
+    const failed = read();
+    assert.equal(failed.error, undefined);
+    assert.equal(failed.status, 1);
+    assert.match(JSON.parse(failed.stdout).error, /regular file/);
+    assert.ok(fs.lstatSync(schema).isFIFO());
+    assert.deepEqual(fs.readFileSync(file), prior);
+    fs.unlinkSync(schema);
+    normal();
+    assert.equal(JSON.parse(read().stdout).total_runs, rows.length);
+  }
+});
+
+test('JSON usage errors preserve the selected output channel on every structured command', () => {
+  const home = freshDir('usage-home');
+  const invoke = args => runCli(process.execPath, home, [path.join(ROOT, 'scripts/rc-cli.mjs'), ...args]);
+  for (const cmd of ['route', 'who-reviews', 'stats', 'gate']) {
+    for (const invalid of [['--json', '--home'], ['--unknown', '--json'], ['--json', '--unknown']]) {
+      const result = invoke([cmd, ...invalid]);
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr, '');
+      const body = JSON.parse(result.stdout);
+      assert.equal(body.status, 'ERROR');
+      assert.match(body.error, /unknown flag|needs a value/);
+    }
+    const plain = invoke([cmd, '--unknown']);
+    assert.equal(plain.status, 1);
+    assert.match(plain.stderr, /unknown flag/);
+    assert.equal(plain.stdout, '');
+  }
+});
+
+test('reviewer lookup protects numeric and effort-only catalog labels with extra effort', () => {
+  const { profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  for (const name of ['2081', '7 Max', 'Xhigh']) {
+    fs.writeFileSync(profile, original.replace('GPT 6.2 Sol', name));
+    for (const suffix of [' high', ' high max']) {
+      const result = run('who-reviews', name + suffix);
+      assert.equal(result.exit, 0, name);
+      assert.equal(result.data.listed, true, name);
+      assert.equal(result.data.active_primary, 'Claude Opus 5.5');
+      assert.equal(result.data.builder, name);
+    }
+    fs.writeFileSync(profile, original.replace('Gemini 4 Hydrogen', name));
+    const denied = run('who-reviews', name + ' high');
+    assert.equal(denied.exit, 1);
+    assert.match(denied.data.error, /exclusive/);
+  }
+});
+
+test('reviewer lookup rejects ambiguous effort aliases and conflicts in reviewer slots', () => {
+  const { profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  const extra = label => original.replace('\ninvariants:',
+    '\n  extra:\n    driver_kind: "codex"\n    model: "' + label + '"\ninvariants:');
+  const reject = (source, label, reason) => {
+    fs.writeFileSync(profile, source);
+    const result = run('who-reviews', label);
+    assert.equal(result.exit, 1, JSON.stringify(result.data));
+    assert.match(result.data.error, reason);
+  };
+  reject(extra('2081').replace('default_fallback: "sol"', 'default_fallback: "extra"'),
+    '2081 high', /conflict/);
+  const slot = extra('2081 high').replace('tier1_primary: "neon"', 'tier1_primary: "extra"');
+  reject(slot.replace('GPT 6.2 Sol', '2081'), '2081', /conflict/);
+  reject(slot.replace('Gemini 4 Hydrogen', '2081'), 'GPT 6.2 Sol', /exclusive/);
+  const ambiguous = original.replace('GPT 6.2 Astra', '7').replace('GPT 6.2 Sol', '7 Max');
+  reject(ambiguous, '7 Max high', /ambiguous/);
+  reject(ambiguous, '7 Max', /ambiguous/);
+});
+
+test('statistics malformed participants never interrupt subsequent rows', () => {
+  const { event, file, run } = statsFixture();
+  const valid = JSON.stringify(event());
+  const nested = '{"value":'.repeat(3500) + '1' + '}'.repeat(3500);
+  for (const field of ['builders', 'reviewers']) {
+    const bad = JSON.stringify(event({ [field]: 'replace-list' })).replace('"replace-list"', '[' + nested + ',' + nested + ']');
+    const input = [valid, bad, valid, ''].join('\n');
+    fs.writeFileSync(file, input);
+    const result = run();
+    assert.equal(result.status, 0, result.stdout);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.total_runs, 2);
+    assert.equal(parsed.malformed_rows, 1);
+    assert.match(result.stderr, /warning: line 2 /);
+    assert.equal(result.stderr.trim().split('\n').length, 1);
+    assert.equal(fs.readFileSync(file, 'utf8'), input);
+  }
+});
+
+test('statistics plain profiles match the filtered JSON breakdown', () => {
+  const { event, write, home, runtime } = statsFixture();
+  const summary = (...args) => runCli(process.execPath, home, [
+    path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', runtime, ...args,
+  ]);
+  const empty = summary();
+  assert.equal(empty.status, 0);
+  assert.doesNotMatch(empty.stdout, /by profile:/);
+  write([event(), event(), event({ profile: 'rcstack-research', playbook: 'research-report' })]);
+  for (const flags of [[], ['--profile', 'rcstack-research']]) {
+    const human = summary(...flags);
+    const json = summary(...flags, '--json');
+    assert.equal(human.status, 0);
+    assert.equal(json.status, 0);
+    const counts = JSON.parse(json.stdout).by_profile;
+    assert.equal(counts['rcstack-research'], 1);
+    const line = human.stdout.split('\n').find(x => x.includes('by profile:'));
+    assert.ok(line, human.stdout);
+    for (const [profile, count] of Object.entries(counts)) assert.ok(line.includes(profile + '=' + count));
+    if (flags.length) assert.doesNotMatch(line, /rcstack-engineering/);
+    else assert.match(line, /rcstack-engineering=2/);
+    assert.match(human.stdout, /by tier:/);
+  }
 });

@@ -45,8 +45,9 @@ function freshHome() {
 }
 
 function gitEnv(extra = {}) {
+  const { RCSTACK_HOME: _inherited, ...inherited } = process.env;
   return {
-    ...process.env,
+    ...inherited,
     GIT_CONFIG_GLOBAL: os.devNull,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'rcstack-test',
@@ -61,7 +62,7 @@ function gitEnv(extra = {}) {
 function install(home, args = [], { script = path.join(ROOT, 'adapters/install.sh'), env = {} } = {}) {
   const res = spawnSync('bash', [script, '--home', home, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', ...env },
+    env: gitEnv({ HOME: home, ...env }),
   });
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, out: `${res.stdout}\n${res.stderr}` };
 }
@@ -303,7 +304,7 @@ describe('--from-local promote', () => {
     const home = freshHome();
     assert.equal(install(home).status, 0);
     const rc = path.join(home, '.rcstack');
-    const env = { ...process.env, HOME: home };
+    const env = gitEnv({ HOME: home });
     const profile = spawnSync(process.execPath, [path.join(rc, 'dist/scripts/verify.mjs'), '--profile', path.join(rc, 'profiles/rcstack-main.yaml')], { encoding: 'utf8', env });
     assert.equal(profile.status, 0, profile.stdout + profile.stderr);
     const log = spawnSync(process.execPath, [path.join(rc, 'dist/scripts/rc-log.mjs'), '--dry-run', '--json', '{}'], { encoding: 'utf8', env });
@@ -886,7 +887,7 @@ describe('refusals', () => {
         const res = spawnSync('bash', [path.join(source, 'adapters/install.sh'), '--home', home, ...args], {
           encoding: 'utf8',
           timeout: 60000,
-          env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' },
+          env: gitEnv({ HOME: home }),
         });
         assert.equal(res.signal, null, `${label}: the installer did not hang`);
         assert.equal(res.status, 1, `${label} ${args.join(' ')}`);
@@ -949,6 +950,95 @@ describe('refusals', () => {
     assert.match(res2.stderr, /unexpected entry in skills\/: rc-audit/);
     assert.deepEqual(snapshot(home), []);
   });
+});
+
+// Exercise the shell frontend independently of promotion, with distinct harness and runtime roots.
+function shellFixture() {
+  const home = freshHome();
+  const rc = freshDir('alternate runtime');
+  const dist = path.join(rc, 'dist');
+  const cli = path.join(dist, 'bin/rcstack');
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'adapters/rcstack.sh'), cli);
+  copyTree(path.join(ROOT, 'scripts'), path.join(dist, 'scripts'));
+  copyTree(path.join(ROOT, 'profiles'), path.join(dist, 'defaults/profiles'));
+  copyTree(path.join(ROOT, 'skills'), path.join(dist, 'skills'));
+  fs.chmodSync(dist, 0o555);
+  fs.mkdirSync(path.join(rc, 'profiles'));
+  fs.copyFileSync(path.join(ROOT, 'profiles', MAIN_PROFILE), path.join(rc, 'profiles', MAIN_PROFILE));
+  fs.writeFileSync(path.join(rc, 'install-meta.json'), JSON.stringify({
+    version: '9.8.7', source: 'local', commit_sha: 'a'.repeat(40), dirty: false,
+  }));
+  const runtime = path.join(rc, 'runtime');
+  const init = spawnSync('git', ['init', '-q', '-b', 'fixture', runtime], { env: gitEnv({ HOME: home }) });
+  assert.equal(init.status, 0, init.stderr.toString());
+  for (const harness of HARNESSES) {
+    const directory = path.join(home, harness, 'skills');
+    fs.mkdirSync(directory, { recursive: true });
+    for (const skill of SKILLS) fs.symlinkSync(path.join(dist, 'skills', skill), path.join(directory, skill));
+  }
+  fs.mkdirSync(path.join(home, '.local/bin'), { recursive: true });
+  fs.symlinkSync(cli, path.join(home, '.local/bin/rcstack'));
+  const run = (args, env = {}) => spawnSync(cli, args, {
+    encoding: 'utf8', cwd: home, timeout: 10000, env: gitEnv({ HOME: home, RCSTACK_HOME: rc, ...env }),
+  });
+  return { home, rc, dist, run };
+}
+
+test('fixture runtime isolation protects an inherited installation during uninstall', () => {
+  const { home, rc } = shellFixture();
+  const inherited = shellFixture().rc;
+  const selected = path.join(home, '.rcstack');
+  fs.renameSync(rc, selected);
+  const old = process.env.RCSTACK_HOME;
+  let env;
+  try {
+    process.env.RCSTACK_HOME = inherited;
+    env = gitEnv({ HOME: home });
+    assert.equal(Object.hasOwn(env, 'RCSTACK_HOME'), false);
+    assert.equal(gitEnv({ HOME: home, RCSTACK_HOME: selected }).RCSTACK_HOME, selected);
+  } finally {
+    if (old === undefined) delete process.env.RCSTACK_HOME;
+    else process.env.RCSTACK_HOME = old;
+  }
+  const plan = spawnSync(path.join(selected, 'dist/bin/rcstack'), ['uninstall', '--dry-run', '--home', home], {
+    encoding: 'utf8', cwd: home, env,
+  });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.ok(plan.stdout.includes('would remove ' + path.join(selected, 'dist')), plan.stdout);
+  assert.ok(!plan.stdout.includes(inherited), plan.stdout);
+});
+
+test('shell commands select --rcstack-home before RCSTACK_HOME before the home default', () => {
+  const { home, rc, run } = shellFixture();
+  const local = path.join(home, '.rcstack');
+  fs.mkdirSync(local);
+  fs.writeFileSync(path.join(local, 'install-meta.json'), JSON.stringify({
+    version: '1.2.3', source: 'local', commit_sha: 'b'.repeat(40),
+  }));
+  const main = path.join(rc, 'profiles', MAIN_PROFILE);
+  const backup = path.join(rc, 'profiles', `.${MAIN_PROFILE}.bak-20261226T010000Z`);
+  fs.copyFileSync(main, backup);
+  const before = snapshot(local);
+  for (const args of [['version'], ['status'], ['doctor'], ['profile', 'list'], ['profile', 'diff'],
+    ['profile', 'validate'], ['rollback', '--list'], ['rollback', '--latest', '--dry-run']]) {
+    const explicit = run([...args, '--rcstack-home', rc], { RCSTACK_HOME: local });
+    assert.equal(explicit.status, 0, explicit.stderr + explicit.stdout);
+    const selected = run([...args, '--home', home]);
+    assert.equal(selected.status, 0, selected.stderr + selected.stdout);
+    assert.equal(selected.stdout, explicit.stdout, args.join(' '));
+  }
+  assert.match(run(['version']).stdout, /rcstack 9\.8\.7/);
+  assert.match(run(['version', '--rcstack-home=' + local]).stdout, /rcstack 1\.2\.3/);
+  assert.match(run(['version'], { RCSTACK_HOME: '' }).stdout, /rcstack 1\.2\.3/);
+  const invalid = run(['version'], { RCSTACK_HOME: 'bad\npath' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /paths must not contain a newline/);
+  fs.appendFileSync(main, '\n# local edit\n');
+  const restored = run(['rollback', '--latest']);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.deepEqual(fs.readFileSync(main), fs.readFileSync(backup));
+  assert.deepEqual(snapshot(local), before);
 });
 
 describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
@@ -1033,7 +1123,7 @@ describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
 
     const checkRes = spawnSync(cli, ['update', '--check', '--home', home, '--release-json', fixturePath], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home },
+      env: gitEnv({ HOME: home }),
     });
     assert.equal(checkRes.status, 0, `${checkRes.stdout}\n${checkRes.stderr}`);
     assert.match(checkRes.stdout, /installed:\s+0\.2\.1/);
@@ -1043,7 +1133,7 @@ describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
 
     const dryRes = spawnSync(cli, ['update', '--dry-run', '--home', home, '--release-json', fixturePath], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home },
+      env: gitEnv({ HOME: home }),
     });
     assert.equal(dryRes.status, 0, `${dryRes.stdout}\n${dryRes.stderr}`);
     assert.match(dryRes.stdout, /--sync-shipped-profiles/);
@@ -1108,7 +1198,7 @@ esac
     const cli = path.join(home, '.local/bin/rcstack');
     const updateRes = spawnSync(cli, ['update', '--home', home], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}` },
+      env: gitEnv({ HOME: home, PATH: `${fakeBin}:${process.env.PATH}` }),
     });
     assert.equal(updateRes.status, 0, `${updateRes.stdout}\n${updateRes.stderr}`);
     assert.match(updateRes.stdout, /release-install: verified SHA-256/);
@@ -1123,7 +1213,7 @@ esac
     // Second check reports already up to date.
     const upToDateRes = spawnSync(cli, ['update', '--check', '--home', home], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}` },
+      env: gitEnv({ HOME: home, PATH: `${fakeBin}:${process.env.PATH}` }),
     });
     assert.equal(upToDateRes.status, 0, `${upToDateRes.stdout}\n${upToDateRes.stderr}`);
     assert.match(upToDateRes.stdout, new RegExp(`up to date \\(${VERSION.replaceAll('.', '\\.')}\\)`));
@@ -1137,7 +1227,7 @@ esac
 
     const vRes = spawnSync(cli, ['verify', '--profile', path.join(rc, 'profiles', MAIN_PROFILE), '--quiet'], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, RCSTACK_HOME: rc },
+      env: gitEnv({ HOME: home, RCSTACK_HOME: rc }),
     });
     assert.equal(vRes.status, 0, `${vRes.stdout}\n${vRes.stderr}`);
     assert.match(vRes.stdout, /verify --profile: 2 checks, 2 passed, 0 failed -> PASS/);
@@ -1150,17 +1240,17 @@ esac
 
     const sRes = spawnSync(cli, ['state', 'reconcile', '--repo', repo, '--runtime-dir', path.join(rc, 'runtime')], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, RCSTACK_HOME: rc },
+      env: gitEnv({ HOME: home, RCSTACK_HOME: rc }),
     });
     assert.equal(sRes.status, 0, `${sRes.stdout}\n${sRes.stderr}`);
     assert.equal(JSON.parse(sRes.stdout).in_sync, true);
 
     // receipt & log wrappers forward --help without swallowing flags
-    const rRes = spawnSync(cli, ['receipt', '--help'], { encoding: 'utf8', env: { ...process.env, HOME: home, RCSTACK_HOME: rc } });
+    const rRes = spawnSync(cli, ['receipt', '--help'], { encoding: 'utf8', env: gitEnv({ HOME: home, RCSTACK_HOME: rc }) });
     assert.equal(rRes.status, 0, `${rRes.stdout}\n${rRes.stderr}`);
     assert.match(rRes.stdout, /rc-receipt\.mjs/);
 
-    const lRes = spawnSync(cli, ['log', '--help'], { encoding: 'utf8', env: { ...process.env, HOME: home, RCSTACK_HOME: rc } });
+    const lRes = spawnSync(cli, ['log', '--help'], { encoding: 'utf8', env: gitEnv({ HOME: home, RCSTACK_HOME: rc }) });
     assert.equal(lRes.status, 0, `${lRes.stdout}\n${lRes.stderr}`);
     assert.match(lRes.stdout, /rc-log\.mjs/);
 
@@ -1168,7 +1258,7 @@ esac
     const emptyHome = freshHome();
     const missingRes = spawnSync(cli, ['verify', '--help'], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: emptyHome, RCSTACK_HOME: path.join(emptyHome, '.rcstack') },
+      env: gitEnv({ HOME: emptyHome, RCSTACK_HOME: path.join(emptyHome, '.rcstack') }),
     });
     assert.equal(missingRes.status, 1);
     assert.match(missingRes.stderr, /rcstack is not installed/);
@@ -1191,7 +1281,7 @@ esac
 
     const stRes = spawnSync(cli, ['status', '--home', home, '--repo', repo], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, PATH: `${trapBin}:${process.env.PATH}` },
+      env: gitEnv({ HOME: home, PATH: `${trapBin}:${process.env.PATH}` }),
     });
     assert.equal(stRes.status, 0, `${stRes.stdout}\n${stRes.stderr}`);
     assert.match(stRes.stdout, new RegExp(`version:\\s+${VERSION.replaceAll('.', '\\.')}`));
@@ -1202,13 +1292,13 @@ esac
     const initRes = spawnSync(cli, [
       'state', 'init', '--repo', repo, '--runtime-dir', path.join(home, '.rcstack/runtime'),
       '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'test status',
-    ], { encoding: 'utf8', env: { ...process.env, HOME: home, RCSTACK_HOME: path.join(home, '.rcstack') } });
+    ], { encoding: 'utf8', env: gitEnv({ HOME: home, RCSTACK_HOME: path.join(home, '.rcstack') }) });
     assert.equal(initRes.status, 0, initRes.stderr);
 
     fs.writeFileSync(path.join(repo, 'a.txt'), 'dirty\n');
     const driftRes = spawnSync(cli, ['status', '--home', home, '--repo', repo], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, PATH: `${trapBin}:${process.env.PATH}` },
+      env: gitEnv({ HOME: home, PATH: `${trapBin}:${process.env.PATH}` }),
     });
     assert.equal(driftRes.status, 0, `${driftRes.stdout}\n${driftRes.stderr}`);
     assert.match(driftRes.stdout, /task state:\s+TRIAGE.*DRIFT/);
@@ -1221,7 +1311,7 @@ esac
     }));
     const updRes = spawnSync(cli, ['status', '--home', home, '--repo', repo, '--check-update', '--release-json', fixture], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home },
+      env: gitEnv({ HOME: home }),
     });
     assert.equal(updRes.status, 0, `${updRes.stdout}\n${updRes.stderr}`);
     assert.match(updRes.stdout, /rcstack update --check/);
@@ -1233,7 +1323,7 @@ esac
     const cli = path.join(home, '.local/bin/rcstack');
     const rc = path.join(home, '.rcstack');
 
-    const okRes = spawnSync(cli, ['doctor', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const okRes = spawnSync(cli, ['doctor', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(okRes.status, 0, `${okRes.stdout}\n${okRes.stderr}`);
     assert.match(okRes.stdout, /rcstack doctor: .* 0 failed -> PASS/);
 
@@ -1244,7 +1334,7 @@ esac
     fs.writeFileSync(path.join(rc, 'profiles/bad.yaml'), 'not: [valid]\n');
     assert.equal(spawnSync('git', ['-C', path.join(rc, 'runtime'), 'remote', 'add', 'origin', 'https://example.invalid/r.git'], { env: gitEnv() }).status, 0);
 
-    const badRes = spawnSync(cli, ['doctor', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const badRes = spawnSync(cli, ['doctor', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(badRes.status, 1, badRes.stdout);
     assert.match(badRes.stdout, /\[FAIL\] dist directory .* is writable/);
     assert.match(badRes.stdout, /\[FAIL\] harness link misdirected: .*\.cursor\/skills\/rc-setup/);
@@ -1258,7 +1348,7 @@ esac
     const cli = path.join(home, '.local/bin/rcstack');
     const rc = path.join(home, '.rcstack');
 
-    const noDrift = spawnSync(cli, ['profile', 'diff', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const noDrift = spawnSync(cli, ['profile', 'diff', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(noDrift.status, 0, `${noDrift.stdout}\n${noDrift.stderr}`);
     assert.match(noDrift.stdout, /no drift/);
 
@@ -1266,20 +1356,20 @@ esac
     fs.writeFileSync(mainProfile, `${fs.readFileSync(mainProfile, 'utf8')}\n# local comment\n`);
     fs.writeFileSync(path.join(rc, 'profiles', `.${MAIN_PROFILE}.bak-20261128T000000Z`), '# backup\n');
 
-    const listRes = spawnSync(cli, ['profile', 'list', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const listRes = spawnSync(cli, ['profile', 'list', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(listRes.status, 0, `${listRes.stdout}\n${listRes.stderr}`);
     assert.match(listRes.stdout, /rcstack-main\.yaml \(active primary\)/);
     assert.match(listRes.stdout, /\.rcstack-main\.yaml\.bak-20261128T000000Z/);
 
-    const diffRes = spawnSync(cli, ['profile', 'diff', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const diffRes = spawnSync(cli, ['profile', 'diff', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(diffRes.status, 0, `${diffRes.stdout}\n${diffRes.stderr}`);
     assert.match(diffRes.stdout, /\+# local comment/);
 
-    const valOk = spawnSync(cli, ['profile', 'validate', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const valOk = spawnSync(cli, ['profile', 'validate', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(valOk.status, 0, `${valOk.stdout}\n${valOk.stderr}`);
 
     fs.writeFileSync(mainProfile, 'broken: [1, 2]\n');
-    const valBad = spawnSync(cli, ['profile', 'validate', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const valBad = spawnSync(cli, ['profile', 'validate', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(valBad.status, 1);
   });
 
@@ -1297,29 +1387,29 @@ esac
     assert.equal(install(home, ['--sync-shipped-profiles']).status, 0);
     assert.equal(fs.readFileSync(mainProfile, 'utf8'), shippedBytes);
 
-    const listRes = spawnSync(cli, ['rollback', '--list', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const listRes = spawnSync(cli, ['rollback', '--list', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(listRes.status, 0, listRes.stderr);
     assert.match(listRes.stdout, /\.rcstack-main\.yaml\.bak-/);
 
     // Dry-run changes nothing
-    const dryRes = spawnSync(cli, ['rollback', '--latest', '--dry-run', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const dryRes = spawnSync(cli, ['rollback', '--latest', '--dry-run', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(dryRes.status, 0, dryRes.stderr);
     assert.equal(fs.readFileSync(mainProfile, 'utf8'), shippedBytes);
 
     // Path traversal and invalid backup are rejected
-    const travRes = spawnSync(cli, ['rollback', '--profile', '../etc/passwd', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const travRes = spawnSync(cli, ['rollback', '--profile', '../etc/passwd', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(travRes.status, 1);
     assert.match(travRes.stderr, /invalid backup filename/);
 
     const badBak = '.rcstack-main.yaml.bak-20261128T000001Z';
     fs.writeFileSync(path.join(rc, 'profiles', badBak), 'broken: [1]\n');
-    const badRes = spawnSync(cli, ['rollback', '--profile', badBak, '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const badRes = spawnSync(cli, ['rollback', '--profile', badBak, '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(badRes.status, 1);
     assert.match(badRes.stderr, /failed profile validation/);
     fs.unlinkSync(path.join(rc, 'profiles', badBak));
 
     // Real rollback restores tweaked profile
-    const okRes = spawnSync(cli, ['rollback', '--latest', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const okRes = spawnSync(cli, ['rollback', '--latest', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(okRes.status, 0, `${okRes.stdout}\n${okRes.stderr}`);
     assert.equal(fs.readFileSync(mainProfile, 'utf8'), tweaked);
   });
@@ -1336,11 +1426,11 @@ esac
     fs.symlinkSync('/tmp/unrelated-skill', otherLink);
 
     const before = snapshot(home);
-    const dryRes = spawnSync(cli, ['uninstall', '--dry-run', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const dryRes = spawnSync(cli, ['uninstall', '--dry-run', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(dryRes.status, 0, dryRes.stderr);
     assert.deepEqual(snapshot(home), before, 'uninstall --dry-run changes nothing');
 
-    const res = spawnSync(cli, ['uninstall', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const res = spawnSync(cli, ['uninstall', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
     assert.equal(fs.existsSync(path.join(rc, 'dist')), false, 'dist removed');
     assert.equal(fs.existsSync(path.join(rc, 'install-meta.json')), false, 'install-meta.json removed');
@@ -1352,7 +1442,7 @@ esac
     // Re-install and test --purge-profiles --purge-runtime
     fs.unlinkSync(otherLink);
     assert.equal(install(home).status, 0);
-    const purgeRes = spawnSync(cli, ['uninstall', '--purge-profiles', '--purge-runtime', '--home', home], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const purgeRes = spawnSync(cli, ['uninstall', '--purge-profiles', '--purge-runtime', '--home', home], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(purgeRes.status, 0, purgeRes.stderr);
     assert.equal(fs.existsSync(path.join(rc, 'profiles')), false, 'profiles purged');
     assert.equal(fs.existsSync(path.join(rc, 'runtime')), false, 'runtime purged');
@@ -1362,7 +1452,7 @@ esac
     const fakeApp = freshDir('non-rcstack-app');
     fs.mkdirSync(path.join(fakeApp, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(fakeApp, 'dist/bundle.js'), 'console.log(1);\n');
-    const refuseRes = spawnSync(cli, ['uninstall', '--home', home, '--rcstack-home', fakeApp], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const refuseRes = spawnSync(cli, ['uninstall', '--home', home, '--rcstack-home', fakeApp], { encoding: 'utf8', env: gitEnv({ HOME: home }) });
     assert.equal(refuseRes.status, 1);
     assert.match(refuseRes.stderr, /does not appear to be an rcstack installation/);
     assert.equal(fs.existsSync(path.join(fakeApp, 'dist/bundle.js')), true, 'non-rcstack dist/ was NOT deleted');
@@ -1477,4 +1567,574 @@ describe('custom root artifacts/ exclusion in install and release packaging (DEC
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/acquire-taste\.md/);
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/research\/consensus\.md/);
   });
+});
+
+test('installation metadata fields cannot shift into one another in shell diagnostics', () => {
+  const { rc, run } = shellFixture();
+  const file = path.join(rc, 'install-meta.json');
+  const valid = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const write = (meta) => fs.writeFileSync(file, JSON.stringify(meta));
+  assert.equal(run(['doctor']).status, 0);
+  for (const change of [
+    { commit_sha: undefined }, { commit_sha: '' }, { commit_sha: 22 }, { source: undefined },
+    { source: 'local\tother' }, { version: '9.8.7\ninvalid' }, { version: ' ' }, { version: undefined },
+  ]) {
+    write({ ...valid, ...change });
+    const doctor = run(['doctor']);
+    assert.equal(doctor.status, 1, JSON.stringify(change) + doctor.stdout);
+    assert.match(doctor.stdout, /\[FAIL\] install-meta.json/);
+    for (const cmd of ['status', 'version']) {
+      const result = run([cmd]);
+      assert.equal(result.status, 1, cmd + ' ' + result.stdout);
+      assert.match(result.stderr, /invalid.*(install|metadata)|install.*invalid/);
+    }
+  }
+  for (const source of ['local', 'release']) {
+    write({ ...valid, source, dirty: undefined });
+    const status = run(['status']);
+    assert.equal(status.status, 0, status.stderr);
+    assert.ok(status.stdout.includes(source + ', commit ' + valid.commit_sha + ', dirty: unknown'));
+    assert.equal(run(['doctor']).status, 0);
+  }
+  const release = path.join(rc, 'latest.json');
+  fs.writeFileSync(release, JSON.stringify({
+    tag_name: 'v9.8.7',
+    assets: [{ name: 'install.sh', browser_download_url: 'https://github.com/RobinChiam/rcstack/releases/download/v9.8.7/install.sh' }],
+  }));
+  const check = ['update', '--check', '--rcstack-home', rc, '--release-json', release];
+  assert.match(run(check).stdout, /up to date/);
+  write({ ...valid, source: 'invalid' });
+  for (const args of [check, ['uninstall', '--dry-run'], ['status'], ['version'], ['doctor']]) {
+    const result = run(args);
+    assert.equal(result.status, 1, args.join(' ') + result.stdout);
+  }
+  write({ ...valid, commit_sha: 'unknown' });
+  assert.equal(run(['doctor']).status, 0, 'local archive without Git metadata');
+});
+
+test('installation metadata cannot turn an uncomparable version into an automatic update', () => {
+  const { rc, run } = shellFixture();
+  const file = path.join(rc, 'install-meta.json');
+  const valid = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const release = path.join(rc, 'older.json');
+  fs.writeFileSync(release, JSON.stringify({
+    tag_name: 'v9.8.6',
+    assets: [{ name: 'install.sh', browser_download_url: 'https://github.com/RobinChiam/rcstack/releases/download/v9.8.6/install.sh' }],
+  }));
+  const update = mode => run(['update', mode, '--rcstack-home', rc, '--release-json', release]);
+  const write = extra => fs.writeFileSync(file, JSON.stringify({ ...valid, ...extra }));
+  assert.match(update('--check').stdout, /ahead/);
+  assert.match(update('--dry-run').stdout, /ahead.*--force/);
+  for (const version of ['unknown', 'none', 'symlink', 'invalid', ' 9.8.7', '9.8.7 ', 'corrupt', '9.8.7-local']) {
+    write({ version });
+    for (const mode of ['--check', '--dry-run']) {
+      const result = update(mode);
+      assert.equal(result.status, 1, version + ' ' + result.stdout);
+      assert.match(result.stderr, /invalid|cannot compare/i);
+      assert.doesNotMatch(result.stdout, /update available|would run install/);
+    }
+    if (version !== 'corrupt' && version !== '9.8.7-local') {
+      for (const command of ['version', 'status', 'doctor']) assert.equal(run([command]).status, 1, version);
+    }
+  }
+  for (const extra of [{ dirty: 'false' }, { source: 'release', commit_sha: 'unknown' }]) {
+    write(extra);
+    assert.equal(run(['doctor']).status, 1);
+    assert.equal(update('--dry-run').status, 1);
+  }
+  write({ commit_sha: 'unknown', dirty: true });
+  assert.match(run(['status']).stdout, /local, commit unknown, dirty: true/);
+  assert.match(run(['version']).stdout, /local, commit unknown/);
+  assert.match(update('--check').stdout, /ahead/);
+  write({ version: '9.8.7-local' });
+  for (const command of ['version', 'doctor', 'status']) {
+    const result = run([command]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /9\.8\.7-local/);
+  }
+  fs.renameSync(file, file + '.saved');
+  assert.match(run(['version']).stdout, /not installed/);
+  assert.match(update('--check').stdout, /installed:\s+none/);
+  fs.symlinkSync(file + '.saved', file);
+  assert.equal(run(['version']).status, 1);
+  assert.equal(update('--dry-run').status, 1);
+});
+
+test('installation metadata distinguishes a missing file from a directory or pipe', () => {
+  const { rc, run } = shellFixture();
+  const file = path.join(rc, 'install-meta.json');
+  fs.unlinkSync(file);
+  const release = path.join(rc, 'current.json');
+  fs.writeFileSync(release, JSON.stringify({
+    tag_name: 'v9.8.6',
+    assets: [{ name: 'install.sh', browser_download_url: 'https://github.com/RobinChiam/rcstack/releases/download/v9.8.6/install.sh' }],
+  }));
+  const update = mode => run(['update', mode, '--rcstack-home', rc, '--release-json', release]);
+  assert.match(run(['version']).stdout, /not installed/);
+  for (const kind of ['directory', 'fifo']) {
+    if (kind === 'directory') fs.mkdirSync(file);
+    else assert.equal(spawnSync('mkfifo', [file]).status, 0);
+    for (const result of [run(['version']), update('--check'), update('--dry-run')]) {
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /invalid install metadata/);
+      assert.doesNotMatch(result.stdout, /update available|would run install/);
+    }
+    if (kind === 'directory') fs.rmdirSync(file);
+    else fs.unlinkSync(file);
+  }
+});
+
+test('doctor requires a successful remote check on the actual shadow repository', () => {
+  const { rc, run } = shellFixture();
+  const runtime = path.join(rc, 'runtime');
+  const git = path.join(runtime, '.git');
+  const saved = path.join(rc, 'saved-git');
+  assert.equal(run(['doctor']).status, 0);
+  const withRemote = run(['doctor'], {
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'remote.fixture.url', GIT_CONFIG_VALUE_0: 'https://example.invalid/repo',
+  });
+  assert.equal(withRemote.status, 1, withRemote.stdout);
+  assert.match(withRemote.stdout, /has configured remote.*fixture/);
+  fs.renameSync(git, saved);
+  fs.mkdirSync(git);
+  for (const parent of [false, true]) {
+    if (parent) {
+      const init = spawnSync('git', ['init', '-q', '-b', 'fixture', rc], { encoding: 'utf8', env: gitEnv({ HOME: rc }) });
+      assert.equal(init.status, 0, init.stderr);
+    }
+    const before = snapshot(runtime);
+    const broken = run(['doctor']);
+    assert.equal(broken.status, 1, broken.stdout);
+    assert.match(broken.stdout, /\[FAIL\] runtime shadow git/);
+    assert.doesNotMatch(broken.stdout, /initialized with no remotes/);
+    assert.deepEqual(snapshot(runtime), before);
+  }
+  fs.rmdirSync(git);
+  fs.renameSync(saved, git);
+  assert.equal(run(['doctor']).status, 0);
+});
+
+test('doctor checks the exact visible and hidden skill names', () => {
+  const { dist, run } = shellFixture();
+  const dir = path.join(dist, 'skills');
+  assert.equal(run(['doctor']).status, 0);
+  for (const name of ['.extra', '..extra', 'extra', 'rc-router rc-setup']) {
+    const entry = path.join(dir, name);
+    fs.mkdirSync(entry);
+    const before = snapshot(dist);
+    const broken = run(['doctor']);
+    assert.equal(broken.status, 1, name + ' ' + broken.stdout);
+    assert.match(broken.stdout, /\[FAIL\] dist\/skills invalid/);
+    assert.ok(broken.stdout.includes(name));
+    assert.deepEqual(snapshot(dist), before);
+    fs.rmdirSync(entry);
+  }
+  const extra = path.join(dir, '.unknown');
+  fs.writeFileSync(extra, 'extra file');
+  assert.equal(run(['doctor']).status, 1);
+  fs.unlinkSync(extra);
+  assert.equal(run(['doctor']).status, 0);
+});
+
+test('profile diff returns failure on comparison errors but succeeds for ordinary changes', () => {
+  const { rc, dist, run } = shellFixture();
+  const shipped = path.join(dist, 'defaults/profiles', MAIN_PROFILE);
+  const original = fs.readFileSync(shipped);
+  const args = ['profile', 'diff'];
+  const equal = run(args);
+  assert.equal(equal.status, 0);
+  assert.equal(equal.stderr, '');
+  assert.match(equal.stdout, /no drift/);
+  const file = path.join(rc, 'profiles', MAIN_PROFILE);
+  fs.appendFileSync(file, '\n# local change\n');
+  const before = fs.readFileSync(file);
+  const changed = run(args);
+  assert.equal(changed.status, 0);
+  assert.equal(changed.stderr, '');
+  assert.match(changed.stdout, /\+# local change/);
+  fs.writeFileSync(file, original.subarray(0, original.length - 5));
+  const shorter = run(args);
+  assert.equal(shorter.status, 0);
+  assert.equal(shorter.stderr, '');
+  assert.match(shorter.stdout, /^--- /);
+  fs.writeFileSync(file, before);
+  const bin = freshDir('comparison-bin');
+  fs.writeFileSync(path.join(bin, 'diff'), '#!/bin/sh\necho "comparison failed" >&2\nexit 2\n', { mode: 0o755 });
+  const failed = run(args, { PATH: bin + path.delimiter + process.env.PATH });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /comparison failed/);
+  assert.doesNotMatch(failed.stdout, /no drift/);
+  assert.deepEqual(fs.readFileSync(file), before);
+  const cmpBin = freshDir('cmp-bin');
+  fs.writeFileSync(path.join(cmpBin, 'cmp'), '#!/bin/sh\necho "cmp read failed" >&2\nexit 2\n', { mode: 0o755 });
+  const cmpFailed = run(args, { PATH: cmpBin + path.delimiter + process.env.PATH });
+  assert.equal(cmpFailed.status, 1, cmpFailed.stderr);
+  assert.match(cmpFailed.stderr, /cmp read failed/);
+  assert.doesNotMatch(cmpFailed.stdout, /no drift|\+# local change/);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(fs.readFileSync(shipped), original);
+});
+
+test('rollback selectors conflict even when listing or previewing', () => {
+  const { rc, run } = shellFixture();
+  const name = '.' + MAIN_PROFILE + '.bak-20261226T010000Z';
+  const directory = path.join(rc, 'profiles');
+  fs.copyFileSync(path.join(directory, MAIN_PROFILE), path.join(directory, name));
+  fs.appendFileSync(path.join(directory, name), '\n# distinct backup\n');
+  const before = snapshot(rc);
+  const local = fs.readFileSync(path.join(directory, MAIN_PROFILE));
+  for (const selector of [
+    ['--list', '--latest'], ['--latest', '--list'], ['--list', '--profile', name],
+    ['--profile=' + name, '--list'], ['--list', '--profile', '../outside', '--latest'],
+    ['--latest', '--profile', name], ['--profile', name, '--latest'],
+  ]) {
+    for (const flags of [[], ['--dry-run']]) {
+      const result = run(['rollback', ...selector, ...flags]);
+      assert.equal(result.status, 1, JSON.stringify(selector) + result.stdout);
+      assert.match(result.stderr, /cannot be combined|mutually exclusive/);
+      assert.doesNotMatch(result.stdout, /would validate/);
+      assert.equal(result.stdout, '');
+      assert.deepEqual(fs.readFileSync(path.join(directory, MAIN_PROFILE)), local);
+    }
+  }
+  for (const args of [['--profile='], ['--profile', '']]) {
+    const result = run(['rollback', ...args, '--dry-run']);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /needs a backup filename/);
+    assert.equal(result.stdout, '');
+  }
+  for (const args of [[], ['--list'], ['--latest', '--dry-run'], ['--profile', name, '--dry-run']]) {
+    const result = run(['rollback', ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(name));
+  }
+  assert.deepEqual(snapshot(rc), before);
+});
+
+test('status reports real task route, tier and floor on clean and dirty targets', () => {
+  const { home, rc, run } = shellFixture();
+  const repo = freshDir('status-target');
+  const env = gitEnv({ HOME: home });
+  for (const args of [['init', '-q', '-b', 'topic'], ['commit', '--allow-empty', '-qm', 'base']]) {
+    const git = spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8' });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  const status = () => run(['status', '--repo', repo]);
+  const idle = status();
+  assert.equal(idle.status, 0);
+  assert.match(idle.stdout, /task state:\s+none/);
+  const start = run(['state', 'init', '--repo', repo, '--runtime-dir', path.join(rc, 'runtime'),
+    '--profile', 'rcstack-research', '--playbook', 'research-report', '--tier', '2',
+    '--required-assurance', 'A3', '--goal', 'private fixture goal']);
+  assert.equal(start.status, 0, start.stderr);
+  const before = snapshot(path.join(rc, 'runtime'));
+  for (const dirty of [false, true]) {
+    if (dirty) fs.writeFileSync(path.join(repo, 'pending'), 'pending');
+    const result = status();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /TRIAGE \(rcstack-research\/research-report, T2, achieved A0 \/ floor A3,/);
+    assert.match(result.stdout, dirty ? /DRIFT/ : /in_sync/);
+    assert.doesNotMatch(result.stdout, /undefined|private fixture goal/);
+    assert.deepEqual(snapshot(path.join(rc, 'runtime')), before);
+  }
+});
+
+test('status fails safely when the full task view is unavailable or inconsistent', () => {
+  const { home, rc, dist, run } = shellFixture();
+  const repo = freshDir('status-target');
+  const env = gitEnv({ HOME: home });
+  for (const args of [['init', '-q', '-b', 'topic'], ['commit', '--allow-empty', '-qm', 'base']]) {
+    const git = spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8' });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  const start = run(['state', 'init', '--repo', repo, '--runtime-dir', path.join(rc, 'runtime'),
+    '--profile', 'rcstack-research', '--playbook', 'research-report', '--tier', '2',
+    '--required-assurance', 'A3', '--goal', 'private fixture goal']);
+  assert.equal(start.status, 0, start.stderr);
+  // Wrap the installed state script so reconcile stays real while show is perturbed.
+  const scripts = path.join(dist, 'scripts');
+  fs.chmodSync(dist, 0o755);
+  fs.chmodSync(scripts, 0o755);
+  fs.renameSync(path.join(scripts, 'rc-state.mjs'), path.join(scripts, 'rc-state-real.mjs'));
+  fs.writeFileSync(path.join(scripts, 'rc-state.mjs'), `import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+const real = fileURLToPath(new URL('./rc-state-real.mjs', import.meta.url));
+const res = spawnSync(process.execPath, [real, ...process.argv.slice(2)], { encoding: 'utf8' });
+const mode = process.env.FAKE_SHOW;
+if (process.argv[2] !== 'show' || !mode) {
+  process.stdout.write(res.stdout); process.stderr.write(res.stderr); process.exit(res.status);
+}
+if (mode === 'fail') { process.stderr.write('private fixture goal'); process.exit(1); }
+const d = JSON.parse(res.stdout);
+if (mode === 'rev') d.rev += 1;
+if (mode === 'head') d.head_sha = 'f'.repeat(40);
+if (mode === 'route') delete d.required_assurance;
+if (mode === 'garbage') { process.stdout.write('private fixture goal {'); process.exit(0); }
+process.stdout.write(JSON.stringify(d));
+`);
+  const before = snapshot(path.join(rc, 'runtime'));
+  const control = run(['status', '--repo', repo]);
+  assert.equal(control.status, 0, control.stderr);
+  assert.match(control.stdout, /research-report, T2, achieved A0 \/ floor A3, in_sync/);
+  for (const mode of ['fail', 'rev', 'head', 'route', 'garbage']) {
+    const result = run(['status', '--repo', repo], { FAKE_SHOW: mode });
+    assert.notEqual(result.status, 0, mode);
+    assert.match(result.stderr, /task details unavailable/, mode);
+    assert.doesNotMatch(result.stdout, /task state:|undefined/, mode);
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /private fixture goal/, mode);
+  }
+  assert.deepEqual(snapshot(path.join(rc, 'runtime')), before);
+});
+
+test('profile availability distinguishes an unrelated YAML file from an active routing profile', () => {
+  const { rc, dist, run } = shellFixture();
+  const main = path.join(rc, 'profiles', MAIN_PROFILE);
+  const custom = path.join(rc, 'profiles', 'custom.yaml');
+  const shipped = path.join(dist, 'defaults/profiles', MAIN_PROFILE);
+  const contents = fs.readFileSync(main);
+  fs.renameSync(main, custom);
+  const fallback = run(['profile', 'list']);
+  assert.equal(fallback.status, 0);
+  assert.match(fallback.stdout, /shipped default/);
+  assert.equal(run(['doctor']).status, 0);
+  fs.unlinkSync(shipped);
+  const before = snapshot(rc);
+  const list = run(['profile', 'list']);
+  assert.equal(list.status, 0);
+  assert.match(list.stdout, /custom\.yaml/);
+  assert.match(list.stdout, /active:\s+unavailable/i);
+  assert.doesNotMatch(list.stdout, /active:\s+shipped default/);
+  const dashboard = run(['status']);
+  assert.equal(dashboard.status, 1);
+  assert.match(dashboard.stderr, /no routing profile|profile.*unavailable/i);
+  const diagnostic = run(['doctor']);
+  assert.equal(diagnostic.status, 1, diagnostic.stdout);
+  assert.match(diagnostic.stdout, /\[FAIL\].*shipped default/);
+  assert.deepEqual(snapshot(rc), before);
+  fs.unlinkSync(custom);
+  const empty = run(['profile', 'list']);
+  assert.equal(empty.status, 0);
+  assert.match(empty.stdout, /active:\s+unavailable/);
+  assert.doesNotMatch(empty.stdout, /using shipped default/);
+  fs.writeFileSync(main, contents);
+  const restored = run(['status']);
+  assert.equal(restored.status, 0);
+  assert.match(restored.stdout, /local consolidated/);
+  assert.equal(run(['doctor']).status, 0);
+});
+
+test('profile availability never marks an ignored linked name as the active primary', () => {
+  const { rc, run } = shellFixture();
+  const local = path.join(rc, 'profiles', MAIN_PROFILE);
+  const other = path.join(rc, 'profiles', 'copy.yaml');
+  fs.renameSync(local, other);
+  fs.symlinkSync(other, local);
+  const list = run(['profile', 'list']);
+  assert.equal(list.status, 0);
+  assert.match(list.stdout, /active:\s+shipped default/);
+  assert.doesNotMatch(list.stdout, /rcstack-main\.yaml \(active primary\)/);
+});
+
+test('profile availability checks the shipped default for domains missing a legacy profile', () => {
+  const { rc, dist, run } = shellFixture();
+  const local = path.join(rc, 'profiles', MAIN_PROFILE);
+  const shipped = path.join(dist, 'defaults/profiles', MAIN_PROFILE);
+  fs.unlinkSync(local);
+  const yaml = (value, indent = '') => {
+    if (Array.isArray(value)) return value.map(v => indent + '- ' + JSON.stringify(v) + '\n').join('');
+    return Object.entries(value).map(([key, v]) => {
+      const prefix = indent + JSON.stringify(key) + ':';
+      if (Array.isArray(v) && v.length === 0) return prefix + ' []\n';
+      if (v && typeof v === 'object') return prefix + '\n' + yaml(v, indent + '  ');
+      return prefix + ' ' + JSON.stringify(v) + '\n';
+    }).join('');
+  };
+  for (const domain of ['study', 'research', 'engineering']) {
+    const result = run(['verify', '--profile', path.join(ROOT, 'profiles', MAIN_PROFILE),
+      '--schema', path.join(ROOT, 'profiles/schema.json'), '--domain', domain]);
+    assert.equal(result.status, 0, result.stderr);
+    const legacy = JSON.parse(result.stdout);
+    assert.equal(legacy.domain, domain);
+    fs.writeFileSync(path.join(rc, 'profiles', 'rcstack-' + domain + '.yaml'), yaml(legacy));
+    if (domain === 'study') {
+      assert.equal(run(['doctor']).status, 0);
+      for (const cmd of [['status'], ['profile', 'list']]) {
+        const partial = run(cmd);
+        assert.equal(partial.status, 0);
+        assert.match(partial.stdout, /legacy domain.*rcstack-study.*and shipped default/);
+      }
+      fs.unlinkSync(shipped);
+      const incomplete = run(['status']);
+      assert.equal(incomplete.status, 1);
+      assert.match(incomplete.stderr, /unavailable for one or more domains/);
+      const list = run(['profile', 'list']);
+      assert.equal(list.status, 0);
+      assert.match(list.stdout, /active:\s+unavailable/);
+      assert.match(list.stdout, /rcstack-study[.]yaml/);
+    }
+    if (domain !== 'engineering') {
+      const diagnosis = run(['doctor']);
+      assert.equal(diagnosis.status, 1, diagnosis.stdout);
+      assert.match(diagnosis.stdout, /\[FAIL\].*shipped default/);
+      assert.equal(run(['route', 'feature-build', '--json']).status, 1);
+      assert.equal(run(['route', 'topic-deep-dive', '--json']).status, 0);
+      if (domain === 'study') fs.writeFileSync(shipped, 'invalid: true\n');
+    }
+  }
+  assert.equal(run(['doctor']).status, 0, 'local coverage now spans all domains');
+  fs.unlinkSync(shipped);
+  assert.equal(run(['doctor']).status, 0, 'fully covered without a default');
+  for (const cmd of [['status'], ['profile', 'list']]) {
+    const complete = run(cmd);
+    assert.equal(complete.status, 0);
+    assert.match(complete.stdout, /legacy domain/);
+    assert.doesNotMatch(complete.stdout, /unavailable|shipped default/);
+    for (const name of LEGACY_PROFILES) assert.ok(complete.stdout.includes(name));
+  }
+  for (const name of ['feature-build', 'topic-deep-dive', 'research-report']) {
+    assert.equal(run(['route', name, '--json']).status, 0);
+  }
+});
+
+test('update guidance preserves both inspected roots when they differ from defaults', () => {
+  const { home, rc, run } = shellFixture();
+  const release = path.join(home, 'release.json');
+  fs.writeFileSync(release, JSON.stringify({ tag_name: 'v10.0.0', assets: [{
+    name: 'install.sh', browser_download_url: 'https://github.com/RobinChiam/rcstack/releases/download/v10.0.0/install.sh',
+  }] }));
+  const check = ['--release-json', release];
+  const status = ['status', '--check-update', ...check];
+  const escape = s => spawnSync('bash', ['-c', 'printf "%q" "$1"', 'quote', s], {
+    cwd: home, env: gitEnv({ HOME: home }), encoding: 'utf8',
+  }).stdout;
+  const expectHint = (args, harness, runtime) => {
+    const result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    const hint = result.stdout.split('\n').find(line => line.includes('next:'));
+    assert.ok(hint?.includes('rcstack update --home ' + escape(harness) + ' --rcstack-home ' + escape(runtime)), result.stdout);
+  };
+  expectHint(status, home, rc);
+  const other = path.join(home, "other ' $home");
+  const runtime = path.join(home, 'other runtime; $chosen');
+  fs.mkdirSync(other);
+  fs.renameSync(rc, runtime);
+  const args = ['--home', other, '--rcstack-home', runtime];
+  const direct = spawnSync(path.join(runtime, 'dist/bin/rcstack'), ['update', '--check', ...args, ...check], {
+    cwd: home, env: gitEnv({ HOME: home, RCSTACK_HOME: rc }), encoding: 'utf8',
+  });
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.ok(direct.stdout.includes('rcstack update --home ' + escape(other) + ' --rcstack-home ' + escape(runtime)), direct.stdout);
+  const normal = spawnSync(path.join(runtime, 'dist/bin/rcstack'), ['update', '--check', ...check], {
+    cwd: home, env: gitEnv({ HOME: home }), encoding: 'utf8',
+  });
+  assert.equal(normal.status, 0, normal.stderr);
+  assert.match(normal.stdout, /run 'rcstack update'/);
+});
+
+test('profile display refuses blocked main and legacy choices without hiding valid precedence', () => {
+  const { rc, run } = shellFixture();
+  const main = path.join(rc, 'profiles', MAIN_PROFILE);
+  const legacy = path.join(rc, 'profiles', 'rcstack-engineering.yaml');
+  const assertBlocked = () => {
+    const status = run(['status']);
+    assert.equal(status.status, 1, status.stdout);
+    assert.match(status.stderr, /unavailable/);
+    const list = run(['profile', 'list']);
+    assert.match(list.stdout, /active:\s+unavailable/);
+    assert.doesNotMatch(list.stdout, /active:.*shipped default \(/);
+  };
+  fs.mkdirSync(legacy);
+  assert.equal(run(['status']).status, 0);
+  assert.match(run(['profile', 'list']).stdout, /active:\s+local consolidated/);
+  fs.unlinkSync(main);
+  assertBlocked();
+  fs.rmdirSync(legacy);
+  fs.mkdirSync(main);
+  assertBlocked();
+  fs.rmdirSync(main);
+  assert.equal(run(['status']).status, 0);
+  assert.match(run(['profile', 'list']).stdout, /active:\s+shipped default/);
+});
+
+test('update source hint carries the repository and both selected directories', () => {
+  const { home, rc, run } = shellFixture();
+  const release = path.join(home, 'hint.json');
+  for (const source of ['fixture/channel', 'RobinChiam/rcstack']) {
+    fs.writeFileSync(release, JSON.stringify({ tag_name: 'v10.0.1', assets: [{
+      name: 'install.sh', browser_download_url: 'https://github.com/' + source + '/releases/download/v10.0.1/install.sh',
+    }] }));
+    for (const args of [['--repo', source], ['--repo=' + source]]) {
+      const result = run(['update', '--check', ...args, '--rcstack-home', rc, '--release-json', release]);
+      assert.equal(result.status, 0, result.stderr);
+      const hint = result.stdout.split('\n').find(line => line.includes('next:'));
+      assert.match(hint, /--home /);
+      assert.match(hint, /--rcstack-home /);
+      if (source === 'fixture/channel') assert.match(hint, /--repo fixture\/channel/);
+      else assert.doesNotMatch(hint, /--repo/);
+    }
+  }
+});
+
+test('metadata lookup errors cannot masquerade as a fresh installation', () => {
+  const { home, run } = shellFixture();
+  const release = path.join(home, 'check-release.json');
+  fs.writeFileSync(release, JSON.stringify({ tag_name: 'v1.0.0', assets: [{
+    name: 'install.sh', browser_download_url: 'https://github.com/RobinChiam/rcstack/releases/download/v1.0.0/install.sh',
+  }] }));
+  const root = path.join(home, 'unavailable');
+  const check = () => run(['update', '--check', '--rcstack-home', root, '--release-json', release]);
+  const fresh = check();
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, /installed:\s+none/);
+  fs.writeFileSync(root, 'preserve');
+  const invalid = check();
+  assert.equal(invalid.status, 1, invalid.stdout);
+  assert.doesNotMatch(invalid.stdout, /update available|installed:\s+none/);
+  assert.equal(fs.readFileSync(root, 'utf8'), 'preserve');
+});
+
+test('structured wrapper preserves JSON when home values are missing', () => {
+  const { run, rc } = shellFixture();
+  for (const command of ['route', 'who-reviews', 'stats', 'gate']) {
+    for (const flag of ['--rcstack-home', '--home']) {
+      const result = run([command, flag, '--json']);
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr, '');
+      const body = JSON.parse(result.stdout);
+      assert.equal(body.status, 'ERROR');
+      assert.ok(body.error.includes(flag + ' needs a value'), body.error);
+    }
+  }
+  const valid = run(['stats', '--rcstack-home', rc, '--json']);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(JSON.parse(valid.stdout).file, path.join(rc, 'runtime/telemetry.jsonl'));
+});
+
+test('structured wrapper preserves usage errors and honors explicit roots under conflicting defaults', () => {
+  const { run, rc } = shellFixture();
+  const alternate = freshHome();
+  for (const flag of ['--home', '--rcstack-home']) {
+    for (const args of [[flag + '='], [flag + '=--json'], [flag], [flag, ''], [flag, '--unknown']]) {
+      const plain = run(['stats', ...args]);
+      assert.equal(plain.status, 1);
+      assert.equal(plain.stdout, '');
+      assert.ok(plain.stderr.includes(flag + ' needs a value'), plain.stderr);
+      const json = run(['stats', '--json', ...args]);
+      assert.equal(json.status, 1);
+      assert.equal(json.stderr, '');
+      assert.equal(JSON.parse(json.stdout).error, flag + ' needs a value');
+    }
+  }
+  for (const args of [['--rcstack-home', rc], ['--rcstack-home=' + rc]]) {
+    const explicit = run(['stats', '--json', ...args], { RCSTACK_HOME: alternate });
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.equal(JSON.parse(explicit.stdout).file, path.join(rc, 'runtime/telemetry.jsonl'));
+  }
+  const selected = path.join(alternate, '.rcstack');
+  fs.renameSync(rc, selected);
+  const viaHome = spawnSync(path.join(selected, 'dist/bin/rcstack'), ['stats', '--home', alternate, '--json'], {
+    env: gitEnv({ HOME: freshHome() }), encoding: 'utf8', cwd: alternate,
+  });
+  assert.equal(viaHome.status, 0, viaHome.stderr);
+  assert.equal(JSON.parse(viaHome.stdout).file, path.join(selected, 'runtime/telemetry.jsonl'));
 });

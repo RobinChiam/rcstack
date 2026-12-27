@@ -13,7 +13,9 @@ const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sc
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-log-'));
 const FAKE_HOME = path.join(SANDBOX, 'home');
 fs.mkdirSync(FAKE_HOME);
+// A live runtime override in the parent must never redirect these children (DEC-072).
 const ENV = { ...process.env, HOME: FAKE_HOME };
+delete ENV.RCSTACK_HOME;
 const SCHEMA = JSON.parse(fs.readFileSync(DEFAULT_SCHEMA, 'utf8'));
 
 after(() => fs.rmSync(SANDBOX, { recursive: true, force: true }));
@@ -689,4 +691,495 @@ describe('v0.3.6 telemetry fixtures and consensus semantic guards (DEC-035, AC8)
       ['artifact-build', 'acquire-taste', 'consensus', 'consensus', 'feature-build'],
     );
   });
+});
+
+test('option values cannot swallow dry-run or default to the working directory', () => {
+  const cwd = path.dirname(tmpFile());
+  fs.mkdirSync(cwd);
+  const invoke = (args) => spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd, env: { ...ENV, HOME: cwd }, input: JSON.stringify(event()), encoding: 'utf8',
+  });
+  for (const flag of ['--runtime-dir', '--file', '--schema', '--json']) {
+    for (const args of [[flag], [flag, '--dry-run'], [flag, ''], [flag + '=']]) {
+      const result = invoke(args);
+      assert.equal(result.status, 1, JSON.stringify({ args, output: result.stdout }));
+      const rejected = JSON.parse(result.stdout);
+      assert.equal(rejected.status, 'REJECTED');
+      assert.ok(rejected.errors.some(e => e.includes('usage:') && e.includes(flag)), rejected.errors.join('\n'));
+      assert.deepEqual(fs.readdirSync(cwd), [], 'no writes for ' + JSON.stringify(args));
+    }
+  }
+  const dry = invoke(['--file', './--dry-run', '--dry-run']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(JSON.parse(dry.stdout).status, 'DRY_RUN');
+  assert.deepEqual(fs.readdirSync(cwd), []);
+  const valid = invoke(['--runtime-dir=logs with spaces']);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cwd, 'logs with spaces/telemetry.jsonl'), 'utf8')), event());
+});
+
+test('a short telemetry append cannot report a complete row', (t) => {
+  const file = tmpFile();
+  const prior = '{"earlier":1}\n';
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, prior);
+  const line = '{"text":"café"}';
+  const write = fs.writeSync;
+  const bytes = Buffer.from(line + '\n');
+  // Simulate a short write which still writes as many bytes as there are JS characters.
+  const limit = (line + '\n').length;
+  assert.ok(limit < bytes.length);
+  t.mock.method(fs, 'writeSync', (fd, data) => write(fd, Buffer.from(data).subarray(0, limit)), { times: 1 });
+  assert.throws(() => appendLine(file, line), /short|incomplete|partial/i);
+  assert.ok(fs.readFileSync(file, 'utf8').startsWith(prior), 'earlier entries stay intact');
+  const next = appendLine(file, line);
+  assert.equal(next, bytes.length + 1, 'byte count includes the repaired separator');
+  assert.equal(fs.readFileSync(file, 'utf8').trimEnd().split('\n').at(-1), line);
+});
+
+test('a zero-byte append reports an error and retains prior bytes', (t) => {
+  const file = tmpFile();
+  const line = JSON.stringify(event());
+  appendLine(file, line);
+  const before = fs.readFileSync(file);
+  t.mock.method(fs, 'writeSync', () => 0, { times: 1 });
+  assert.throws(() => appendLine(file, line), /short|incomplete|partial/i);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+for (const trailingNewline of [true, false]) {
+  test('telemetry rotation uses the incoming file separator, previous LF = ' + trailingNewline, (t) => {
+    const file = tmpFile();
+    const next = file + '.next';
+    const prior = file + '.previous';
+    fs.mkdirSync(path.dirname(file));
+    const original = JSON.stringify(event({ branch: 'previous' })) + (trailingNewline ? '\n' : '');
+    const incoming = JSON.stringify(event({ branch: 'incoming' })) + (trailingNewline ? '' : '\n');
+    const line = JSON.stringify(event({ branch: 'appended' }));
+    fs.writeFileSync(file, original);
+    fs.writeFileSync(next, incoming);
+    const open = fs.openSync;
+    let rotated = false;
+    t.mock.method(fs, 'openSync', (target, flags, ...rest) => {
+      if (!rotated && target === file && (flags & fs.constants.O_APPEND)) {
+        rotated = true;
+        fs.renameSync(file, prior);
+        fs.renameSync(next, file);
+      }
+      return open(target, flags, ...rest);
+    });
+    const count = appendLine(file, line);
+    assert.equal(rotated, true);
+    assert.equal(fs.readFileSync(prior, 'utf8'), original);
+    const result = fs.readFileSync(file, 'utf8');
+    assert.deepEqual(result.trimEnd().split('\n').map(row => JSON.parse(row).branch), ['incoming', 'appended']);
+    assert.equal(count, Buffer.byteLength(result) - Buffer.byteLength(incoming));
+  });
+}
+
+test('telemetry append inspects and writes through one descriptor', (t) => {
+  for (const initial of [null, '', '{"a":1}', '{"a":1}\n']) {
+    const file = tmpFile();
+    fs.mkdirSync(path.dirname(file));
+    if (initial !== null) fs.writeFileSync(file, initial);
+    const opened = [];
+    const open = fs.openSync;
+    const spy = t.mock.method(fs, 'openSync', (target, flags, ...rest) => {
+      if (target === file) opened.push(flags);
+      return open(target, flags, ...rest);
+    });
+    const line = '{"b":2}';
+    const count = appendLine(file, line);
+    spy.mock.restore();
+    assert.equal(opened.length, 1, 'the log is opened once for ' + JSON.stringify(initial));
+    for (const flag of ['O_RDWR', 'O_APPEND', 'O_CREAT', 'O_NOFOLLOW', 'O_NONBLOCK']) {
+      assert.ok(opened[0] & fs.constants[flag], flag);
+    }
+    const expected = (initial ?? '') + (initial && !initial.endsWith('\n') ? '\n' : '') + line + '\n';
+    assert.equal(fs.readFileSync(file, 'utf8'), expected);
+    assert.equal(count, Buffer.byteLength(expected) - Buffer.byteLength(initial ?? ''));
+  }
+});
+
+test('a newly created telemetry log is private to its owner', () => {
+  const file = tmpFile();
+  const mask = process.umask();
+  appendLine(file, '{"a":1}');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600 & ~mask);
+});
+
+test('telemetry append refuses non-regular entries without hanging', () => {
+  const dirCase = tmpFile();
+  fs.mkdirSync(dirCase, { recursive: true });
+  assert.throws(() => appendLine(dirCase, '{"a":1}'), /not a regular file/);
+  const file = tmpFile();
+  fs.mkdirSync(path.dirname(file));
+  const fifo = spawnSync('mkfifo', [file]);
+  assert.equal(fifo.status, 0, fifo.error?.message ?? String(fifo.stderr));
+  assert.throws(() => appendLine(file, '{"a":1}'), /not a regular file/);
+  // A pipe swapped in after the name check is rejected through the opened descriptor. The race
+  // runs in a child with a timeout, so a blocking open fails the test instead of hanging it.
+  const swapped = tmpFile();
+  fs.mkdirSync(path.dirname(swapped));
+  fs.writeFileSync(swapped, '{"kept":1}\n');
+  const moved = swapped + '.moved';
+  const child = `
+    import fs from 'node:fs';
+    import { appendLine } from ${JSON.stringify(SCRIPT)};
+    const [swapped, moved, fifo] = process.argv.slice(1);
+    const open = fs.openSync;
+    let raced = false;
+    fs.openSync = (target, flags, ...rest) => {
+      if (!raced && target === swapped) {
+        raced = true;
+        fs.renameSync(swapped, moved);
+        fs.renameSync(fifo, swapped);
+      }
+      return open(target, flags, ...rest);
+    };
+    try { appendLine(swapped, '{"a":1}'); console.log('appended'); } catch (err) { console.log(raced + ' ' + err.message); }
+  `;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', child, swapped, moved, file], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(res.error, undefined, 'the append must not block on a pipe');
+  assert.match(res.stdout, /^true .*not a regular file/);
+  assert.ok(fs.lstatSync(swapped).isFIFO());
+  assert.equal(fs.readFileSync(moved, 'utf8'), '{"kept":1}\n');
+});
+
+test('a vanished telemetry tail cannot supply the separator for a shorter file', (t) => {
+  const file = tmpFile();
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, '{"previous":"longer"}\n');
+  const read = fs.readSync;
+  t.mock.method(fs, 'readSync', (...args) => {
+    fs.writeFileSync(file, '{"next":1}');
+    return read(...args);
+  }, { times: 1 });
+  assert.throws(() => appendLine(file, '{"added":2}'), /changed|tail/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"next":1}');
+});
+
+test('schema layout never selects which telemetry fields are serialized', () => {
+  const file = tmpFile();
+  const schemaPath = path.join(SANDBOX, 'equivalent-schema.json');
+  const reordered = Object.fromEntries(Object.entries(event()).reverse());
+  const payload = JSON.stringify(reordered);
+  for (const required of [undefined, ['schema_version'], [...TELEMETRY_REQUIRED_FIELDS].reverse()]) {
+    // Round-trip so the in-memory schema is the file the CLI reads (an undefined `required` is absent).
+    const schema = JSON.parse(JSON.stringify({ ...SCHEMA, required, allOf: [...SCHEMA.allOf, { required: SCHEMA.required }] }));
+    fs.writeFileSync(schemaPath, JSON.stringify(schema));
+    const args = ['--schema', schemaPath, '--file', file];
+    const invalid = cli(args, JSON.stringify({ ...event(), repo: undefined }));
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.json.status, 'REJECTED');
+    assert.equal(fs.existsSync(file), false);
+    const preview = cli([...args, '--dry-run'], payload);
+    assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+    assert.equal(preview.json.line, JSON.stringify(event()));
+    assert.equal(fs.existsSync(file), false);
+    const write = cli(args, payload);
+    assert.equal(write.status, 0, write.stderr + write.stdout);
+    const text = fs.readFileSync(file, 'utf8');
+    assert.equal(text, preview.json.line + '\n');
+    assert.deepEqual(validateEvent(JSON.parse(text), SCHEMA), []);
+    assert.deepEqual(validateEvent(JSON.parse(text), schema), []);
+    fs.unlinkSync(file);
+  }
+});
+
+test('schema layout cannot discard or synthesize event fields', () => {
+  const file = tmpFile();
+  const schemaPath = path.join(SANDBOX, 'incomplete-schema.json');
+  fs.writeFileSync(schemaPath, JSON.stringify({ type: 'object' }));
+  for (const changed of [{ ...event(), repo: undefined }, { ...event(), extra: 'unrecognized' }]) {
+    const result = cli(['--schema', schemaPath, '--file', file], JSON.stringify(changed));
+    assert.equal(result.status, 1);
+    assert.equal(result.json?.status, 'REJECTED', result.stderr);
+    assert.equal(fs.existsSync(file), false);
+  }
+});
+
+test('schema layout still enforces a more restrictive custom schema', () => {
+  const file = tmpFile();
+  const schemaPath = path.join(SANDBOX, 'narrower.json');
+  fs.writeFileSync(schemaPath, JSON.stringify({ type: 'object', properties: { verify_attempts: { maximum: 1 } } }));
+  const args = ['--schema', schemaPath, '--file', file];
+  const rejected = cli(args, JSON.stringify(event({ verify_attempts: 2 })));
+  assert.equal(rejected.status, 1);
+  assert.equal(rejected.json.status, 'REJECTED');
+  assert.equal(fs.existsSync(file), false);
+  const good = event({ verify_attempts: 1 });
+  const payload = JSON.stringify(Object.fromEntries(Object.entries(good).reverse()));
+  const preview = cli([...args, '--dry-run'], payload);
+  assert.equal(preview.status, 0);
+  assert.equal(preview.json.line, JSON.stringify(good));
+  assert.equal(fs.existsSync(file), false);
+  const accepted = cli(args, payload);
+  assert.equal(accepted.status, 0, accepted.stderr + accepted.stdout);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), good);
+  assert.equal(fs.readFileSync(file, 'utf8'), preview.json.line + '\n');
+});
+
+test('schema layout retains actionable degraded diagnostics under equivalent constraints', () => {
+  const file = tmpFile();
+  const payload = JSON.stringify(event({ degraded_single_harness: true }));
+  const canonical = cli(['--file', file], payload);
+  assert.equal(canonical.status, 1);
+  assert.match(canonical.json.errors.join(' '), /degraded_single_harness/);
+  const extra = path.join(SANDBOX, 'equivalent-constraints.json');
+  fs.writeFileSync(extra, JSON.stringify({ ...SCHEMA, allOf: [...SCHEMA.allOf, { required: SCHEMA.required }] }));
+  for (const schema of [DEFAULT_SCHEMA, path.relative(process.cwd(), DEFAULT_SCHEMA), extra]) {
+    const result = cli(['--schema', schema, '--file', file], payload);
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.json.errors, canonical.json.errors);
+    assert.equal(fs.existsSync(file), false);
+  }
+});
+
+test('schema layout validates complete payloads before direct semantic checks', () => {
+  for (const schema of [{ type: 'object' }, { anyOf: [{ required: ['extra'] }] }, { required: ['branch'] }]) {
+    for (const input of [null, [], {}, { ...event(), extra: 1 }, { ...event(), repo: undefined }]) {
+      assert.ok(validateEvent(input, schema).length > 0);
+    }
+  }
+  const file = tmpFile();
+  const override = path.join(SANDBOX, 'invalid-shape.json');
+  for (const schema of [null, [], { required: 'repo' }]) {
+    fs.writeFileSync(override, JSON.stringify(schema));
+    const result = cli(['--schema', override, '--file', file], JSON.stringify(event()));
+    assert.equal(result.status, 1);
+    assert.equal(result.json.status, 'REJECTED');
+    assert.equal(fs.existsSync(file), false);
+  }
+});
+
+test('consensus rejects empty and effort-only participant identities before append', () => {
+  const base = event({ profile: 'rcstack-research', playbook: 'consensus',
+    builders: ['Atlas 1', 'Iris 2', 'Sage 3'], reviewers: ['Delta 4'], audit_accepted: {}, audit_dismissed: {} });
+  const file = tmpFile();
+  const append = row => cli(['--file', file], JSON.stringify(row));
+  assert.equal(append(base).status, 0);
+  const before = fs.readFileSync(file);
+  for (const value of ['---', '???', 'high', 'HIGH_xhigh', '(max)', 'ultra ultrathink']) {
+    for (const row of [
+      { ...base, builders: ['Atlas 1', 'Iris 2', value] },
+      { ...base, builders: [...base.builders, value] },
+      { ...base, reviewers: [value] },
+      { ...base, builders: ['Atlas 1', 'Iris 2', value], degraded_single_harness: true,
+        achieved_assurance: 'A1', reviewers: [] },
+    ]) {
+      const result = append(row);
+      assert.equal(result.status, 1, JSON.stringify(row));
+      assert.equal(result.json.status, 'REJECTED');
+      assert.match(result.json.errors.join(' '), /identity|model name/i);
+      assert.deepEqual(fs.readFileSync(file), before);
+    }
+  }
+  for (const value of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink', '???']) {
+    const invalid = { ...base, builders: [...base.builders, value], degraded_single_harness: true,
+      achieved_assurance: 'A1', reviewers: [] };
+    assert.match(validateEvent(invalid, SCHEMA).join(' '), /no model identity/);
+  }
+  const emptySeats = { ...base, builders: ['Atlas 1', 'high', '???'] };
+  const reasons = validateEvent(emptySeats, SCHEMA).join(' ');
+  assert.match(reasons, /at least 3 identity-distinct contributors.*got 1/);
+  for (const key of ['audit_accepted', 'audit_dismissed']) {
+    const invalidReviewer = { ...base, reviewers: ['---'], [key]: { '???': 2 } };
+    const result = append(invalidReviewer);
+    assert.equal(result.status, 1);
+    assert.ok(result.json.errors.some(error => error.includes(key) && error.includes('not listed')));
+    assert.deepEqual(fs.readFileSync(file), before);
+  }
+  const labeled = { ...base, builders: ['Atlas 1 High', 'Iris 2', 'Sage 3'], reviewers: ['Delta 4 medium'],
+    audit_accepted: { 'Delta 4': 1 } };
+  assert.equal(append(labeled).status, 0);
+  assert.equal(append({ ...base, degraded_single_harness: true, reviewers: [], achieved_assurance: 'A1' }).status, 0);
+});
+
+test('logger and statistics use the same nonempty runtime override unless a destination is explicit', () => {
+  const home = path.join(SANDBOX, 'home-for-overrides');
+  const rc = path.join(SANDBOX, 'selected runtime');
+  const dist = path.join(rc, 'dist');
+  const source = path.dirname(path.dirname(SCRIPT));
+  const log = path.join(rc, 'runtime/telemetry.jsonl');
+  const fallback = path.join(home, '.rcstack/runtime/telemetry.jsonl');
+  const explicit = path.join(SANDBOX, 'specific-data');
+  fs.mkdirSync(home);
+  fs.mkdirSync(dist, { recursive: true });
+  for (const name of ['scripts', 'contracts']) {
+    fs.cpSync(path.join(source, name), path.join(dist, name), { recursive: true });
+  }
+  const env = { ...ENV, HOME: home, RCSTACK_HOME: rc };
+  const run = (args, extra = {}) => spawnSync(path.join(source, 'adapters/rcstack.sh'), args, {
+    cwd: home, encoding: 'utf8', env: { ...env, ...extra }, input: JSON.stringify(event()),
+  });
+  const dry = run(['log', '--dry-run']);
+  assert.equal(dry.status, 0, dry.stderr + dry.stdout);
+  assert.equal(JSON.parse(dry.stdout).file, log);
+  assert.equal(fs.existsSync(log), false);
+  const write = run(['log']);
+  assert.equal(write.status, 0, write.stderr + write.stdout);
+  assert.equal(JSON.parse(write.stdout).file, log);
+  assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), event());
+  assert.equal(fs.existsSync(fallback), false);
+  const summary = run(['stats', '--json']);
+  assert.equal(summary.status, 0, summary.stderr + summary.stdout);
+  assert.equal(JSON.parse(summary.stdout).total_runs, 1);
+  const target = tmpFile();
+  assert.equal(run(['log', '--runtime-dir', explicit, '--file', target]).status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), event());
+  assert.equal(fs.existsSync(explicit), false);
+  const redirected = run(['log', '--runtime-dir', explicit]);
+  assert.equal(redirected.status, 0, redirected.stderr);
+  assert.equal(JSON.parse(redirected.stdout).file, path.join(explicit, 'telemetry.jsonl'));
+  for (const empty of ['', undefined]) {
+    const direct = spawnSync(process.execPath, [SCRIPT, '--dry-run'], {
+      cwd: home, encoding: 'utf8', env: { ...env, RCSTACK_HOME: empty }, input: JSON.stringify(event()),
+    });
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.equal(JSON.parse(direct.stdout).file, fallback);
+  }
+  assert.equal(fs.existsSync(fallback), false);
+  // Explicit flags still win over the override on the direct CLI.
+  const pinned = spawnSync(process.execPath, [SCRIPT, '--dry-run', '--runtime-dir', explicit], {
+    cwd: home, encoding: 'utf8', env, input: JSON.stringify(event()),
+  });
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.equal(JSON.parse(pinned.stdout).file, path.join(explicit, 'telemetry.jsonl'));
+  // A selected override with a newline is refused before any write; an explicit file bypasses it.
+  for (const bad of [`${rc}\nevil`, `${rc}\r`]) {
+    for (const dryRun of [true, false]) {
+      const res = spawnSync(process.execPath, [SCRIPT, ...(dryRun ? ['--dry-run'] : [])], {
+        cwd: home, encoding: 'utf8', env: { ...env, RCSTACK_HOME: bad }, input: JSON.stringify(event()),
+      });
+      assert.equal(res.status, 1, res.stdout);
+      assert.equal(JSON.parse(res.stdout).status, 'REJECTED');
+      assert.match(JSON.parse(res.stdout).errors[0], /RCSTACK_HOME must not contain a newline/);
+    }
+  }
+  const bypass = tmpFile();
+  const ok = spawnSync(process.execPath, [SCRIPT, '--file', bypass], {
+    cwd: home, encoding: 'utf8', env: { ...env, RCSTACK_HOME: `${rc}\nevil` }, input: JSON.stringify(event()),
+  });
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+  assert.deepEqual(JSON.parse(fs.readFileSync(bypass, 'utf8')), event());
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+});
+
+test('consensus version components distinguish digit boundaries without splitting compact aliases', () => {
+  const row = event({ profile: 'rcstack-research', playbook: 'consensus',
+    builders: ['Orchid 1.11 Pro', 'Orchid 11.1 Pro', 'Lotus 4'],
+    reviewers: ['Iris 2'], audit_accepted: {}, audit_dismissed: {} });
+  const file = tmpFile();
+  const submit = value => cli(['--file', file], JSON.stringify(value));
+  const valid = submit(row);
+  assert.equal(valid.status, 0, valid.stdout);
+  const alternate = { ...row, builders: ['Orchid 1.11 Pro', 'Violet 3', 'Lotus 4'],
+    reviewers: ['Orchid 11.1 Pro'], audit_accepted: { 'orchid-pro-11-1-high': 1 } };
+  assert.equal(submit(alternate).status, 0);
+  const before = fs.readFileSync(file);
+  for (const alias of ['Orchid 1.11 Pro high', 'Orchid-111-Pro', 'Vendor Orchid Pro 1.11']) {
+    const duplicate = submit({ ...row, builders: ['Orchid 1.11 Pro', alias, 'Lotus 4'] });
+    assert.equal(duplicate.status, 1, alias);
+    assert.match(duplicate.json.errors.join(' '), /distinct|same model/);
+    const overlap = submit({ ...alternate, reviewers: [alias], audit_accepted: {} });
+    assert.equal(overlap.status, 1, alias);
+    assert.match(overlap.json.errors.join(' '), /overlap/);
+  }
+  const mismatch = submit({ ...alternate, audit_accepted: { 'Orchid 1.11 Pro': 1 } });
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.json.errors.join(' '), /not listed/);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.match(errorsOf({ builders: ['Orchid 1.11 Pro', 'Orchid 11.1 Pro'] }), /same model/);
+});
+
+test('consensus version components stay conservative when another group is a date', () => {
+  const row = event({ profile: 'rcstack-research', playbook: 'consensus',
+    builders: ['Iris 2', 'Violet 3', 'Lotus 4'], reviewers: ['Delta 5'],
+    audit_accepted: {}, audit_dismissed: {} });
+  const pairs = [
+    ['Orchid 1.11 Pro 20261224', 'Orchid 111 Pro 20261224 high'],
+    ['Orchid 1.11 Pro 2026-12-24', 'Orchid 1.11 Pro 20261224'],
+    ['Orchid 1.11 Pro 2026-12-24', 'Orchid 111 Pro 20261224'],
+    ['Orchid 1.11-20261224', 'Orchid 111-20261224'],
+    ['Orchid 1.11-2026-12-24', 'Orchid 111-20261224'],
+    ['Orchid 1.11-2026-12-24-preview', 'Orchid 1.11-20261224-preview'],
+    ['Orchid 1.11-2026-12-24-preview', 'Orchid 111-20261224-preview high'],
+    ['Orchid 2026-12-24-1.11-preview', 'Orchid 20261224-1.11-preview'],
+    ['Orchid 2026-12-24 1.11', 'Orchid 20261224 111'],
+    ['Orchid 1.11 20261224 preview', 'Orchid 111 20261224 preview'],
+    ['Vendor2 Orchid 1.11', 'Vendor2 Orchid 111'],
+    ['Orchid 3.5 Mini 2.1 2026-12-24', 'Orchid 3.5 2.1 Mini 2026-12-24'],
+  ];
+  for (const pair of pairs) {
+    for (const [name, alias] of [pair, [...pair].reverse()]) {
+      const duplicate = { ...row, builders: [name, alias, 'Lotus 4'] };
+      assert.match(validateEvent(duplicate, SCHEMA).join(' '), /distinct|same model/, name);
+      assert.match(validateEvent({ ...duplicate, reviewers: [], degraded_single_harness: true,
+        achieved_assurance: 'A1' }, SCHEMA).join(' '), /distinct|same model/);
+      const self = { ...row, builders: [name, 'Iris 2', 'Lotus 4'], reviewers: [alias] };
+      assert.match(validateEvent(self, SCHEMA).join(' '), /overlap/);
+      assert.deepEqual(validateEvent({ ...row, reviewers: [name],
+        audit_accepted: { [alias]: 1 }, audit_dismissed: { [alias]: 2 } }, SCHEMA), []);
+    }
+  }
+  const first = 'Orchid 1.11 Pro 20261224';
+  const second = 'Orchid 11.1 Pro 20261224';
+  assert.deepEqual(validateEvent({ ...row, builders: [first, second, 'Lotus 4'] }, SCHEMA), []);
+  assert.deepEqual(validateEvent({ ...row, builders: ['Orchid 1.11', 'Orchid 1.1.1', 'Lotus 4'] }, SCHEMA), []);
+  const file = tmpFile();
+  const result = cli(['--file', file], JSON.stringify({ ...row, builders: [first, 'Lotus 4', 'Violet 3'],
+    reviewers: ['Orchid 111 Pro 20261224'] }));
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.json.errors.join(' '), /overlap/);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('consensus version components never shift across words beside compact dates', () => {
+  const row = event({ profile: 'rcstack-research', playbook: 'consensus',
+    builders: ['Iris 2', 'Violet 3', 'Lotus 4'], reviewers: ['Delta 5'],
+    audit_accepted: {}, audit_dismissed: {} });
+  for (const [a, b, same] of [
+    ['Orchid 2026-12-24 1.11 Pro 11.1', 'Orchid 20261224111 Pro 11.1', true],
+    ['Orchid 2026-12-24 1.11 Pro 11.1', 'Orchid 2026-1224 1.11 Pro 11.1', true],
+    ['Orchid 1.11-2026-12-24 Pro 2.11', 'Orchid 11120261224 Pro 21.1', false],
+    ['Orchid 2026-12-24-1.11-preview', 'Orchid 20261224-11.1-preview', false],
+    ['Orchid 1.11-2026-12-24-preview', 'Orchid 11.1-20261224-preview', false],
+  ]) {
+    for (const [first, second] of [[a, b], [b, a]]) {
+      const panel = { ...row, builders: [first, second, 'Lotus 4'] };
+      const reviewed = { ...row, builders: [first, 'Violet 3', 'Lotus 4'], reviewers: [second] };
+      const credited = { ...row, reviewers: [first], audit_accepted: { [second]: 1 } };
+      if (same) {
+        assert.match(validateEvent(panel, SCHEMA).join(' '), /distinct|same model/, first);
+        assert.match(validateEvent(reviewed, SCHEMA).join(' '), /overlap/, first);
+        assert.deepEqual(validateEvent(credited, SCHEMA), [], first);
+      } else {
+        assert.deepEqual(validateEvent(panel, SCHEMA), [], first);
+        assert.deepEqual(validateEvent(reviewed, SCHEMA), [], first);
+        assert.match(validateEvent(credited, SCHEMA).join(' '), /not listed/, first);
+      }
+    }
+  }
+});
+
+test('telemetry branch labels cannot expose absolute filesystem locations', () => {
+  const file = tmpFile();
+  for (const branch of ['topic', 'feature/widget', 'release/2.4', 'team/topic/detail']) {
+    const valid = cli(['--file', file], JSON.stringify(event({ branch })));
+    assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+  }
+  const before = fs.readFileSync(file);
+  for (const branch of ['/tmp/fixture/project', 'C:/fixture/project', 'C:\\fixture\\project', '\\\\host\\share\\directory']) {
+    const payload = JSON.stringify(event({ branch }));
+    for (const extra of [[], ['--dry-run']]) {
+      const result = cli(['--file', file, ...extra], payload);
+      assert.equal(result.status, 1, result.stdout);
+      assert.equal(result.json.status, 'REJECTED');
+      assert.match(result.json.errors.join(' '), /branch.*(absolute|path)/i);
+      assert.ok(!result.stdout.includes(branch), 'the diagnostic must not echo the path');
+      assert.deepEqual(fs.readFileSync(file), before);
+    }
+  }
 });

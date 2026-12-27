@@ -285,6 +285,8 @@ contracts:
 
 ## 3. Profiles, Risk Tiers, Assurance Ladder & Schemas (`profiles/`)
 
+Static routing must preserve the higher registered or installed default tier and reject invalid tier or assurance labels. A mismatch cannot extend the Socratic verification exception (DEC-065).
+
 ### 3.1 Strict Zero-Dep YAML Subset
 All `profiles/*.yaml` MUST use 2-space indentation (NO tabs), block mappings, block sequences (`- item`), comments (`#`), integers, booleans, and plain/double-quoted strings (no anchors `&`/`*`, tags, or block scalars `|`/`>`).
 
@@ -311,6 +313,10 @@ Expansion resolves aliases and applies the default reviewer fallback where neede
 resulting profiles pass the 1.0 schema and semantic checks. Their logical IDs are unchanged.
 Use `verify.mjs --profile <file> --domain <domain>` to obtain a validated JSON projection.
 A legacy 1.0 machine-local domain file remains supported.
+
+Static reviewer projections must resolve a unique builder identity, preserve exact catalog matches, account for recognized trailing effort labels and reject exclusive reviewers or conflicts between the actual builder and each reviewer option. A genuine unlisted model retains a distinct default fallback (DEC-064).
+
+Compare recognized trailing effort variants to complete catalog labels in static lookup, including exclusive roles and reviewer conflicts. Retain ambiguity rejection (DEC-095).
 
 ### 3.3 Exact Model Stack Mappings (Shipped in All 3 Profile Templates)
 
@@ -365,6 +371,10 @@ Assurance is **mechanically derived from evidence**, never LLM self-rated confid
 
 All scripts under `scripts/` MUST be zero-dependency Node.js `>=20` ESM and expose testable CLI flags so `tests/` run hermetically in temporary directories without touching `~/.rcstack/`.
 
+Each script in the closed set must execute when directly invoked through an equivalent directory path and stay inert when imported (DEC-060).
+
+The structured CLI must finish writing its complete output before exiting and preserve its command result when stdout is a pipe (DEC-085).
+
 ### 5.1 `scripts/verify.mjs`
 Supports `--slice=1`, `--slice=2`, or `--slice=3` (default `3`). Exits `0` on full pass, `1` on any error, printing `[PASS]`/`[FAIL]` diagnostics.
 - **Slice 1+ Checks:** `README.md`, `AGENTS.md`, `docs/decisions.md` (at least one `DEC-` entry with `Rejected Alternative:` + `Guardrail:`), `scripts/verify.mjs` exist; no top-level `playbooks/` directory; any directories under `skills/` are a strict subset of the approved 5 (`rc-router`, `rc-setup`, `rc-init`, `rc-doctor`, `rc-retro`). The system spec exists at `specs/initialization-build/spec.md`, the repository root holds no `playbooks`, `SPEC.md` or `spec.md` entry, and a `specs/` tree, when present, follows the feature-local layout of section 1.D (`--specs <dir>` runs that one check on any repository). Exact membership is enforced inside the closed subtrees of the section 1.A tree. `docs/` permits additional files and subdirectories under the owned-tree rules, and `docs/decisions.md` remains required and validated. The root itself is open, so any other top-level entry (for example `.archive/` or local ignored `/tools/`), tracked or not, is neither listed nor read. Paths that git ignores and does not track are skipped, as reported by `git ls-files --others --ignored --exclude-standard`; a tracked file is never skipped, and outside a git worktree nothing is. `--include-ignored` turns the skipping off, and `adapters/install.sh` always passes it, because it copies whole directories. Root-anchored `/tools/` in this repository's `.gitignore` stays outside the owned tree and release inputs without affecting target repositories bootstrapped by `rc-init`.
@@ -377,6 +387,13 @@ installation or release selection. Nested `artifacts/` paths are not ignored by 
 remain subject to their owning subtree's checks. This does not change target-project tracking
 or add any ignore rule to `rc-init`; even explicitly tracked custom root artifacts remain outside
 the existing package allowlist.
+
+
+The structured CLI reads routing profiles, schemas and playbooks only as regular files and fails on selected nonregular inputs without waiting for a writer (DEC-090).
+
+Read the statistics schema with the existing regular file helper. Propagate inspection errors through the CLI error contract (DEC-093).
+
+Honor a standalone --json request on option parsing errors across route, who-reviews, stats and gate (DEC-094).
 
 ### 5.2 `scripts/rc-state.mjs`
 The state CLI rejects initialization for `project-planning` before any runtime writes.
@@ -394,12 +411,22 @@ Persist aggregate contributors, validated audit summary, degraded reason and gap
 
 DEC-056 requires versioned identities and conservative reviewer overlap checks for partial model labels. DEC-057 uses normalized equality alone for roster duplicates, matching and accumulation. Only trusted system aliases at the filesystem root may be resolved before the no-symlink walk. Same-head updates cannot discard an adverse audit without fresh integrated review. The gap reason identifies the primary limitation.
 
+For structured CLI commands, empty `RCSTACK_HOME` has the same meaning as an unset value. Explicit `--rcstack-home` and `--runtime-dir` retain precedence (DEC-061).
+
+The active-state CLI gate must reject mismatches in branch, task revision or recorded range between reads, or drift observed on final reconciliation (DEC-062).
+
+A repeated revision and range do not prove task identity. The active CLI gate must also reject changes to the complete gate evidence, blockers or floor observed during its reads (DEC-066).
+
+The active CLI gate reports observed drift codes and details in human-readable and JSON output (DEC-089).
+
 ### 5.3 `scripts/rc-receipt.mjs`
 4-point deterministic Work Receipt admission gate (`--receipt <file|->`, `--repo <path>`, optional `--allowed-paths <glob,glob>`):
 1. **Schema Completeness:** All required fields present and typed correctly.
 2. **Git Boundary & Cleanliness:** Verifies `git diff --name-only <base_sha>..<head_sha>` exactly matches `files_touched`, every touched file is within `--allowed-paths` (when provided), and working tree is clean (`git status --porcelain` empty).
 3. **Command Proof:** `verify_cmd` non-empty and `verify_exit_code === 0`.
 4. **Mechanical Assurance Tagging:** Computes `A0` / `A1` / `A2` / `A3` from verified receipt and matching audit evidence (DEC-053) and prints structured JSON admission output; exits `0` on `ADMITTED`, `1` on `REJECTED` with exact failure reasons.
+
+Explicit CLI receipt gating must recheck the current target and a clean Git working tree after admission, failing closed on a changed or unreadable checkout (DEC-063).
 
 ### 5.4 `scripts/rc-log.mjs`
 Validates a JSON telemetry payload (`--json '<payload>'` or `stdin`) against `contracts/telemetry-event.schema.json` (plus rejects self-review where `reviewers` overlaps `builders` unless independent multi-builder cross-review covers every builder on a non-degraded non-consensus run, rejects any `degraded_single_harness: true` row with non-empty `reviewers`, non-empty `audit_accepted`/`audit_dismissed`, or `achieved_assurance` above `A1`, and rejects unaudited `A2`/`A3` rows) and appends one compact JSONL line to `<runtime-dir>/telemetry.jsonl` (`--file <path>` override, `--dry-run` supported). For `consensus` (`DEC-035`), it additionally rejects fewer than three identity-distinct `builders`, rejects any non-degraded audited row whose `reviewers.length !== 1`, and rejects any `builders`/`reviewers` overlap (preserving the existing degraded exception of `reviewers: []`, empty audit counts, and `achieved_assurance` at most `A1`); these checks validate declared contributor identities and audit separation without claiming to prove live subagent execution, seat occupancy, or round blindness.
@@ -411,6 +438,34 @@ audit-count ownership use the same consensus-local comparison. Version order is 
 other playbooks and the shared matcher retain their existing behavior. The known markers are
 metadata, not additional model seats; arbitrary provider aliases still require live catalog
 resolution by the router rather than inference from telemetry strings.
+
+Telemetry options that take values must reject empty values and missing arguments, including a separate following long option, before performing any write (DEC-067).
+
+The telemetry appender must confirm the full UTF-8 byte count including any repaired separator, report short writes as errors and never truncate existing log data (DEC-068).
+
+The telemetry separator decision and append must use the same opened regular file even when the log pathname is replaced. A short read of the recorded tail must fail before appending (DEC-069).
+
+A telemetry schema override must preserve the complete canonical event and its field order. Reject incompatible event shapes before preview or append (DEC-070).
+
+Every listed consensus contributor and reviewer must have a nonempty identity after removing all recognized trailing effort markers (DEC-071).
+
+Default telemetry output respects nonempty `RCSTACK_HOME` after `--file` and `--runtime-dir`. An empty override retains the normal home default (DEC-072).
+
+Consensus identity comparison distinguishes different explicit version components within the same span of digits. Compact snapshots must not shift comparisons across words. Keep eight-digit or four-two-two digit snapshot labels separate from adjacent version components in either order and preserve moved spellings. Preserve existing compact-alias, effort and non-consensus behavior (DEC-073).
+
+Branch labels in new telemetry events may not be absolute filesystem paths, including POSIX, Windows drive-rooted and network forms (DEC-074).
+
+The statistics reader must reject malformed event shapes before aggregation, warn per invalid line and continue. Historical degraded outcomes remain readable without reviewer credit (DEC-084).
+
+Calendar dates in statistics filters must be real UTC days. An absolute cutoff includes its midnight boundary (DEC-086).
+
+Statistics treat genuinely missing or empty telemetry as zero runs and fail on unreadable or nonregular inputs (DEC-087).
+
+Statistics attribute count aliases to an unambiguous reviewer named in that event, applying the logger’s playbook-specific identity comparison and excluding degraded reviewer credit (DEC-088).
+
+Reject non-string participants before schema equality checks in statistics. Keep schema validation for every remaining row and preserve per-line diagnostics (DEC-099).
+
+Print nonempty per-profile counts in the text statistics summary alongside the tier counts (DEC-100).
 
 ### Visual artifact browser compatibility (DEC-038)
 
@@ -442,6 +497,31 @@ Idempotent POSIX `bash` promoter & harness linker (`set -euo pipefail`):
 - Initializes `~/.rcstack/runtime/` with `git init` if `.git` is missing.
 - Symlinks ONLY the **5 top-level skills** from `~/.rcstack/dist/skills/<skill>` into `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, and `~/.cursor/skills`.
 - If a destination exists and is a non-symlink file/directory, refuses to overwrite and exits non-zero.
+- The installed shell commands `status`, `doctor`, `profile`, `rollback` and `version` select the runtime using `--rcstack-home`, then nonempty `RCSTACK_HOME`, then `.rcstack` under `--home` or `HOME` (DEC-058). The runtime override does not relocate harness links.
+
+Installed CLI metadata readers validate nonempty version, commit and source values before shell field splitting. Corrupt records cannot be reported healthy or treated as usable installed versions. Version comparison requires an installed numeric triplet unless metadata is absent (DEC-075).
+
+Doctor must inspect the intended shadow repository, fail on an unsuccessful remote check and distinguish that failure from a successful empty listing (DEC-076).
+
+Doctor verifies the complete set of installed skill names, including hidden entries, using exact filename comparisons (DEC-077).
+
+The profile diff command must distinguish ordinary file differences from comparison errors and return a failure for errors (DEC-078).
+
+The rollback command must reject empty backup names and combined list, latest and named profile selectors before taking any action (DEC-079).
+
+Status displays the complete active route, tier and actual assurance floor, matching the read-only task details to its reconciliation and preserving drift reporting (DEC-080).
+
+Inspection must not advertise absent or ignored profiles as active. Doctor validates the fallback whenever a domain lacks local coverage. Unrelated files do not satisfy a required lookup (DEC-081).
+
+Keep the selected home and runtime in the suggested update command whenever plain update would choose different destinations. Quote both arguments for Bash (DEC-091).
+
+Report an unavailable selection when a present non-link local entry blocks a needed domain. Preserve local main precedence and the existing link exclusion policy (DEC-092).
+
+Include the selected nondefault repository in the suggested update command alongside required directory options (DEC-096).
+
+Only a missing metadata path can report no installed version. Treat permission and path lookup errors as invalid metadata (DEC-097).
+
+Do not use an empty or long-option token as a directory override when selecting the structured CLI. Reject missing values before dispatch using the structured usage-error format and forward valid arguments unchanged (DEC-098).
 
 ### 5.6 `tests/` (`node --test`)
 Hermetic unit tests (zero external deps, zero writes outside `os.tmpdir()`) verifying:
@@ -450,6 +530,8 @@ Hermetic unit tests (zero external deps, zero writes outside `os.tmpdir()`) veri
 - `rc-receipt.test.mjs`: admits valid clean-tree receipt with correct `A1/A2/A3` tag; rejects dirty tree, out-of-bounds file diff, non-zero exit code, or missing fields.
 - `rc-log.test.mjs`: validates & appends valid JSONL row; rejects malformed schema or self-review violation.
 - `install.test.mjs`: tests `--dry-run` (zero writes), `--from-local` promote into temp `--home`, verifies harness symlinks point to `<rcstack-home>/dist/skills/*` (NOT source repo), verifies existing user profile edits are preserved on re-run (idempotency), verifies non-symlink collision refusal, and verifies `specs/` is never staged into `dist/`.
+
+CLI test subprocesses must discard an inherited `RCSTACK_HOME` before applying explicit overrides within their disposable fixtures (DEC-059).
 
 ---
 
