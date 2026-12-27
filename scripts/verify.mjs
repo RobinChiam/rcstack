@@ -296,7 +296,8 @@ export function normalizeModelName(name) {
  * True when two names denote the same model. Names are compared as word and number tokens:
  *   - the same tokens, however they are cased or punctuated ("<Family> 4 <Name>", "family_4_name");
  *   - the same words and the same numbers with the version placed elsewhere, as catalog ids do
- *     ("<family>-<name>-5-5" and "<family>-5-5-<name>"), while "5.2" and "2.5" stay different;
+ *     ("<family>-<name>-5-5" and "<family>-5-5-<name>", or "<name> 9" and "9 <name>"), while
+ *     "5.2" and "2.5" stay different;
  *   - one name is the other with a provider's display name in front ("<provider> <label>").
  * Everything is matched on whole tokens, so "<x>" and "code<x>" are different models.
  */
@@ -305,20 +306,22 @@ export function sameModel(a, b) {
   const tokens = (name) => String(name).toLowerCase().match(/[a-z]+|\d+/g) ?? [];
   const isWord = (t) => /[a-z]/.test(t);
   const equal = (x, y) => x.length === y.length && x.every((t, i) => t === y[i]);
-  const same = (x, y) => {
+  const same = (x, y, minWords) => {
     if (equal(x, y)) return true;
     const words = x.filter(isWord);
     const numbers = x.filter((t) => !isWord(t));
-    return words.length >= 2 && numbers.length >= 1 && equal(words, y.filter(isWord)) && equal(numbers, y.filter((t) => !isWord(t)));
+    return words.length >= minWords && numbers.length >= 1 && equal(words, y.filter(isWord)) && equal(numbers, y.filter((t) => !isWord(t)));
   };
   const ta = tokens(a);
   const tb = tokens(b);
   if (ta.length === 0 || tb.length === 0) return false;
-  if (same(ta, tb)) return true;
+  if (same(ta, tb, 1)) return true;
   const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
   if (short.length < 2 || !isWord(short[0])) return false;
+  // Behind a prefix a moved version needs two words: "<codename> 4" is a partial name of
+  // "<family> 4 <codename>", not another spelling of it.
   for (let lead = 1; lead <= long.length - short.length; lead += 1) {
-    if (long.slice(0, lead).every(isWord) && same(long.slice(lead), short)) return true;
+    if (long.slice(0, lead).every(isWord) && same(long.slice(lead), short, 2)) return true;
   }
   return false;
 }

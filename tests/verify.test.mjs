@@ -366,6 +366,17 @@ describe('model-name detection', () => {
       assert.equal(sameModel(b, a), true, `${b} / ${a}`);
     }
   });
+  test('sameModel sees through a moved version when the name is a single word', () => {
+    for (const [a, b] of [['Zeta 9', '9 Zeta'], ['Zeta 9', '9_zeta'], ['zeta-9.1', '9.1 ZETA'], ['Zeta 9.1', '9-zeta-1'], ['Cursor Grok 4.7', 'cursor-4.7-grok']]) {
+      assert.equal(sameModel(a, b), true, `${a} / ${b}`);
+      assert.equal(sameModel(b, a), true, `${b} / ${a}`);
+    }
+    // Another version, another order of the version parts, another word a missing version and a bare codename stay different.
+    for (const [a, b] of [['Zeta 9', '8 Zeta'], ['Zeta 9.1', '1.9 Zeta'], ['Zeta 9', '9 Zetas'], ['Zeta 9', '9.0 Zeta'], ['Zeta', '9 Zeta'], ['Zeta 9', '9'], ['Zeta 91', '9.1 Zeta'], ['Gemini 4 Neon', 'Neon 4']]) {
+      assert.equal(sameModel(a, b), false, `${a} / ${b}`);
+      assert.equal(sameModel(b, a), false, `${b} / ${a}`);
+    }
+  });
   test('sameModel matches whole tokens, so different models stay different', () => {
     const distinct = [
       ['Llama 3', 'CodeLlama 3'], ['Gemma 3', 'CodeGemma 3'], ['Qwen 2.5', 'CodeQwen 2.5'], ['GPT 4', 'MiniGPT 4'], ['o1-mini', 'Pro1-mini'],
@@ -757,6 +768,25 @@ describe('repository validation', () => {
     // A builder may be the default fallback as long as its own entry names another one (DEC-024).
     assert.deepEqual(variant((caps, matrix) => assert.equal(matrix.default_fallback, 'GPT 6.2 Sol')), []);
     assert.match(variant((caps, matrix) => delete matrix['GPT 6.2 Sol'].fallback).join('\n'), /reviewer == builder: review_matrix\["GPT 6\.2 Sol"\]\.fallback/);
+  });
+
+  test('rejects a reviewer that is a one-word builder with its version moved', () => {
+    const profile = 'profiles/rcstack-main.yaml';
+    const reviewedBy = (spelling) => (t) => t
+      .replace('model: "Gemini 4 Neon"', 'model: "Zeta 9"')
+      .replace('\ninvariants:', `\n  alternate:\n    driver_kind: "antigravity"\n    model: "${spelling}"\ninvariants:`)
+      .replace('  neon:\n    primary: "opus"', '  neon:\n    primary: "alternate"');
+    for (const spelling of ['9 Zeta', '9_zeta']) {
+      const root = copyRepo();
+      edit(root, profile, reviewedBy(spelling));
+      const res = cli(root, ['--profile', path.join(root, profile)]);
+      assert.equal(res.status, 1, spelling);
+      assert.match(res.stdout, /reviewer == builder: review_matrix\["Zeta 9"\]\.primary/);
+    }
+    const root = copyRepo();
+    edit(root, profile, reviewedBy('8 Zeta'));
+    const res = cli(root, ['--profile', path.join(root, profile)]);
+    assert.equal(res.status, 0, res.stdout);
   });
 
   test('fails when a builder model has no reviewer entry, or self-review is switched on', () => {
