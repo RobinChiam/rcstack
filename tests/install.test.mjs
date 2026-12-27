@@ -706,6 +706,46 @@ describe('release packaging and standalone installer', () => {
     }
   });
 
+  test('a truncated release installer never runs, from a file or a pipe', () => {
+    const { dir, home, text, run } = stubRelease();
+    const args = ['--home', home, '--rcstack-home', path.join(home, 'runtime')];
+    const call = '\nbash "$unpacked_root/adapters/install.sh"';
+    assert.equal(text.split(call).length, 2, 'the promoter call is unique');
+    // Cut after the promoter path, and after the space that follows it: once a run with no arguments.
+    const bare = text.indexOf(call) + call.length;
+    const offsets = [bare, bare + 1];
+    for (const part of ['tar -xzf "$archive_path"', 'say "release-install: verified SHA-256 ($actual_sha256)"\n', '\nexit']) {
+      if (text.includes(part)) offsets.push(text.lastIndexOf(part) + part.length);
+    }
+    for (let offset = 97; offset < text.length - 1; offset += 97) offsets.push(offset);
+    const file = path.join(dir, 'truncated.sh');
+    for (const offset of offsets) {
+      const input = text.slice(0, offset);
+      fs.writeFileSync(file, input);
+      const label = `${offset} of ${text.length} characters, ending in ${JSON.stringify(input.slice(-40))}`;
+      for (const res of [run(args, { file }), run(args, { input })]) {
+        assert.deepEqual([res.downloaded, res.promoted, res.left], [false, null, []], `${label}: nothing ran`);
+        assert.notEqual(res.status, 0, label);
+      }
+      const syntax = spawnSync('bash', ['-n', file], { encoding: 'utf8', env: gitEnv() });
+      assert.notEqual(syntax.status, 0, `${label}: bash -n, the check in rcstack update, sees it`);
+    }
+  });
+
+  test('a complete release installer passes arguments and the exit status through, from a file or a pipe', () => {
+    for (const status of [0, 7]) {
+      const { home, text, run } = stubRelease(`exit ${status}\n`);
+      const args = ['--home', home, '--rcstack-home', path.join(home, 'runtime')];
+      const expected = `<7><--from-release><--release-commit><${'a'.repeat(40)}><--home><${home}><--rcstack-home><${home}/runtime>`;
+      // Losing only the final line break leaves a complete program.
+      for (const options of [{}, { input: text }, { input: text.trimEnd() }]) {
+        const res = run(args, options);
+        assert.equal(res.status, status, res.stderr);
+        assert.deepEqual([res.downloaded, res.promoted, res.left], [true, expected, []]);
+      }
+    }
+  });
+
   test('build-release.sh refuses missing tags, out-dir inside repo, and unverified commits', () => {
     const builder = path.join(ROOT, 'adapters/build-release.sh');
     const { repo } = createTaggedRepo(TAG);

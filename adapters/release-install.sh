@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+{ # One group closed on the last line: a truncated copy is a syntax error, not a shorter program (DEC-227).
 # Standalone release installer for rcstack-beta.
 # Template source: adapters/release-install.sh (rendered by adapters/build-release.sh).
 #
@@ -192,3 +193,5 @@ if [ -n "$RC_HOME" ]; then
 fi
 
 bash "$unpacked_root/adapters/install.sh" "${install_args[@]}"
+exit
+}
