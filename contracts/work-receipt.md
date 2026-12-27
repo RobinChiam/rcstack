@@ -71,7 +71,7 @@ node scripts/rc-receipt.mjs --receipt <file|-> --repo <path> [--allowed-paths <g
 | `A0` | admitted, but `mechanical` did not pass |
 | `A1` | `mechanical` |
 | `A2` | `A1` + `behavioral` + validated independent approval + `audit_blockers` is `0` |
-| `A3` | `A2` + `hardened` + confirmed cross-family review + `audit_majors` is `0` |
+| `A3` | `A2` + `hardened` + declared cross-family review + `audit_majors` is `0` |
 
 The gate prints JSON and exits `0` on `ADMITTED`, `1` on `REJECTED` with every failure reason.
 

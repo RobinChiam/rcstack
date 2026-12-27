@@ -53,9 +53,10 @@ The auto-escalated track for auth, sandboxing, containers, symlinks, infrastruct
 5. **VERIFYING** — run the canonical verify command plus the hardened checks the spec named
    (edge-case, security, or runtime proof). Admit each `security_builder` receipt through the
    router's **Receipt admission** step (`rc-receipt.mjs`), with the allowed paths set to the slice.
-6. **AUDITING** — strict cross-family adversarial audit. The `independent_reviewer` comes from a
-   different model family than the builder, works in a fresh context, and is briefed to break the
-   change: bypasses, injection, path traversal, race windows, unsafe defaults, failing open. It
+6. **AUDITING** — strict cross-family adversarial audit. Cross-family means that the
+   reviewer and the builder come from different model vendors, not merely different model names or
+   versions. The `independent_reviewer` meets that condition, works in a fresh context, and is
+   briefed to break the change: bypasses, injection, path traversal, race windows, unsafe defaults, failing open. It
    returns `contracts/audit-findings.md`. Any `Blocker` or `Major` returns to `EXECUTING`. Then
    admit the integrated receipt through **Receipt admission** with the open finding counts, the
    reviewer's JSON summary and every author in the range.
