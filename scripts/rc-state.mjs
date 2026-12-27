@@ -494,38 +494,45 @@ function migrate(meta) {
 }
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isNames = (v) => Array.isArray(v) && v.every((name) => typeof name === 'string');
+/** Names that some identity rule may have accepted. No rule ever took empty, overlong or control text. */
+const isNames = (v) => Array.isArray(v) && v.every((name) => typeof name === 'string' && name.trim() !== '' && name.length <= 160 && !CONTROL.test(name));
 
 /**
- * The shape of a recorded slice audit. Its names were judged when it was admitted, and it can only
- * hold a task back, so a later identity rule does not cancel it.
+ * Whether a recorded audit is whole: everything but the judgment of its names, which was made when it
+ * was admitted. A slice audit can only hold a task back, so a later identity rule does not cancel it.
  */
-function isFinding(a) {
+function isWholeAudit(a) {
   return isPlainObject(a) && AUDIT_FIELDS.every((k) => Object.hasOwn(a, k)) && Object.keys(a).length === AUDIT_FIELDS.length &&
     a.schema_version === 1 && [a.base_sha, a.head_sha].every((sha) => typeof sha === 'string' && FULL_SHA.test(sha)) &&
+    a.base_sha !== a.head_sha &&
     a.verified_head === a.head_sha && a.fresh_context === true && typeof a.cross_family === 'boolean' &&
-    typeof a.reviewer === 'string' && isNames(a.contributors) && a.contributors.length > 0 &&
+    isNames([a.reviewer]) && isNames(a.contributors) && a.contributors.length > 0 &&
     AUDIT_VERDICTS.includes(a.verdict) && [a.audit_blockers, a.audit_majors].every((n) => Number.isSafeInteger(n) && n >= 0) &&
     (a.verdict === 'APPROVE' ? a.audit_blockers === 0 : a.audit_blockers + a.audit_majors > 0);
 }
 
-/** Why the stored audit is not acceptable evidence for this task, or null when it is. */
+/** Whether the stored audit belongs to this task, by everything that no identity rule can change. */
+function auditFitsTask(m) {
+  const a = m.audit;
+  return isWholeAudit(a) && !m.degraded_single_harness && a.base_sha === m.base_sha && a.head_sha === m.head_sha &&
+    a.contributors.length === m.contributors.length &&
+    m.contributors.every((c) => a.contributors.some((x) => c === x || sameContributor(c, x) || contributorConflict(c, x)));
+}
+
+/** Why the identity rules do not accept the names in the stored audit, or null when they do. */
 function auditProblem(m) {
   const a = m.audit;
   if (a === null) return null;
   const { errors } = validateAuditObject(a);
   if (errors.length) return errors.join('; ');
-  if (m.degraded_single_harness) return 'the task is marked as degraded';
-  if (a.base_sha !== m.base_sha || a.head_sha !== m.head_sha) return 'it covers another range than the task';
   const overlap = m.contributors.find((c) => contributorConflict(c, a.reviewer));
   if (overlap !== undefined) return `reviewer "${a.reviewer}" overlaps contributor "${overlap}" (reviewer != builder)`;
-  if (a.contributors.length !== m.contributors.length ||
-      !m.contributors.every((c) => a.contributors.some((x) => sameContributor(c, x)))) return 'its contributors are not those of the task';
+  if (!m.contributors.every((c) => a.contributors.some((x) => sameContributor(c, x)))) return 'its contributors no longer count as those of the task';
   return null;
 }
 
 /**
- * The rules for evidence can be tightened after it was recorded. What they refuse now earns nothing,
+ * The rules for names can be tightened after evidence was recorded. What they refuse now earns nothing,
  * but it does not make the task unreadable: the audit is set aside and holds the task until a fresh
  * one is admitted, and refused contributor names stay on record so none of them can become the reviewer.
  */
@@ -562,6 +569,19 @@ function setAsideStaleEvidence(m) {
   if (m.phase !== 'SHIPPED') m.gap = null;
 }
 
+/** The exact record that setAsideStaleEvidence writes. */
+function isStaleEvidence(stale, m) {
+  if (!isPlainObject(stale) || Object.keys(stale).sort().join() !== 'achieved_assurance,audit,open,reason,refused_contributors') return false;
+  const { audit: a, achieved_assurance: level } = stale;
+  if (typeof stale.open !== 'boolean' || typeof stale.reason !== 'string' || stale.reason.trim() === '' ||
+      !ASSURANCE_LEVELS.includes(level) || !isNames(stale.refused_contributors)) return false;
+  if (!stale.open && stale.refused_contributors.length === 0) return false;
+  if (a === null) return !stale.open && rank(level) < 2;
+  return isWholeAudit(a) && a.base_sha === m.base_sha &&
+    (rank(level) < 2 || a.verdict === 'APPROVE') && (level !== 'A3' || (a.cross_family && a.audit_majors === 0)) &&
+    !(stale.open && (m.audit !== null || rank(m.achieved_assurance) >= 2));
+}
+
 /** `stored`: the record was committed earlier, perhaps under older rules. A new record gets no such allowance. */
 function validateEvidence(m, bad, stored) {
   try {
@@ -578,15 +598,11 @@ function validateEvidence(m, bad, stored) {
   if (m.degraded_reason !== null && !DEGRADATION.includes(m.degraded_reason)) bad('invalid degraded reason');
   if (m.degraded_single_harness !== (m.degraded_reason !== null)) bad('inconsistent degradation');
   const a = m.audit;
-  if (a !== null && (!isPlainObject(a) || typeof a.reviewer !== 'string' || (!stored && auditProblem(m) !== null))) bad('invalid stored audit');
-  const stale = m.stale_evidence;
-  if (stale !== undefined && !(isPlainObject(stale) && typeof stale.open === 'boolean' && typeof stale.reason === 'string' &&
-      ASSURANCE_LEVELS.includes(stale.achieved_assurance) && isNames(stale.refused_contributors) &&
-      (stale.audit === null ? !stale.open : isPlainObject(stale.audit) && typeof stale.audit.reviewer === 'string') &&
-      !(stale.open && (a !== null || rank(m.achieved_assurance) >= 2)))) bad('invalid stale evidence');
+  if (a !== null && (!auditFitsTask(m) || (!stored && auditProblem(m) !== null))) bad('invalid stored audit');
+  if (m.stale_evidence !== undefined && !isStaleEvidence(m.stale_evidence, m)) bad('invalid stale evidence');
   const findings = m.slice_findings;
   if (findings !== undefined && (!Array.isArray(findings) || findings.length === 0 || m.achieved_assurance === 'A3' ||
-      findings.some(x => !isFinding(x) || x.head_sha !== m.head_sha ||
+      findings.some(x => !isWholeAudit(x) || x.head_sha !== m.head_sha ||
         (x.verdict === 'CHANGES_REQUESTED' ? rank(m.achieved_assurance) >= 2 : !x.audit_majors)))) bad('invalid slice findings');
   if (rank(m.achieved_assurance) >= 2 && (!a || a.verdict !== 'APPROVE' || a.audit_blockers !== 0)) bad('missing independent approval');
   if (m.achieved_assurance === 'A3' && (a.cross_family !== true || a.audit_majors !== 0)) bad('missing hardened approval');
@@ -599,11 +615,49 @@ function validateEvidence(m, bad, stored) {
   if (stored) setAsideStaleEvidence(m);
 }
 
-/** A refused name may be incomplete, so it matches whenever one of the two names holds every word and number of the other. */
+/** Letters of other scripts that look like one or more plain letters. */
+const LOOKALIKES = new Map(Object.entries({
+  а: 'a', в: 'b', г: 'r', е: 'e', з: 'e', и: 'un', і: 'i', ј: 'j', к: 'k', м: 'm', н: 'hn', о: 'o', п: 'n', р: 'p', с: 'c', т: 't', у: 'yu',
+  х: 'x', ь: 'b', ѕ: 's', һ: 'h', ԁ: 'd', ԛ: 'q', ԝ: 'w', ӏ: 'il', α: 'a', β: 'b', γ: 'yv', ε: 'e', η: 'hn', ι: 'i', κ: 'k', μ: 'mu',
+  ν: 'nv', ο: 'o', ρ: 'p', σ: 'os', τ: 't', υ: 'uyv', χ: 'x', ω: 'w', ζ: 'z',
+}));
+const TWO_LETTERS = { ß: 'ss', æ: 'ae', œ: 'oe' };
+
+/** The words and version numbers of a name, without case, accents, invisible characters and compatibility forms. */
+function nameParts(name) {
+  const text = name.normalize('NFKD').toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cc}\p{Cf}]/gu, '').replace(/[ßæœ]/g, (c) => TWO_LETTERS[c]);
+  // A symbol outside ASCII may stand for a letter, so it stays in the word.
+  return { words: text.match(/(?:[a-z]|(?![\p{P}\p{Z}\p{N}])[^\x00-\x7f])+/gu) ?? [], version: text.match(/\p{N}+/gu) ?? [] };
+}
+
+/**
+ * Whether two words or numbers may be read as one. A character outside ASCII matches any character while
+ * the rest of the word is plain; a word without plain letters matches only itself and what it looks like.
+ */
+function readsAs(a, b) {
+  const [x, y] = [[...a], [...b]];
+  const plain = (chars) => chars.some((c) => /[a-z]/.test(c)) || chars.every((c) => /\p{N}/u.test(c));
+  const matches = (c, d, loose) => c > '\x7f' && (loose || (LOOKALIKES.get(c) ?? '').includes(d));
+  return x.length === y.length && x.every((c, i) => c === y[i] || matches(c, y[i], plain(x)) || matches(y[i], c, plain(y)));
+}
+
+/**
+ * Whether a reviewer may be the author behind a name that the identity rules refuse. Those rules decide
+ * nothing about such a name, so it is compared here: all words of one name are in the other, or the words
+ * joined are equal, and one version begins with the other. Without a version it stands for every version.
+ * Its plain spelling, if it is a complete name, must pass the ordinary check for overlap as well.
+ */
 function refusedNameMatches(name, reviewer) {
-  const parts = (text) => text.normalize('NFKC').toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
-  const within = (a, b) => a.length > 0 && a.every((part) => b.includes(part));
-  return contributorConflict(name, reviewer) || within(parts(name), parts(reviewer)) || within(parts(reviewer), parts(name));
+  const [a, b] = [nameParts(name), nameParts(reviewer)];
+  const within = (x, y) => x.length > 0 && x.every((word) => y.some((other) => readsAs(word, other)));
+  const starts = (x, y) => x.length <= y.length && x.every((part, i) => readsAs(part, y[i]));
+  const sameWords = within(a.words, b.words) || within(b.words, a.words) ||
+    (a.words.length > 0 && readsAs(a.words.join(''), b.words.join('')));
+  const sameVersion = starts(a.version, b.version) || starts(b.version, a.version) || readsAs(a.version.join(''), b.version.join(''));
+  if (sameWords && sameVersion) return true;
+  const spelled = [...a.words.map((word) => b.words.find((other) => readsAs(word, other)) ?? word),
+    a.version.map((part, i) => (b.version[i] !== undefined && readsAs(part, b.version[i]) ? b.version[i] : part)).join('.')].join(' ');
+  return /^[ -~]*$/.test(spelled) && /[a-z].*\d/.test(spelled) && contributorConflict(spelled, reviewer);
 }
 
 function updateEvidence(m, admission, integrated, head, flags) {

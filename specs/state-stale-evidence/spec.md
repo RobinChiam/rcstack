@@ -15,7 +15,7 @@ rules are tightened, a task that was recorded correctly under the older ones fai
 
 ## Data Shapes & Interfaces
 
-A record read from history sets refused evidence aside instead of failing. The optional JSON field
+A record read from history sets evidence aside instead of failing when only its names are refused. The optional JSON field
 `stale_evidence` holds `open`, `reason`, `achieved_assurance` (the original credit), `audit` (the
 whole original record) and `refused_contributors`. Then:
 
@@ -23,12 +23,20 @@ whole original record) and `refused_contributors`. Then:
   unless an older one is there, and an undecided gap disclosure ends.
 - While `open`, a derived blocker names the reviewer and the reason. It stops `AWAITING_REVIEW` and
   `SHIPPED` in every phase, also after new commits. Only an admitted audit of the whole task clears it.
-- Refused contributor names leave the roster but stay on record. No reviewer whose name holds every
-  word and number of a refused name, or the reverse, is accepted for the task.
+- Refused contributor names leave the roster but stay on record. A reviewer that may be the same name is
+  not accepted for the task. The rules decide nothing about a name they refuse, so it is compared here:
+  - Case, accents, invisible characters and compatibility forms are ignored.
+  - In a word with plain letters a remaining foreign character matches any one character. A word without
+    plain letters matches only itself and letters that look like its own.
+  - Names match when all words of one are in the other, or the joined words are equal, and one version
+    begins with the other. A name without a version stands for every version.
+  - A plain, complete spelling must also pass the ordinary overlap check.
 - A recorded slice finding keeps its effect whatever its names are; it can only hold a task back.
 
 `show` and `reconcile` report this in JSON and on stderr and write nothing. The next successful
-transition stores the field. Broken JSON, wrong shapes and credit without an audit stay corrupt.
+transition stores the field. Every other defect stays corrupt: broken JSON, an audit or `stale_evidence`
+with missing, extra or invalid fields, another range, authors the task does not have, a degraded task with
+an audit, and credit without one.
 
 ## Non-Overlapping File Slices
 
@@ -39,6 +47,8 @@ transition stores the field. Broken JSON, wrong shapes and credit without an aud
 ## Failure Modes
 
 - An adverse audit vanishes together with its refused reviewer. It is set aside open, so it holds.
+- A damaged record passes as an old one. Its shape, range and authors are checked before its names.
+- One refused name shuts out every reviewer. It is never handed to the identity rules as it is.
 - The allowance leaks into new records. It applies only to text read from history; candidates are strict.
 - A refused author returns as the reviewer. The names stay on record, also after a fresh audit.
 

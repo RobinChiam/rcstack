@@ -4355,6 +4355,106 @@ describe('deterministic v2 enforcement', () => {
     assert.match(run(g, 'transition', '--expected-rev', String(next.rev + 1), ...auditArgs(whole, ['builder 1'], { reviewer: 'helper 3' })).stderr, /REVIEWER_CONFLICT/, 'also after a fresh audit');
   });
 
+  test('only refused names are set aside: a stored audit or stale record with any other defect stays corrupt', () => {
+    const { f, rev } = audited('AUDITING');
+    const good = fs.readFileSync(stateFile(f), 'utf8');
+    const defects = {
+      'only a reviewer': (m) => { m.audit = { reviewer: 'Ghost' }; },
+      'a missing field': (m) => { delete m.audit.verified_head; },
+      'an extra key': (m) => { m.audit.extra = 1; },
+      'another schema': (m) => { m.audit.schema_version = 99; },
+      'no fresh context': (m) => { m.audit.fresh_context = false; },
+      'no commit': (m) => { m.audit.base_sha = 'not-a-sha'; },
+      'another range': (m) => { m.audit.base_sha = '0'.repeat(40); },
+      'another verified head': (m) => { m.audit.verified_head = '1'.repeat(40); },
+      'a degraded task': (m) => { Object.assign(m, { degraded_single_harness: true, degraded_reason: 'no-reviewer' }); },
+      'inconsistent counts': (m) => { m.audit.audit_blockers = 2; },
+      'no reviewer name': (m) => { m.audit.reviewer = ' '; },
+      'an author the task does not have': (m) => { m.audit.contributors = ['stranger 9']; },
+      'one author too many': (m) => { m.audit.contributors.push('stranger 9'); },
+    };
+    const corrupt = (change, label) => {
+      const state = parseState(good);
+      change(state.meta);
+      assert.throws(() => parseState(renderState(state), { stored: true }), (err) => err.code === 'CORRUPT_STATE', label);
+    };
+    for (const [label, change] of Object.entries(defects)) {
+      // Also together with a reviewer that would be set aside.
+      for (const reviewer of ['reviewer 1', 'builder 1 high']) {
+        corrupt((m) => {
+          m.audit.reviewer = reviewer;
+          m.achieved_assurance = 'A1';
+          change(m);
+        }, `${label}, ${reviewer}`);
+      }
+    }
+    // The record this script writes itself is held to its exact form too.
+    recorded(f, selfReviewed);
+    ok(f, 'transition', '--expected-rev', String(rev), '--next', 'x');
+    const stale = parseState(fs.readFileSync(stateFile(f), 'utf8'));
+    const changes = {
+      'an extra key': (s) => { s.extra = 'x'; }, 'no reason': (s) => { s.reason = ''; }, 'a missing key': (s) => { delete s.refused_contributors; },
+      'a partial audit': (s) => { s.audit = { reviewer: 'X', junk: true }; }, 'another base': (s) => { s.audit.base_sha = '0'.repeat(40); },
+      'credit an adverse audit cannot give': (s) => { Object.assign(s.audit, { verdict: 'CHANGES_REQUESTED', audit_majors: 1 }); },
+      'closed without a refused name': (s) => { s.open = false; }, 'open without an audit': (s) => { s.audit = null; },
+    };
+    assert.equal(parseState(renderState(stale)).meta.stale_evidence.open, true, 'the control is valid');
+    for (const [label, change] of Object.entries(changes)) {
+      const state = structuredClone(stale);
+      change(state.meta.stale_evidence);
+      assert.throws(() => parseState(renderState(state), { stored: true }), (err) => err.code === 'CORRUPT_STATE', label);
+    }
+
+    // Through the command line, with the way out that every corrupt record has.
+    const g = audited('AUDITING');
+    recorded(g.f, (m) => {
+      selfReviewed(m);
+      m.audit.fresh_context = false;
+    });
+    for (const command of [['show'], ['reconcile'], ['transition', '--expected-rev', String(g.rev), '--next', 'x']]) {
+      assert.match(run(g.f, ...command).stderr, /^rc-state: CORRUPT_STATE: /, command[0]);
+    }
+    assert.equal(ok(g.f, 'close', '--expected-rev', String(g.rev), '--abandon').unreadable, true);
+  });
+
+  test('a refused author name blocks its look-alikes as reviewers, and no unrelated reviewer', () => {
+    const cases = [
+      ['Alph\u00e9 5.5', ['Alphe 5.5', 'acme/ALPHE-5.5', 'Alphe 5.5 high', 'Alphe Large 5.5'], 'Alphe 6'],
+      ['Alph\u00e9 5.5 high', ['Alphe 5.5 low'], 'Gamma 5.5'],
+      // Letters of another script: some of them, all of them, and ones this comparison has no entry for.
+      ['\u0410lph\u0435 5.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      ['\u0441\u043e\u0440\u0435 5', ['Cope 5'], 'Nova 5'],
+      ['A\u0142ph\u0259 5.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      // Full width, invisible and decorative characters, and digits of another script.
+      ['\uff21\uff4c\uff50\uff48\uff45 \uff15.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      ['Al\u200bphe 5.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      ['Al\u00b7phe 5.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      ['Alphe \u0665.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      ['\u65e5\u672c 5', [], 'GPT-5'],
+      // Plain names that are refused for another reason.
+      ['Alphe` 5.5', ['Alphe 5.5'], 'Gamma 5.5'],
+      ['Alphe', ['Alphe 5.5', 'Alphe 7'], 'Gamma 5.5'],
+      ['1234', [], 'Gamma 1234'],
+    ];
+    const { f, receipt, rev: start } = audited('AUDITING');
+    let rev = start;
+    for (const [name, blocked, unrelated] of cases) {
+      recorded(f, (m) => {
+        m.stale_evidence = { open: false, reason: 'refused', achieved_assurance: 'A1', audit: null, refused_contributors: [name] };
+      });
+      const audit = (reviewer) => run(f, 'transition', '--expected-rev', String(rev), ...auditArgs(receipt, ['builder 1'], { reviewer }));
+      const log = shadowLog(f);
+      for (const reviewer of blocked) assert.match(audit(reviewer).stderr, /^rc-state: REVIEWER_CONFLICT: .*no longer accepted/, `${name} against ${reviewer}`);
+      assert.deepEqual(shadowLog(f), log);
+      for (const reviewer of [unrelated, 'Delta 6.2 Omega']) {
+        const res = audit(reviewer);
+        assert.equal(res.status, 0, `${name} against ${reviewer}: ${res.stderr}`);
+        rev = res.json.rev;
+      }
+      assert.deepEqual(ok(f, 'show', '--json').stale_evidence.refused_contributors, [name], 'the name stays on record');
+    }
+  });
+
   test('a recorded slice finding holds the task even when its names are refused now, and broken evidence stays corrupt', () => {
     const { f, receipt, rev } = audited('AUDITING');
     recorded(f, (meta) => {
