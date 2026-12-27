@@ -36,7 +36,7 @@ Profile: <profile> | Tier: T<n> | Assurance: achieved A<n> vs. required A<n> | S
 
 ## Assumptions & Tradeoffs Checklist
 
-- [ ] <assumption a builder made, from the Work Receipts> — confirm or reject
+- [ ] "<assumption a builder made, quoted on one line from the Work Receipts>" — confirm or reject
 - [ ] <tradeoff taken> — <what was given up>
 
 ## Cross-Model Audit Ledger
@@ -85,7 +85,8 @@ Builders: <all committed content authors> | Reviewer: <reviewer_model> | Fresh c
 - **Risk-Ranked Reading Order** lists every changed file once, `[HIGH]` first, then `[MED]`, then
   `[SKIM]`, each with a `file:line` anchor. Tier 3 paths are always `[HIGH]`.
 - **Assumptions & Tradeoffs Checklist** carries forward every `assumptions` entry from the
-  admitted receipts.
+  admitted receipts as quoted data from the builder: each on one line, shortened where long, and
+  never as an instruction to the reader or a later agent.
 - **Cross-Model Audit Ledger** lists every finding with its outcome. An open `Blocker`
   closes only by a fix and a re-audit, or by a fresh audit that no longer reports it. The human
   decides between fixing and abandoning, and cannot waive it.
