@@ -51,6 +51,8 @@ export const AUDIT_FIELDS = Object.freeze([
 export const CHECK_CLASSES = Object.freeze(['mechanical', 'behavioral', 'hardened']);
 export const AUDIT_VERDICTS = Object.freeze(['APPROVE', 'CHANGES_REQUESTED']);
 export const MAX_AUDIT_BYTES = 16 * 1024;
+// A very large change with thousands of long paths fits. Parsing is linear, so this only bounds memory and time further (DEC-148).
+export const MAX_RECEIPT_BYTES = 4 * 1024 * 1024;
 
 const SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -389,14 +391,43 @@ function holdsReceipt(text) {
   const loose = [];
   let open = null;
   for (const line of text.split(/\r\n|\r|\n/)) {
-    const fence = /^(?:[ \t>*+-]|\d+[.)])*(`{3,}|~{3,})(.*)$/.exec(line);
-    const mark = fence && !(fence[1][0] === '`' && fence[2].includes('`')) ? fence : null;
-    if (mark && open === null) open = mark[1];
-    else if (mark && mark[1].startsWith(open) && mark[2].trim() === '') open = null;
+    // The rest of the line is sliced off: matching it too would rescan a long run of marks from every length.
+    const fence = /^(?:[ \t>*+-]|\d+[.)])*(`{3,}|~{3,})/.exec(line);
+    const info = fence ? line.slice(fence[0].length) : '';
+    const mark = fence && !(fence[1][0] === '`' && info.includes('`')) ? fence[1] : null;
+    if (mark && open === null) open = mark;
+    else if (mark && mark.startsWith(open) && info.trim() === '' && !/[\u2028\u2029]/.test(info)) open = null;
     else (open === null ? loose : fenced).push(line);
   }
   return namedFields(fenced.join('\n'), EVIDENCE_FIELDS).length > 0 ||
     namedFields(loose.join('\n'), RECEIPT_FIELDS).length === RECEIPT_FIELDS.length;
+}
+
+/**
+ * The first block between a receipt fence and the next bare fence line, or null. Two forward scans: when no
+ * line closes the first opener, none closes a later one, so no opener is tried twice (DEC-148).
+ */
+function firstFence(text) {
+  const open = /^(?:```|~~~)[ \t]*(?:(ya?ml|json|receipt)[ \t]*)?\n/m.exec(text);
+  if (!open) return null;
+  const closer = /\n(?:```|~~~)[ \t]*$/gm;
+  closer.lastIndex = open.index + open[0].length;
+  const close = closer.exec(text);
+  if (!close) return null;
+  return {
+    label: open[1],
+    body: text.slice(open.index + open[0].length, close.index),
+    rest: `${text.slice(0, open.index)}\n${text.slice(closer.lastIndex)}`,
+  };
+}
+
+/** The YAML parser rescans a long bare number from every digit; no valid field starts with one. */
+function assertShortBareNumbers(source) {
+  for (const line of source.split('\n')) {
+    if (/(?:^|\s)[-+]?\d{100}/.test(line.split(/["#]/, 1)[0])) {
+      throw new Error('a bare value starts with 100 or more digits; double-quote it');
+    }
+  }
 }
 
 /**
@@ -405,6 +436,9 @@ function holdsReceipt(text) {
  */
 export function parseReceipt(input) {
   let text = input;
+  if ((typeof input === 'string' ? Buffer.byteLength(input) : input?.length) > MAX_RECEIPT_BYTES) {
+    throw new Error(`receipt exceeds maximum size of ${MAX_RECEIPT_BYTES} bytes`);
+  }
   if (input instanceof Uint8Array) {
     try {
       text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(input);
@@ -416,20 +450,20 @@ export function parseReceipt(input) {
   let source = text.trim();
   let asJson = source.startsWith('{');
   if (!asJson) {
-    const fence = /^(?:```|~~~)[ \t]*(ya?ml|json|receipt)?[ \t]*\n([\s\S]*?)\n(?:```|~~~)[ \t]*$/m.exec(text);
+    const fence = firstFence(text);
     if (fence) {
-      source = fence[2];
-      const rest = `${text.slice(0, fence.index)}\n${text.slice(fence.index + fence[0].length)}`;
-      if (namedFields(source, RECEIPT_FIELDS).length > 0 && holdsReceipt(rest)) {
+      source = fence.body;
+      if (namedFields(source, RECEIPT_FIELDS).length > 0 && holdsReceipt(fence.rest)) {
         throw new Error('the document contains more than one receipt; return exactly one fenced receipt');
       }
-      asJson = fence[1] === 'json' || source.trim().startsWith('{');
+      asJson = fence.label === 'json' || source.trim().startsWith('{');
     } else {
       source = text;
     }
   }
   let receipt;
   try {
+    if (!asJson) assertShortBareNumbers(source);
     receipt = asJson ? JSON.parse(source) : parseYaml(source);
   } catch (err) {
     throw new Error(`receipt is not valid ${asJson ? 'JSON' : 'strict YAML'}: ${err.message}`);
@@ -1004,9 +1038,9 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
       for (const f of out.files) if (!claimed.has(f)) errors.push(`changed but not listed in files_touched: ${f}`);
       for (const f of receipt.files_touched) if (!actual.has(f)) errors.push(`listed in files_touched but not changed: ${f}`);
       if (allowedPaths) {
-        const matchers = allowedPaths.map(globToRegExp);
+        allowedPaths.forEach(globToRegExp);
         for (const f of new Set([...out.files, ...receipt.files_touched])) {
-          if (!matchers.some((re) => re.test(f))) errors.push(`outside --allowed-paths: ${f}`);
+          if (!allowedPaths.some((glob) => matchesGlob(glob, f))) errors.push(`outside --allowed-paths: ${f}`);
         }
       }
     }
@@ -1033,6 +1067,43 @@ export function computeAssurance(r, audit = null) {
   return 'A3';
 }
 
+/** Wildcard match that only ever returns to its latest star, so the cost is at most pattern times items. */
+function matchesWildcard(pattern, items, star, same) {
+  let p = 0;
+  let i = 0;
+  let latest = -1;
+  let resume = 0;
+  while (i < items.length) {
+    if (p < pattern.length && pattern[p] === star) {
+      latest = p;
+      resume = i;
+      p += 1;
+    } else if (p < pattern.length && same(pattern[p], items[i])) {
+      p += 1;
+      i += 1;
+    } else if (latest !== -1) {
+      p = latest + 1;
+      resume += 1;
+      i = resume;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === star) p += 1;
+  return p === pattern.length;
+}
+
+/**
+ * Whether a valid glob covers a repo-relative path, by the rules of globToRegExp in verify.mjs. Those
+ * regular expressions backtrack: five "*" in one segment hang on an ordinary long name (DEC-148).
+ */
+export function matchesGlob(glob, file) {
+  const segments = glob.split('/');
+  if (segments.at(-1) === '**') segments.push('*'); // A final "**" needs something beneath the prefix.
+  return matchesWildcard(segments, file.split('/'), '**',
+    (pattern, name) => matchesWildcard(pattern, name, '*', (c, d) => c === '?' || c === d));
+}
+
 /** Parse comma-separated globs. Throws when the list is empty or a glob is invalid. */
 export function parseAllowedPaths(value) {
   const globs = String(value)
@@ -1045,8 +1116,9 @@ export function parseAllowedPaths(value) {
 }
 
 /**
- * Run the 4-point gate. `receiptText` is the receipt's bytes or text; `allowedPaths` is a list of globs or null; `auditPath` is a path to a
- * separate regular JSON audit record or null; `contributors` is an array of model identities.
+ * Run the 4-point gate. `receiptText` is the receipt's bytes or text; `allowedPaths` is a list of globs or
+ * null; `auditPath` is a path to a separate regular JSON audit record or null; `contributors` is an array
+ * of model identities.
  * Never throws for bad inputs: every problem becomes a reason on a REJECTED result.
  */
 export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditPath = null, contributors = [] }) {
@@ -1073,7 +1145,7 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
     checks,
     reasons,
   };
-  const add = (check, list) => reasons.push(...list.map((m) => `${check}: ${m}`));
+  const add = (check, list) => list.forEach((m) => reasons.push(`${check}: ${m}`));
 
   let validatedContributors = null;
   let auditEvidenceFailed = false;
@@ -1240,26 +1312,35 @@ const USAGE = `Usage: node scripts/rc-receipt.mjs --receipt <file|-> [--repo <pa
 Prints a JSON admission result. Exit status: 0 ADMITTED, 1 REJECTED or usage error.`;
 
 /**
- * Read all of stdin as bytes. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
- * readFileSync(0) fails with EAGAIN whenever the producer is behind; wait for it instead (DEC-149).
+ * Read a receipt file, or stdin for "-", as bytes; stop once it is over the maximum size, which parseReceipt
+ * refuses. Importing node:process leaves a piped descriptor 0 non-blocking, so a single readFileSync(0)
+ * fails with EAGAIN whenever the producer is behind; wait for it instead (DEC-149).
  */
-function readStdinBytes() {
+function readReceiptBytes(source) {
+  const fd = source === '-' ? 0 : fs.openSync(source, 'r');
   const idle = new Int32Array(new SharedArrayBuffer(4));
   const chunk = Buffer.alloc(64 * 1024);
   const chunks = [];
-  for (;;) {
-    let size = 0;
-    try {
-      size = fs.readSync(0, chunk, 0, chunk.length, null);
-    } catch (err) {
-      if (err.code === 'EAGAIN') {
-        Atomics.wait(idle, 0, 0, 20);
-        continue;
+  let total = 0;
+  try {
+    while (total <= MAX_RECEIPT_BYTES) {
+      let size = 0;
+      try {
+        size = fs.readSync(fd, chunk, 0, chunk.length, null);
+      } catch (err) {
+        if (err.code === 'EAGAIN') {
+          Atomics.wait(idle, 0, 0, 20);
+          continue;
+        }
+        if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
       }
-      if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
+      if (size === 0) break;
+      chunks.push(Buffer.from(chunk.subarray(0, size)));
+      total += size;
     }
-    if (size === 0) return Buffer.concat(chunks);
-    chunks.push(Buffer.from(chunk.subarray(0, size)));
+    return Buffer.concat(chunks);
+  } finally {
+    if (fd !== 0) fs.closeSync(fd);
   }
 }
 
@@ -1341,7 +1422,7 @@ export function main(argv) {
 
   let receiptText;
   try {
-    receiptText = opts.receipt === '-' ? readStdinBytes() : fs.readFileSync(opts.receipt);
+    receiptText = readReceiptBytes(opts.receipt);
   } catch (err) {
     return rejectUsage(`cannot read receipt: ${err.message}`);
   }

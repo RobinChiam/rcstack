@@ -11,6 +11,7 @@ import {
   AUDIT_FIELDS,
   IDENTITY_WORDS,
   MAX_AUDIT_BYTES,
+  MAX_RECEIPT_BYTES,
   RECEIPT_FIELDS,
   computeAssurance,
   evaluateReceipt,
@@ -19,9 +20,11 @@ import {
   sameContributor,
   contributorConflict,
   expandSystemAlias,
+  matchesGlob,
   schemaErrors,
   validateContributors,
 } from '../scripts/rc-receipt.mjs';
+import { globToRegExp } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-receipt.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rcstack-receipt-'));
@@ -1177,6 +1180,95 @@ describe('receipt formats and CLI', () => {
     // Valid UTF-8 split between two reads of the pipe is still one character.
     fs.writeFileSync(file, JSON.stringify({ ...data, assumptions: ['x', '\u20ac'.repeat(100000)] }));
     assert.equal(piped('cat "$1"', file, ['--repo', f.repo]).exit, 0);
+  });
+
+  // Generous on purpose: linear work takes well under a second, the former quadratic work minutes or hours.
+  const HANG_MS = 60000;
+  function rejectedInTime(label, args, input) {
+    const res = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', input, timeout: HANG_MS, maxBuffer: 256 * 1024 * 1024 });
+    assert.equal(res.error, undefined, `${label}: ${res.error?.message}`);
+    assert.equal(res.status, 1, `${label}: ${res.stderr}`);
+    const result = JSON.parse(res.stdout);
+    assert.equal(result.status, 'REJECTED', label);
+    assert.ok(result.reasons.length > 0, label);
+    return result;
+  }
+
+  test('a hostile receipt of the maximum size is rejected without repeated scans', () => {
+    const f = makeRepo();
+    const fill = (text) => text.repeat(Math.floor(MAX_RECEIPT_BYTES / Buffer.byteLength(text)));
+    const room = MAX_RECEIPT_BYTES - 200;
+    const first = '```yaml\nslice: "x"\n```\n';
+    for (const [label, text] of Object.entries({
+      'unclosed fences': fill('```yaml\n'),
+      'unclosed tilde fences': fill('~~~json\n'),
+      'one opener with a long run of spaces': `\`\`\`${' '.repeat(room)}x\n`,
+      'a long run of backticks beside a receipt': `${first}${'`'.repeat(room)}\u2028`,
+      'a long nesting prefix beside a receipt': `${first}${'> '.repeat(room / 2)}x`,
+      'a bare value of digits': `slice: ${'1'.repeat(room)}x`,
+      'a bare list item of digits': `assumptions:\n  - -${'1'.repeat(room)}x`,
+      'one unknown field per few bytes': `{${Array.from({ length: Math.floor(room / 10) }, (_, i) => `"${i.toString(36)}":1`).join(',')}}`,
+      'repeated field names': `${first}${fill('slice\n\n\n').slice(0, room)}`,
+    })) {
+      assert.ok(Buffer.byteLength(text) <= MAX_RECEIPT_BYTES, label);
+      const result = rejectedInTime(label, ['--receipt', '-', '--repo', f.repo], text);
+      assert.doesNotMatch(result.reasons[0], /maximum size/, label);
+    }
+  });
+
+  test('a receipt over the maximum size is rejected, and one of exactly that size is admitted', () => {
+    const f = makeRepo();
+    const text = JSON.stringify(receipt(f.base, f.head));
+    const file = path.join(SANDBOX, 'receipt-size.json');
+    for (const [size, status] of [[MAX_RECEIPT_BYTES, 0], [MAX_RECEIPT_BYTES + 1, 1], [MAX_RECEIPT_BYTES * 3, 1]]) {
+      fs.writeFileSync(file, text.padEnd(size));
+      for (const res of [cli(['--receipt', file, '--repo', f.repo]), piped('cat "$1"', file, ['--repo', f.repo])]) {
+        const result = res.stdout ? { exit: res.status, ...JSON.parse(res.stdout) } : res;
+        assert.equal(result.exit, status, `${size}: ${result.reasons.join('\n')}`);
+        if (status === 1) assert.deepEqual(result.reasons, [`schema_completeness: receipt exceeds maximum size of ${MAX_RECEIPT_BYTES} bytes`]);
+      }
+      // The evaluator counts bytes too, whichever form it is given.
+      const euros = `{"slice":"${'\u20ac'.repeat(Math.ceil(size / 3))}"}`;
+      assert.throws(() => parseReceipt(euros), /exceeds maximum size/);
+      assert.throws(() => parseReceipt(Buffer.from(euros)), /exceeds maximum size/);
+    }
+    // An endless source is cut off instead of being read to its end.
+    rejectedInTime('endless file', ['--receipt', '/dev/zero', '--repo', f.repo]);
+    assert.match(piped('yes', file, ['--repo', f.repo]).reasons.join('\n'), /exceeds maximum size/);
+  });
+
+  test('--allowed-paths with many wildcards decides a long path without backtracking', () => {
+    const f = makeRepo();
+    const run = (files, globs) => rejectedInTime(globs, ['--receipt', '-', '--repo', f.repo, '--allowed-paths', globs],
+      JSON.stringify(receipt(f.base, f.head, { files_touched: ['src/a.js', 'tests/a.test.js', ...files] }))).reasons.join('\n');
+    const name = `src/${'_'.repeat(250)}`;
+    assert.ok(run([name], 'src/*_*_*_*_*.ts,**').includes(`listed in files_touched but not changed: ${name}`));
+    assert.match(run([name], 'src/*_*_*_*_*.ts'), /outside --allowed-paths: src\/_+/);
+    assert.match(run([`docs/${'-'.repeat(900000)}`], 'src/**,tests/**,docs/*-*.md'), /outside --allowed-paths: docs/);
+    assert.match(run([`${'d/'.repeat(400000)}y`], 'src/**,tests/**,**/**/**/**/x'), /outside --allowed-paths: d/);
+  });
+
+  test('path matching agrees with the shared glob compiler on every small case', () => {
+    const cases = [
+      ['src/**', 'src/a'], ['src/**', 'src'], ['**', 'a/b/c'], ['**/a', 'a'], ['**/a', 'b/a'], ['a/**/b', 'a/b'], ['a/**/b', 'a/x/y/b'],
+      ['a/**/**', 'a/b'], ['a/**/**', 'a'], ['a/*', 'a/b/c'], ['a**b', 'axxb'], ['a**b', 'a/b'], ['***', 'a'], ['***', 'a/b'], ['?', 'a'], ['?', 'ab'],
+      ['a.b', 'axb'], ['[ab]', 'a'], ['[ab]', '[ab]'], ['{a,b}', 'a'], ['a+', 'aa'], ['(a|b)$^', '(a|b)$^'], ['*.{js}', 'x.{js}'], ['a', 'A'],
+      ['*\u20ac', 'x\u20ac'], ['?', '\u{1f600}'], ['??', '\u{1f600}'], ['*', '.hidden'], ['a/*', 'a/b\nc'],
+    ];
+    const words = (letters, length) => (length === 0 ? [''] : words(letters, length - 1).flatMap((w) => [w, ...letters.map((c) => w + c)]));
+    const files = [...new Set(words(['a', 'b', '/'], 5))].filter((p) => p !== '' && !p.split('/').includes(''));
+    const globs = [...new Set([...words(['a', '*', '?', '/'], 4), ...['a', 'b', '*', '**', 'a*'].flatMap((x, _, all) => all.flatMap((y) => all.flatMap((z) => [`${x}/${y}/${z}`, `**/${x}/${y}/${z}`])))])]
+      .filter((g) => g !== '' && !g.split('/').includes(''));
+    assert.ok(files.length > 80 && globs.length > 250, `${files.length} ${globs.length}`);
+    let matched = 0;
+    for (const [glob, file] of [...cases, ...globs.flatMap((g) => files.map((p) => [g, p]))]) {
+      const expected = globToRegExp(glob).test(file);
+      matched += Number(expected);
+      if (matchesGlob(glob, file) !== expected) assert.fail(`${JSON.stringify(glob)} on ${JSON.stringify(file)}: expected ${expected}`);
+    }
+    assert.ok(matched > 1000, String(matched));
+    // A line break is an ordinary character of a name, for "**" as for "*".
+    for (const glob of ['a/*', 'a/**', '**']) assert.equal(matchesGlob(glob, 'a/b\nc'), true, glob);
   });
 
   test('CLI exits 1 on REJECTED with exact reasons, and on usage errors', () => {
