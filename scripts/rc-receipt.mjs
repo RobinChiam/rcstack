@@ -101,6 +101,9 @@ const RUN_WORDS = new Set([...IDENTITY_WORDS.efforts, ...IDENTITY_WORDS.modes, .
 // Before the version these are sizes ("<Family> Medium 3"); only at the end do they mean effort.
 const SIZE_OR_EFFORT = new Set(['medium', 'max', 'ultra']);
 const GENERIC_WORDS = new Set([...IDENTITY_WORDS.tiers, ...RUN_WORDS]);
+// "cursor@2.1" and "cursorv2.1", where a version hangs on a listed word: put a space between them.
+const GLUED_VERSION = new RegExp(`(?<=(?<![a-z0-9])(?:${IDENTITY_WORDS.wrappers.join('|')})\\s*)@(?=v?\\d)|` +
+  `(?<=(?<![a-z0-9])(?:${[...PROVIDER_WORDS, ...RUN_WORDS].join('|')}))(?=v\\d)`, 'g');
 const SHARED_FAMILIES = new Set(IDENTITY_WORDS.families);
 // "Google Flash 4" names no family of its own, so its maker's family stands in for it.
 const MAKER_FAMILY = new Map([['google', 'gemini'], ['openai', 'gpt'], ['anthropic', 'claude'], ['codex', 'codex']]);
@@ -193,9 +196,12 @@ function withoutWrappers(name) {
   }
   return label
     // Two-word harnesses are handled like the listed ones, wherever they stand.
-    .replace(/(?<![a-z0-9])(?:t3|claude)[\s_-]*code(?![a-z0-9])/g, ' cursor ')
+    .replace(/(?<![a-z0-9])(?:t3|claude)[\s_-]*code(?![a-uw-z]|v(?!\d))/g, ' cursor ')
     .replace(/\s(?:via|in|on|using)\s.*$/, ' ')
-    .replace(/@[^\s/:]*/g, ' ')
+    // "@" that is left introduces a snapshot or a host. A number behind the host is the host's own, once
+    // the model has a number.
+    .replace(GLUED_VERSION, ' ')
+    .replace(/(?<=\d.*)@[^\s/:]*\s+v?\s*\d+(?:[._-]\d+)*(?![a-z0-9])|@[^\s/:]*/g, ' ')
     .replace(/(?<![a-z0-9])(?:(?:[a-z]{2}|europe|asia|australia)(?:-gov)?-(?:north|south|east|west|central)+-?\d|20\d\d-?\d\d-?\d\d|\d+[km]|\d+[\s_-]?bit|i?q\d(?:_[a-z0-9]+)*|(?:fp|bf|f|int)\d+)(?![a-z0-9])/g, ' ');
 }
 
@@ -209,7 +215,7 @@ function withoutTail(tokens) {
     length = rest.length;
     if (RUN_WORDS.has(rest.at(-1)) && rest.slice(0, -1).some(isWord)) rest.pop();
     const mark = rest.findLastIndex(isWord);
-    if (mark < rest.length - 1 && (rest[mark] === 'v' ? mark === rest.length - 2 : RUN_WORDS.has(rest[mark])) &&
+    if (mark < rest.length - 1 && (rest[mark] === 'v' || RUN_WORDS.has(rest[mark])) &&
         isComplete(rest.slice(0, mark))) rest.length = mark;
   }
   return rest;

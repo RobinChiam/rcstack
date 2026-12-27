@@ -2177,6 +2177,14 @@ describe('audit evidence trust boundary and hardened checks', () => {
       ['Violet 4 Cursor 2', 'Violet 4 Copilot 3'],
       ['Claude Opus 5.5 Azure 2 Cursor 1.4', 'Claude Opus 5.5 high Bedrock 3'],
       ['gpt-6.2-astra-awq', 'gpt-6.2-astra-gptq'],
+      ['Claude Opus 5.5 Cursor v2.1', 'Claude Opus 5.5 Copilot v3.2'],
+      ['claude-opus-5.5-bedrock-v1.0', 'claude-opus-5.5-vertex-v2.0'],
+      ['claude-opus-5.5-bedrock-v1-0', 'claude-opus-5.5-vertex-v2-0'],
+      ['GPT 6.2 Astra AWS v1.2', 'GPT 6.2 Astra Azure v2.3'],
+      ['Claude Opus 5.5 T3 Code v2.1', 'Claude Opus 5.5 Codex v3.2'],
+      ['claude-opus-5.5-v1.0', 'claude-opus-5.5-v2.0'],
+      ['claude-code2 claude-opus-5.5', 'Claude Opus 5.5'],
+      ['cursor@2.1-claude-opus-5.5', 'Claude Opus 5.5 @bedrock 3.2'],
     ]) {
       for (const [author, reviewer] of [[a, b], [b, a]]) rejects(run(author, reviewer), /reviewer != builder/);
     }
@@ -2184,6 +2192,7 @@ describe('audit evidence trust boundary and hardened checks', () => {
       ['Claude Opus 5.5 Cursor 2', 'Gemini 4 Neon Cursor 2'], ['Claude Opus 4 Cursor 2', 'Claude Opus 5 Cursor 2'],
       ['GPT 5 Codex', 'GPT 5 Mini'], ['Violet 4 Cursor 2', 'Zinnia 4 Cursor 2'], ['Claude Code 4 Sonnet', 'Claude Code 5 Sonnet'],
       ['Claude Opus 5.5 Codex', 'Claude Sonnet 5.5 Codex'],
+      ['Violet v1.0', 'Violet v2.0'], ['Claude Opus v5.5', 'Claude Opus v4.5'], ['deepseek-v3.1', 'deepseek-v3.2'],
     ]) {
       for (const [author, reviewer] of [[a, b], [b, a]]) {
         const result = run(author, reviewer);
@@ -2238,6 +2247,83 @@ describe('audit evidence trust boundary and hardened checks', () => {
       }
     }
     assert.ok(pairs > 40000, String(pairs));
+  });
+
+  test('wrappers, versions, revisions and run words in any place and spelling never separate a model from itself', () => {
+    const models = [
+      ['Claude Opus 5.5', 'claude-opus-5-5', 'claude_opus_5.5', 'claude-5-5-opus'], ['GPT 6.2 Astra', 'gpt-6.2-astra', 'gpt_6_2_astra'],
+      ['GPT 6.2 Sol', 'gpt-6-2-sol'], ['Claude Sonnet 5.5', 'claude-sonnet-5.5', 'sonnet-5.5'], ['Claude Fable 5.2', 'claude-fable-5-2'],
+      ['Gemini 4 Neon', 'gemini-4-neon', 'neon-gemini-4'], ['Gemini 4 Carbon', 'gemini_4_carbon'], ['Gemini 4 Hydrogen', 'gemini-4-hydrogen'],
+    ];
+    const shipped = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8');
+    const names = new Set([...shipped.matchAll(/^ {4}model: "([^"]+)"$/gm)].map((m) => m[1]));
+    for (const name of names) assert.ok(models.some((m) => m[0] === name), `add ${name} to this test`);
+
+    let pairs = 0;
+    const spellings = new Set();
+    const check = (a, b, expected) => {
+      pairs += 1;
+      spellings.add(a).add(b);
+      if (contributorConflict(a, b) !== expected || contributorConflict(b, a) !== expected) {
+        assert.fail(expected ? `"${b}" may review "${a}"` : `"${a}" and "${b}" count as one model`);
+      }
+    };
+    const { wrappers, efforts, modes, tags } = IDENTITY_WORDS;
+    const allWrappers = [...wrappers, 'T3 Code', 'claude-code'];
+    const run = [...efforts, ...modes, ...tags];
+    // "#" stands for a digit that differs between the two labels of a pair.
+    const versions = ['', ' #', '-#', ' v#', '-v#', '_v#', ' v #', ' #.#', '-#.#', '-#-#', '_#_#', ' v#.#', '-v#.#', '-v#-#', '_v#_#', ' v#.#.#',
+      '#', '#.#', 'v#', 'v#.#', 'v#-#', '@#.#', '@v#', '/#.#', ' (#.#)'];
+    const revisions = ['-v#', '-v#.#', '-v#-#', '_v#_#', ' v#.#', '-v#.#.#', '-v#:#', ':#', ':latest', '@#', '@2025092#', '@2025-09-2#', '-2025092#', '-2025-09-2#',
+      '[#m]', '-12#k', ':q#_k_m', '-fp#', '-#bit', '-us-east-#', ' (Cursor #)', ' [Copilot v#.#]', ' via Cursor v#.#', ' using Bedrock #', ' on AWS #', ' in Codex v#'];
+    const fill = (text, digit) => text.replaceAll('#', () => String((digit += 4) % 9 + 1));
+
+    // Every wrapper with every version form, before and after the name, and every revision, against each other.
+    const forms = [
+      ...allWrappers.flatMap((w, i) => versions.flatMap((v, k) => [[`${w}${v}${[' ', '-', '/', ':', '_', '.'][(i + k) % 6]}`, ''], ['', `${[' ', '-', '_', '/', ':', ' - ', '+', '@'][(i + k) % 8]}${w}${v}`]])),
+      ...revisions.map((r) => ['', r]),
+      ...revisions.flatMap((r, i) => versions.map((v, k) => ['', `${r} ${allWrappers[(i * 7 + k) % allWrappers.length]}${v}`])),
+      ...allWrappers.flatMap((x, i) => allWrappers.map((y, k) => ['', ` ${x}${versions[(i + k * 3) % versions.length]} ${y}${versions[(i * 5 + k) % versions.length]}`])),
+    ];
+    for (let m = 0; m < models.length; m += 1) {
+      const spell = ([before, after], i, digit) => fill(before, digit) + models[m][i % models[m].length] + fill(after, digit);
+      forms.forEach((form, i) => {
+        const [mine, other] = [spell(form, i, 1), spell(forms[(i * 389 + m) % forms.length], i + 1, 2)];
+        check(mine, other, true);
+        check(mine, spell(form, i + 1, 3), true); // the same words, other numbers
+        const n = (m + 1 + (i % (models.length - 1))) % models.length;
+        check(mine, fill(form[0], 1) + models[n][0] + fill(form[1], 1), false);
+      });
+    }
+
+    // Any mixture: up to two wrappers in front and up to three parts behind. A fixed seed keeps failures repeatable.
+    let state = 20251227;
+    const random = () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = (list) => list[Math.floor(random() * list.length)];
+    const joints = [' ', '-', '_', ':', '/', '.', '+', ' - '];
+    const parts = [
+      () => pick(joints) + pick(allWrappers) + pick(versions),
+      () => pick(joints) + pick(run) + pick(['', '', '', '-0#-0#', ' #', ' v#.#', 'v#', '.#']),
+      () => pick(revisions),
+    ];
+    const label = (m) => {
+      let text = pick(models[m]);
+      for (let i = Math.floor(random() * 2.6); i > 0; i -= 1) text = pick(allWrappers) + pick(versions) + pick(joints) + text;
+      for (let i = Math.floor(random() * 4); i > 0; i -= 1) text += pick(parts)();
+      text = fill(text, Math.floor(random() * 9));
+      return random() < 0.2 ? text.toUpperCase() : text;
+    };
+    for (let i = 0; i < 40000; i += 1) {
+      const m = i % models.length;
+      const n = i % 2 === 0 ? m : Math.floor(random() * models.length);
+      check(label(m), label(n), m === n);
+    }
+    assert.ok(pairs > 80000 && spellings.size > 80000, `${pairs} pairs, ${spellings.size} spellings`);
   });
 
   test('a shared tier word, tag or harness alone does not make two models one', () => {
