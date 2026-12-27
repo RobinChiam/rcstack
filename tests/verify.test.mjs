@@ -580,6 +580,18 @@ describe('markdown helpers', () => {
     // A parent directory, a hidden name, a home path under "./", prose and a fenced example are still no references.
     assert.deepEqual(extractPathRefs('`../scripts/x.mjs` `.scripts/x.mjs` `./~/.rcstack/dist/nope/x` `a/./scripts/x.mjs` ./scripts/x.mjs\n\n```\n`./scripts/x.mjs`\n```'), []);
   });
+  test('extractPathRefs never cuts a "?" pattern short, and treats it like the same pattern with "*"', () => {
+    const patterns = [
+      'scripts/rc-l?g.mjs', 'scripts/rc-log.mj?', 'scripts/?c-log.mjs', 'contracts/????.md', './scripts/rc-l?g.mjs', 'skills/rc-?/SKILL.md', 'engineering/fix-?', '?/scripts/x.mjs', 'rc-lo?.mjs',
+      '~/.rcstack/dist/scripts/rc-l?g.mjs', '~/.rcstack/dist/defaults/profile?/x.yaml', '~/.rcstack/dist/?/x.mjs',
+    ];
+    for (const pattern of patterns) {
+      assert.deepEqual(extractPathRefs(`\`${pattern}\``), [], pattern);
+      assert.deepEqual(extractPathRefs(`\`${pattern.replaceAll('?', '*')}\``), [], `${pattern} with "*"`);
+    }
+    // Literal paths beside a pattern, and a pattern below a directory that is not installed, are still checked.
+    assert.deepEqual(extractPathRefs('`cp scripts/rc-l?g.mjs scripts/missing.mjs`, `rules/gone.md`? `~/.rcstack/dist/nope/x?`'), ['rules/gone.md', 'scripts/missing.mjs', '~/.rcstack/dist/nope/x?']);
+  });
   test('extractPathRefs follows an inline code span that wraps across lines', () => {
     const wrapped = 'Run `rc-state.mjs init --repo <repo>\n   --tier 2` and then `scripts/missing.mjs\n--flag`.';
     assert.deepEqual(extractPathRefs(wrapped), ['scripts/missing.mjs', 'scripts/rc-state.mjs']);
@@ -1566,6 +1578,9 @@ describe('repository validation', () => {
     expectFailure((root) => edit(root, 'skills/rc-retro/SKILL.md', (t) => `${t}\nSee \`contracts/retro-report.md\`.\n`), /skills\/rc-retro\/SKILL\.md refers to contracts\/retro-report\.md/);
     expectFailure((root) => edit(root, 'rules/engineering.md', (t) => `${t}\nRoute to \`engineering/hotfix\`.\n`), /playbooks\/engineering\/hotfix\.md, which does not exist/);
     expectFailure((root) => edit(root, 'skills/rc-retro/SKILL.md', (t) => `${t}\nSee \`./contracts/retro-report.md\` and \`./contracts/spec.md\`.\n`), /SKILL\.md refers to contracts\/retro-report\.md, which does not exist$/);
+    const root = copyRepo();
+    edit(root, 'skills/rc-retro/SKILL.md', (t) => `${t}\nRead \`scripts/rc-l?g.mjs\`.\n`);
+    assert.equal(failures(root), '');
   });
 });
 

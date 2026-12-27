@@ -996,7 +996,7 @@ function inlineCodeSpans(text) {
 export function extractPathRefs(text) {
   const refs = new Set();
   for (const span of inlineCodeSpans(text)) {
-    for (const m of span.matchAll(/[A-Za-z0-9_.~<>*{}$\/-]+/g)) {
+    for (const m of span.matchAll(/[A-Za-z0-9_.~<>*?{}$\/-]+/g)) {
       // "./x" names what x names; under "./" a "~" is an ordinary character, not the home directory.
       let token = m[0].replace(/[.,;:]+$/, '').replace(/^(?:\.\/+)+(?!~)/, '');
       if (!token.includes('/')) {
@@ -1009,10 +1009,10 @@ export function extractPathRefs(text) {
         // segments are placeholders, and ".." may not be used to climb out of an installed tree.
         const rest = path.posix.normalize(token.slice('~/.rcstack/dist/'.length));
         const first = rest.split('/')[0];
-        if (rest === '.' || /[<>*{}$~]/.test(first)) continue;
+        if (rest === '.' || /[<>*?{}$~]/.test(first)) continue;
         const installed = /^(?:rules|contracts|scripts|skills)(?:\/|$)/.test(rest)
           || /^defaults(?:\/?$|\/profiles(?:\/|$))/.test(rest)
-          || /^defaults\/[^/]*[<>*{}$~]/.test(rest)
+          || /^defaults\/[^/]*[<>*?{}$~]/.test(rest)
           || /^bin(?:\/?$|\/rcstack$)/.test(rest);
         if (first === '..' || !installed) {
           refs.add(token);
@@ -1023,7 +1023,7 @@ export function extractPathRefs(text) {
       } else if (token.startsWith('~')) {
         continue;
       }
-      if (/[<>*{}$~]/.test(token)) continue;
+      if (/[<>*?{}$~]/.test(token)) continue;
       token = token.replace(/\/+$/, '');
       if (/^(?:engineering|study|research)\/[a-z0-9-]+$/.test(token)) {
         refs.add(`skills/rc-router/playbooks/${token}.md`);
