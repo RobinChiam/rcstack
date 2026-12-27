@@ -1736,8 +1736,9 @@ function refList(value, prefix, allowed, label) {
 function headingErrors(sections, expected) {
   const errors = [];
   const found = sections.map((s) => s.heading);
-  if (found.join(' | ') !== expected.join(' | ')) {
-    errors.push(`"##" headings must be exactly [${expected.join(' | ')}] in that order, found [${found.join(' | ')}]`);
+  if (!deepEqual(found, [...expected])) {
+    const list = (headings) => `[${headings.map((h) => JSON.stringify(h)).join(', ')}]`;
+    errors.push(`"##" headings must be exactly ${list(expected)} in that order, found ${list(found)}`);
   }
   for (const s of sections) {
     if (expected.includes(s.heading) && s.content === '') errors.push(`"## ${s.heading}" is empty`);

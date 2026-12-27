@@ -1027,6 +1027,30 @@ describe('repository validation', () => {
     expectFailure((root) => fs.writeFileSync(path.join(root, 'skills/rc-init/NOTES.md'), 'x\n'), /skills\/rc-init\/NOTES\.md is not part of the system spec's tree/);
   });
 
+  test('a heading that joins two required names is one heading, not two sections', () => {
+    const root = copyRepo();
+    const rejects = (rel, change, found) => {
+      const file = path.join(root, rel);
+      const old = fs.readFileSync(file, 'utf8');
+      edit(root, rel, change);
+      const report = failures(root);
+      assert.ok(report.includes(found), `${rel}: ${report}`);
+      fs.writeFileSync(file, old);
+    };
+    const joined = (upper, lower) => (t) => t.replace(`## ${upper}\n`, `## ${upper} | ${lower}\n`).replace(`\n## ${lower}\n`, '\n');
+    rejects('skills/rc-doctor/SKILL.md', joined('Single Job', 'When to Use'), 'found ["Single Job | When to Use", "Do NOT Use When", ');
+    rejects('skills/rc-doctor/SKILL.md', joined('Procedure', 'Definition of Done'), '"Do NOT Use When", "Procedure | Definition of Done"]');
+    for (const rel of [PLAYBOOK, 'skills/rc-router/playbooks/TEMPLATE.md']) {
+      rejects(rel, joined('Do NOT Use When', 'Workflow Phases'), '"Do NOT Use When | Workflow Phases", "Exit Gate & Definition of Done"]');
+    }
+    // Swapped, missing and repeated headings fail; subheadings of another level are not counted.
+    rejects(PLAYBOOK, (t) => t.replace('## Workflow Phases', '## @').replace('## Do NOT Use When', '## Workflow Phases').replace('## @', '## Do NOT Use When'), '"Workflow Phases", "Do NOT Use When"');
+    rejects(PLAYBOOK, (t) => t.replace('## Workflow Phases\n', ''), 'found ["Router-Only Invocation Boundary", "Do NOT Use When", "Exit Gate');
+    rejects(PLAYBOOK, (t) => t.replace('## Workflow Phases\n', '## Workflow Phases\n\n1. One.\n\n## Workflow Phases\n'), '"Workflow Phases", "Workflow Phases"');
+    edit(root, PLAYBOOK, (t) => t.replace('## Workflow Phases\n', '## Workflow Phases\n\n### Do NOT Use When | Workflow Phases\n'));
+    assert.equal(failures(root), '');
+  });
+
   test('fails on a missing contract, rule, script or test, and on stray files in closed directories', () => {
     expectFailure((root) => fs.rmSync(path.join(root, 'contracts/review-map.md')), /contracts\/review-map\.md is missing/, 2);
     expectFailure((root) => fs.rmSync(path.join(root, 'rules/research.md')), /rules\/research\.md is missing/, 2);
