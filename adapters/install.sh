@@ -353,13 +353,18 @@ elif [ -e "$cli_dest" ]; then
 fi
 # A shipped or legacy profile name must hold a regular file. Routing ignores links and cannot read a
 # directory, so neither may be promised as preserved or keep the consolidated profile from being seeded.
+# A profile about to be synchronized must also be comparable: an error is not a difference.
 # $1 reports a problem, as in check_dist.
 check_profiles() {
-  local name dest
+  local name dest compared
   for name in $MAIN_PROFILE $LEGACY_PROFILES; do
     dest="$RC_HOME/profiles/$name"
     if present "$dest" && { [ -L "$dest" ] || [ ! -f "$dest" ]; }; then
       "$1" "$dest exists and is not a regular file"
+    elif [ "$SYNC_SHIPPED_PROFILES" -eq 1 ] && [ -f "$dest" ] && [ -f "$SRC/profiles/$name" ]; then
+      compared=0
+      cmp -s "$SRC/profiles/$name" "$dest" || compared=$?
+      [ "$compared" -le 1 ] || "$1" "cannot compare $dest with the shipped profile (cmp failed); make it readable or move it aside"
     fi
   done
 }
@@ -527,7 +532,10 @@ if [ "$SYNC_SHIPPED_PROFILES" -eq 1 ]; then
     shipped_name="$(basename "$shipped")"
     shipped_dest="$RC_HOME/profiles/$shipped_name"
     if present "$shipped_dest"; then
-      if cmp -s "$shipped" "$shipped_dest"; then
+      compared=0
+      cmp -s "$shipped" "$shipped_dest" || compared=$?
+      [ "$compared" -le 1 ] || die "cannot compare $shipped_dest with the shipped profile (cmp failed); it was not changed"
+      if [ "$compared" -eq 0 ]; then
         say "$DO keep $shipped_dest (already matches release shipped profile)"
       else
         backup_dest="$(free_backup "$shipped_name")"

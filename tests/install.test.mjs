@@ -2489,6 +2489,57 @@ describe('rcstack CLI and release updater (adapters/rcstack.sh)', () => {
     assert.equal(fs.readFileSync(path.join(legacyHome, '.rcstack/profiles/rcstack-engineering.yaml'), 'utf8'), '# legacy engineering\n');
   });
 
+  test('--sync-shipped-profiles stops before staging when a profile cannot be compared', (t) => {
+    if (process.getuid?.() === 0) return t.skip('root reads every file');
+    for (const kind of ['unreadable', 'no cmp']) {
+      const home = freshHome();
+      const profiles = path.join(home, '.rcstack/profiles');
+      const mainProfile = path.join(profiles, MAIN_PROFILE);
+      fs.mkdirSync(profiles, { recursive: true });
+      fs.copyFileSync(path.join(ROOT, 'profiles', MAIN_PROFILE), mainProfile);
+      let env = {};
+      if (kind === 'unreadable') fs.chmodSync(mainProfile, 0o000);
+      else {
+        const bin = freshDir('no-cmp');
+        fs.writeFileSync(path.join(bin, 'cmp'), '#!/usr/bin/env bash\nexit 127\n', { mode: 0o755 });
+        env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+      }
+      const before = snapshot(home);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, ['--sync-shipped-profiles', ...args], { env });
+        assert.equal(res.status, 1, `${kind} ${args.join(' ')}\n${res.out}`);
+        assert.ok(res.stderr.includes(`COLLISION: cannot compare ${mainProfile} with the shipped profile`), res.stderr);
+        assert.doesNotMatch(res.stdout, /overwrite|backup/, kind);
+        assert.deepEqual(snapshot(home), before, `${kind}: nothing changed`);
+      }
+      // Without synchronization nothing is compared, so the profile is kept as before.
+      const plain = install(home, ['--dry-run'], { env });
+      assert.equal(plain.status, 0, plain.out);
+      assert.match(plain.stdout, /would keep .*rcstack-main\.yaml/);
+      fs.chmodSync(mainProfile, 0o644);
+      const readable = install(home, ['--dry-run', '--sync-shipped-profiles']);
+      assert.equal(readable.status, 0, readable.out);
+      assert.match(readable.stdout, /would keep .*rcstack-main\.yaml \(already matches release shipped profile\)/);
+    }
+  });
+
+  test('--sync-shipped-profiles never overwrites a profile that becomes unreadable during the install', (t) => {
+    if (process.getuid?.() === 0) return t.skip('root reads every file');
+    for (const command of ['cp', 'date']) {
+      const home = freshHome();
+      const mainProfile = path.join(home, '.rcstack/profiles', MAIN_PROFILE);
+      fs.mkdirSync(path.dirname(mainProfile), { recursive: true });
+      fs.writeFileSync(mainProfile, '# mine\n');
+      const res = install(home, ['--sync-shipped-profiles'], { env: shimDuringStaging(`chmod 000 '${mainProfile}'`, command) });
+      assert.equal(res.status, 1, res.out);
+      assert.match(res.stderr, /error: cannot compare .*rcstack-main\.yaml with the shipped profile/);
+      assert.equal(fs.existsSync(path.join(home, '.rcstack/dist')), command === 'date', 'the swap waits for a comparison');
+      fs.chmodSync(mainProfile, 0o644);
+      assert.equal(fs.readFileSync(mainProfile, 'utf8'), '# mine\n');
+      assert.deepEqual(fs.readdirSync(path.dirname(mainProfile)), [MAIN_PROFILE]);
+    }
+  });
+
   test('--sync-shipped-profiles never reuses the name of an existing backup, and the newest one sorts last', () => {
     const stamp = '20261227T010203Z';
     const bin = freshDir('clock');
