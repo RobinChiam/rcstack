@@ -1892,6 +1892,52 @@ describe('refusals', () => {
     }
   });
 
+  test('refuses a destination that passes through a planned link on the way, before anything is swapped', () => {
+    const skill = '.claude/skills/rc-init';
+    for (const [label, links, rcHome] of [
+      ['an rcstack home through a hop to a skill link', { hop: skill }, 'hop/data'],
+      ['.local through a skill link', { '.local': skill }],
+      ['profiles through a skill link', { '.rcstack/profiles': skill }],
+      ['a relative and an absolute hop', { '.local': 'one/../one', one: skill }],
+      ['a hop into a directory below a skill link', { '.cursor': `${skill}/inner` }],
+      ['a skill link that already exists only as a hop to another', { hop: '.agents/skills/rc-retro', '.agents/skills/rc-retro': skill }, 'hop/data'],
+    ]) {
+      const home = freshHome();
+      fs.mkdirSync(path.join(home, 'old-skill/inner'), { recursive: true });
+      fs.mkdirSync(path.join(home, path.dirname(skill)), { recursive: true });
+      fs.symlinkSync(path.join(home, 'old-skill'), path.join(home, skill));
+      for (const [at, target] of Object.entries(links)) {
+        fs.mkdirSync(path.dirname(path.join(home, at)), { recursive: true });
+        fs.symlinkSync(target.includes('..') ? target : path.join(home, target), path.join(home, at));
+      }
+      const before = snapshot(home);
+      const extra = rcHome ? ['--rcstack-home', path.join(home, rcHome)] : [];
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, [...extra, ...args]);
+        assert.equal(res.status, 1, `${label} ${args.join(' ')}\n${res.out}`);
+        assert.match(res.stderr, /COLLISION: .* must be a directory, but the install also places a link there/, label);
+        assert.deepEqual(snapshot(home), before, `${label}: nothing changed`);
+      }
+    }
+  });
+
+  test('installs through chains of aliases that never touch a planned link', () => {
+    const home = freshHome();
+    fs.mkdirSync(path.join(home, 'store/bin'), { recursive: true });
+    fs.mkdirSync(path.join(home, 'store/rc'));
+    // Another skill in the same directory as the planned links, and a relative hop with "..".
+    fs.mkdirSync(path.join(home, '.claude/skills'), { recursive: true });
+    fs.symlinkSync('../../store', path.join(home, '.claude/skills/my-skill'));
+    fs.symlinkSync('.claude/skills/my-skill', path.join(home, '.local'));
+    fs.symlinkSync('.local/rc/', path.join(home, 'hop'));
+    for (let run = 0; run < 2; run += 1) {
+      const res = install(home, ['--rcstack-home', path.join(home, 'hop')]);
+      assert.equal(res.status, 0, res.out);
+      for (const harness of HARNESSES) assert.ok(fs.existsSync(path.join(home, harness, 'skills/rc-init/SKILL.md')), harness);
+      assert.ok(fs.existsSync(path.join(home, 'store/bin/rcstack')));
+    }
+  });
+
   test('accepts an rcstack home beside the planned links and below parents that do not exist yet', () => {
     for (const rel of ['.local/share/rcstack', '.local/bin/rcstack-data', '.cursor/skills/rc-init-data/x', '.claude', 'a/b/c']) {
       const home = freshHome();

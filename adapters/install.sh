@@ -292,39 +292,55 @@ for harness in $HARNESSES; do
     if [ -e "$dest" ] && [ ! -L "$dest" ]; then collide "$dest exists and is not a symbolic link"; fi
   done
 done
-# Where a path itself sits: its parent resolved, its own name not followed.
-slot() {
-  local parent
-  parent="$(physical "$(dirname "$1")")" || return 1
-  printf '%s/%s\n' "${parent%/}" "$(basename "$1")"
+# Set LINK_TARGET to the exact target of symbolic link $1. $(readlink) alone would drop trailing newlines.
+link_target() {
+  LINK_TARGET="$(readlink "$1" && printf x)" || return 1
+  LINK_TARGET="${LINK_TARGET%$'\n'x}"
 }
-# The plan must fit together: no directory the install needs, or an ancestor of one, may sit where a
-# planned link goes, and every ancestor of the rcstack home that exists must be a directory.
+# True when following the absolute path $1 passes through one of the places in the newline-separated list
+# $2. Links are followed one hop at a time, so a place reached and left again on the way counts too. A
+# link loop ends the walk: the directory checks report it, because nothing usable is there.
+passes_through() {
+  local rest="$1" at="" seg hops=0
+  while [ -n "$rest" ]; do
+    seg="${rest%%/*}"
+    case "$rest" in */*) rest="${rest#*/}" ;; *) rest="" ;; esac
+    case "$seg" in
+      '' | .) continue ;;
+      ..) at="${at%/*}" && continue ;;
+    esac
+    case "$2" in *$'\n'"$at/$seg"$'\n'*) return 0 ;; esac
+    if [ -L "$at/$seg" ]; then
+      hops=$((hops + 1))
+      [ "$hops" -le 40 ] && link_target "$at/$seg" || return 1
+      case "$LINK_TARGET" in /*) at="" ;; esac
+      rest="$LINK_TARGET/$rest"
+    else
+      at="$at/$seg"
+    fi
+  done
+  return 1
+}
+# The plan must fit together: no directory the install needs may sit at, or be reached through, a place
+# where a planned link goes, and every ancestor of the rcstack home that exists must be a directory.
 check_graph() {
-  local harness skill parent dir at links=$'\n'
+  local harness skill parent dir reported="none" links=$'\n'
   for harness in $HARNESSES; do
     parent="$(physical "$HOME_DIR/$harness/skills")" || continue # already reported by check_dirs
     for skill in $SKILLS; do links="$links$parent/$skill"$'\n'; done
   done
   if parent="$(physical "$HOME_DIR/.local/bin")"; then links="$links$parent/rcstack"$'\n'; fi
-  local -a dirs
-  dirs=("${DEST_DIRS[@]}")
   dir="$(dirname "$RC_HOME")"
   while [ "$dir" != "/" ]; do
     if present "$dir" && [ ! -d "$dir" ]; then collide "$dir exists and is not a directory, so $RC_HOME cannot be created"; fi
-    dirs+=("$dir")
     dir="$(dirname "$dir")"
   done
-  dir="$(dirname "$HOME_DIR")"
-  while [ "$dir" != "/" ]; do
-    dirs+=("$dir")
-    dir="$(dirname "$dir")"
-  done
-  for dir in "${dirs[@]}"; do
-    at="$(slot "$dir")" || continue
-    case "$links" in
-      *$'\n'"$at"$'\n'*) collide "$dir must be a directory, but the install also places a link there; choose another --rcstack-home" ;;
-    esac
+  for dir in "${DEST_DIRS[@]}"; do
+    case "$dir" in "$reported"/*) continue ;; esac
+    if passes_through "$dir" "$links"; then
+      collide "$dir must be a directory, but the install also places a link there or on the way to it; move it or choose another --rcstack-home"
+      reported="$dir"
+    fi
   done
 }
 check_graph
