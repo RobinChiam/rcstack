@@ -348,6 +348,59 @@ describe('globToRegExp', () => {
       assert.equal(globToRegExp(glob).test(file), expected);
     });
   }
+  test('a recursive wildcard matches every file name, line terminators included', () => {
+    for (const end of ['\n', '\r', '\u2028', '\u2029']) {
+      for (const file of [`auth/a${end}b.ts`, `auth/${end}`, `auth/deep${end}er/x.ts`]) {
+        for (const glob of ['auth/**', '**', '**/auth/**', 'auth/**/*', '**/*']) assert.equal(globToRegExp(glob).test(file), true, JSON.stringify([glob, file]));
+        for (const glob of ['auth/*', 'auth/?*']) assert.equal(globToRegExp(glob).test(file), !file.includes('/x.ts'), JSON.stringify([glob, file]));
+        // Both ends of the pattern stay anchored: no line of a name passes for the whole path.
+        for (const glob of ['auth', 'auth/a', 'b.ts', '**/b.ts', 'auth/**/a']) assert.equal(globToRegExp(glob).test(file), false, JSON.stringify([glob, file]));
+      }
+    }
+  });
+  test('several wildcards in one pattern give the result of trying every split', () => {
+    // The plain translation is the reference; it is slow only on long input.
+    const reference = (glob) => {
+      const segments = glob.split('/');
+      const source = segments.map((segment, i) => {
+        const last = i === segments.length - 1;
+        if (segment === '**') return last ? '[^]+' : '(?:[^/]+/)*';
+        return segment.replace(/[.]/g, '\\.').replace(/\*+/g, '[^/]*').replace(/\?/g, '[^/]') + (last ? '' : '/');
+      }).join('');
+      return new RegExp(`^${source}$`);
+    };
+    let texts = [''];
+    const names = [];
+    for (let length = 1; length <= 7; length += 1) {
+      texts = texts.flatMap((text) => ['a', 'b', '/'].map((c) => text + c));
+      names.push(...texts.filter((text) => !/^\/|\/\/|\/$/.test(text)));
+    }
+    let matched = 0;
+    for (const glob of [
+      '*a*b', '*a*a*b*', 'a*b*a', '*ab*ab', '?*a*?', '*?a?*b', 'a**b', '*a*/*b*', '**/*a*b*/a', '**/a/**', '**/a/**/b', 'a/**/b/**/a', '**/a/b/**/*b', '**/**/a', '**/*/*/**/b', '**/?/**/a*b', 'a/**/*',
+    ]) {
+      const [actual, expected] = [globToRegExp(glob), reference(glob)];
+      for (const name of names) {
+        assert.equal(actual.test(name), expected.test(name), `${glob} against ${name}`);
+        matched += expected.test(name) ? 1 : 0;
+      }
+    }
+    assert.ok(matched > 1000, `${matched} matches`);
+    for (const [glob, file, expected] of [['v1*1*2', 'v1012', true], ['*(a)*[b]*$', 'x(a)y[b]z$', true], ['*.a.*.b', 'xaxab', false]]) assert.equal(globToRegExp(glob).test(file), expected, glob);
+  });
+  test('several wildcards against a long path cannot stall the match', () => {
+    const child = `
+      import { globToRegExp } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts/verify.mjs')).href)};
+      const [name, dirs] = ['a'.repeat(50000), 'a/'.repeat(50000)];
+      const cases = [['*a*a*a*a*b', name], ['*a*a*a*a*a*a*a*a*b', name], ['*' + '?*'.repeat(50) + 'x', name], ['src/*a*a*a*b/**', 'src/' + name + '/x'],
+        ['**/a/**/a/**/a/**/a/**/b', dirs + 'c'], ['**/*a*a*b/**/*a*a*c', dirs + 'd'], ['**/' + 'a/'.repeat(20) + '**/b', dirs + 'c']];
+      for (const [glob, file] of cases) if (globToRegExp(glob).test(file)) throw new Error(glob);
+      for (const [glob, file] of [['*a*a*a*a*b', name + 'b'], ['**/a/**/a/**/a/**/b', dirs + 'b']]) if (!globToRegExp(glob).test(file)) throw new Error(glob);
+      console.log('done');`;
+    const res = spawnChild(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(res.signal, null, 'the match was still running after 60 seconds');
+    assert.equal(res.stdout, 'done\n', res.stderr);
+  });
   test('rejects absolute, empty, traversing and whitespace globs', () => {
     for (const bad of ['', '/etc/passwd', 'a/../b', 'a//b', 'a b', 'a\\b', 'src/']) {
       assert.throws(() => globToRegExp(bad), /invalid glob/);

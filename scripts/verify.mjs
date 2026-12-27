@@ -813,20 +813,31 @@ export function globToRegExp(glob) {
   if (segments.some((s) => s === '' || s === '.' || s === '..')) {
     throw new Error(`invalid glob "${glob}" (empty, "." or ".." segment)`);
   }
-  let re = '^';
-  segments.forEach((seg, i) => {
-    const last = i === segments.length - 1;
-    if (seg === '**') {
-      re += last ? '.+' : '(?:[^/]+/)*';
-      return;
-    }
-    re += seg
-      .replace(/[.+^${}()|[\]]/g, '\\$&')
-      .replace(/\*+/g, '[^/]*')
-      .replace(/\?/g, '[^/]');
-    if (!last) re += '/';
-  });
-  return new RegExp(`${re}$`);
+  // A wildcard with another one after it takes the shortest text that reaches what stands between
+  // them. That loses no match, because it leaves the most for the rest, and it is never tried again
+  // (a lookahead with its back-reference is atomic), so several wildcards cannot multiply the time.
+  let groups = 0;
+  const nearest = (wildcard, source) => {
+    groups += 1;
+    return `(?=(?<g${groups}>${wildcard}?${source}))\\k<g${groups}>`;
+  };
+  const segmentSource = (segment) => {
+    const texts = segment.split(/\*+/).map((text) => text.replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\?/g, '[^/]'));
+    if (texts.length === 1) return texts[0];
+    return `${texts[0]}${texts.slice(1, -1).map((text) => nearest('[^/]*', text)).join('')}[^/]*${texts.at(-1)}`;
+  };
+  const directories = '(?:[^/]*/)*';
+  const runs = [[]]; // The segments between the "**" segments.
+  for (const segment of segments) {
+    if (segment === '**') runs.push([]);
+    else runs.at(-1).push(segmentSource(segment));
+  }
+  const [head, ...rest] = runs;
+  const tail = rest.pop();
+  const lead = head.map((source) => `${source}/`).join('');
+  if (tail === undefined) return new RegExp(`^${head.join('/')}$`);
+  const between = rest.filter((run) => run.length > 0).map((run) => nearest(directories, run.map((source) => `${source}/`).join('')));
+  return new RegExp(`^${lead}${between.join('')}${tail.length === 0 ? '[^]+' : `${directories}${tail.join('/')}`}$`);
 }
 
 // ------------------------------------------------------------------------------------------
