@@ -1500,6 +1500,38 @@ esac`;
     }
   });
 
+  test('build-release.sh reports a completed publication as success when its summary cannot be printed', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const broken = createTaggedRepo(TAG, (dir) => fs.appendFileSync(path.join(dir, 'adapters/install.sh'), 'exit 1\n')).repo;
+    const run = (source, outDir, redirect) => spawnSync('bash', ['-c', `set -o pipefail; bash "$@" ${redirect}`, 'bash',
+      path.join(ROOT, 'adapters/build-release.sh'), '--tag', TAG, '--out-dir', outDir, '--source-repo', source], { encoding: 'utf8', env: gitEnv() });
+    const redirects = ['>&-', '>&- 2>&-', '| :', ...(fs.existsSync('/dev/full') ? ['>/dev/full'] : [])];
+    for (const redirect of redirects) {
+      const outDir = freshDir('summary-out');
+      const res = run(repo, outDir, redirect);
+      assert.equal(res.status, 0, `${redirect}: ${res.stderr}`);
+      assertPair(outDir);
+      if (!redirect.includes('2>')) {
+        assert.equal(res.stderr, `build-release: both assets are published in ${outDir}, but the summary could not be printed\n`, redirect);
+      }
+    }
+    // The same closed output must not hide a build that failed, before or during publication.
+    for (const redirect of ['>&-', '>&- 2>&-']) {
+      const outDir = freshDir('summary-failed');
+      assert.notEqual(run(broken, outDir, redirect).status, 0, redirect);
+      fs.mkdirSync(path.join(outDir, '.rcstack-release.lock'));
+      assert.notEqual(run(repo, outDir, redirect).status, 0, `${redirect} with the directory locked`);
+      assert.deepEqual(snapshot(outDir), ['.rcstack-release.lock/'], redirect);
+    }
+    // The ordinary summary is unchanged.
+    const outDir = freshDir('summary-control');
+    const res = run(repo, outDir, '');
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr, '');
+    assert.deepEqual(res.stdout.split('\n').map((line) => line.trim().split(/ +/)[0]),
+      ['build-release:', 'tag:', 'commit:', 'repo:', 'url:', 'sha256:', 'archive:', 'script:', '']);
+  });
+
   test('build-release.sh never leaves an installer beside another archive when it is killed', () => {
     const [first, second] = twoReleases();
     for (const asset of ASSETS) {

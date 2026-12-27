@@ -502,11 +502,17 @@ is_built_pair . || die "published assets do not match the build"
 check_out_dir
 publishing=0
 
-say "build-release: OK"
-say "  tag:      $TAG"
-say "  commit:   $commit_sha"
-say "  repo:     $GITHUB_REPO"
-say "  url:      $ARCHIVE_URL"
-say "  sha256:   $archive_sha256"
-say "  archive:  $OUT_DIR/$ARCHIVE_NAME"
-say "  script:   $OUT_DIR/install.sh"
+# The pair is published and checked, so failing to print the summary is not a failure. Without the trap, a closed pipe
+# would kill the builder here.
+trap '' PIPE
+summary="build-release: OK
+  tag:      $TAG
+  commit:   $commit_sha
+  repo:     $GITHUB_REPO
+  url:      $ARCHIVE_URL
+  sha256:   $archive_sha256
+  archive:  $OUT_DIR/$ARCHIVE_NAME
+  script:   $OUT_DIR/install.sh"
+if ! say "$summary" 2>/dev/null; then
+  say "build-release: both assets are published in $OUT_DIR, but the summary could not be printed" >&2 2>/dev/null || true
+fi
