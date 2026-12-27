@@ -1235,6 +1235,63 @@ describe('audit evidence trust boundary and hardened checks', () => {
     assert.deepEqual(reviewed.contributors, coauthors);
   });
 
+  test('version digits, tags and notes around a model name never clear it to review itself', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    for (const [a, b] of [
+      // Digits in a harness, region, endpoint, note or deployment are not the model's version.
+      ['t3-code:claude-opus-5.5', 'Claude Opus 5.5'],
+      ['T3 Code Claude Opus 5.5', 'Claude Opus 5.5'],
+      ['Cursor 2 Claude Opus 5.5', 'Copilot 3 Claude Opus 5.5'],
+      ['aws-us-east-1/claude-opus-5.5', 'anthropic/claude-opus-5.5'],
+      ['vertex-v1/claude-sonnet-4-5', 'anthropic/claude-sonnet-4-5'],
+      ['bedrock/claude-opus-5.5[1m]', 'vertex/claude-opus-5.5[200k]'],
+      ['Claude Sonnet 4.5 (Cursor 2)', 'Claude Sonnet 4.5 (Copilot 3)'],
+      ['Claude Opus 5.5 via Cursor 2', 'Claude Opus 5.5 via Copilot 3'],
+      ['openrouter/anthropic/claude-opus-5.5[1m]', 'bedrock/anthropic.claude-opus-5-5-20250929-v1:0'],
+      ['bedrock/anthropic.claude-sonnet-4-5-v1:0', 'vertex/claude-sonnet-4-5@20250929'],
+      ['arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5-v1:0', 'Claude Opus 5.5'],
+      // A tag after the name is not the name, whether or not it holds a digit.
+      ['openrouter/anthropic/claude-opus-5.5:free', 'openrouter/anthropic/claude-opus-5.5:nitro'],
+      ['openrouter/anthropic/claude-opus-5.5:free', 'openrouter/anthropic/claude-opus-5.5:extended'],
+      ['openrouter/openai/gpt-6.2:free', 'azure/gpt-6.2:beta'],
+      ['ollama/gpt-6.2-astra:q4_k_m', 'vllm/gpt-6.2-astra:fp8'],
+      ['gpt-6.2-astra:build12', 'gpt-6.2-astra:rev9'],
+      ['ollama/llama3:8b', 'vllm/llama-3-8b'],
+      // Earlier challenge strings, and one-word families behind unlisted providers.
+      ['Sonnet 4.5 (Claude Code)', 'Claude Sonnet 4.5'],
+      ['claude-code:sonnet-4.5', 'Claude Sonnet 4.5'],
+      ['Acme GPT 6.2', 'Zeta GPT 6.2'],
+      ['Aider Sonnet 4.5', 'Windsurf Sonnet 4.5'],
+      ['Together Llama 3', 'Fireworks Llama 3'],
+      ['Google Flash 4', 'Gemini 4 Flash'],
+    ]) {
+      for (const [builder, reviewer] of [[a, b], [b, a]]) {
+        assert.equal(contributorConflict(builder, reviewer), true, `${reviewer} may review ${builder}`);
+        const result = gate(f, recOverrides, null, {
+          auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: [builder], reviewer })), contributors: [builder],
+        });
+        assert.equal(result.status, 'REJECTED', `${reviewer} reviewed ${builder} at ${result.assurance}`);
+        assert.match(result.reasons.join('\n'), /reviewer != builder/);
+      }
+    }
+  });
+
+  test('a shared tier word, tag or harness alone does not make two models one', () => {
+    for (const [a, b] of [
+      ['Codex Mini 5', 'GPT 5 Mini'], ['Codex 5 Mini', 'Gemini 5 Mini'],
+      ['Google Flash 4', 'Nova 4 Flash'], ['OpenAI Pro 4', 'Gemini 4 Pro'], ['Anthropic Code 4', 'Qwen 4 Code'],
+      ['Gemini 2.5 Flash Lite', 'Nova 2.5 Flash Lite'], ['Qwen 2.5 Coder Instruct', 'DeepSeek 2.5 Coder Instruct'],
+      ['Llama 3 Instruct Turbo', 'Qwen 3 Instruct Turbo'], ['Llama 3.1 Mini Instruct', 'Mistral 3.1 Mini Instruct'],
+      ['t3-code:claude-opus-5.5', 't3-code:gpt-5.5-astra'], ['aws-us-east-1/claude-opus-5.5', 'aws-us-east-1/nova-5.5'],
+      ['ollama/llama-3:q4_k_m', 'ollama/qwen-3:q4_k_m'], ['ollama/llama3:8b', 'ollama/qwen3:8b'],
+      ['Claude Opus 4.5 [1m]', 'Claude Sonnet 4.5 [1m]'], ['Claude Opus 4.5', 'Claude Opus 5'],
+    ]) {
+      assert.equal(contributorConflict(a, b), false, `${a} / ${b}`);
+      assert.equal(contributorConflict(b, a), false, `${b} / ${a}`);
+    }
+  });
+
   test('genuinely different models still review one another, including every pair the shipped profile binds', () => {
     const shipped = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8');
     const names = [...new Set([...shipped.matchAll(/^ {4}model: "([^"]+)"$/gm)].map((m) => m[1]))];

@@ -20,7 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseYaml, globToRegExp, sameModel } from './verify.mjs';
+import { MODEL_NAME_PATTERNS, parseYaml, globToRegExp, sameModel } from './verify.mjs';
 
 export const RECEIPT_FIELDS = Object.freeze([
   'slice',
@@ -129,23 +129,73 @@ export function sameContributor(a, b) {
   return versionComponents(a).join('.') === versionComponents(b).join('.');
 }
 
-// Provider and harness names people write before a model name with only a space or hyphen. The list
-// need not be complete: "provider/model" and "harness:model" are recognized by their separator.
+// Provider, region and harness names people write around a model name with only a space, dot or hyphen.
+// The list need not be complete: "provider/model" and "harness:model" are recognized by their separator.
 const PROVIDER_WORDS = new Set([
   'openai', 'azure', 'anthropic', 'google', 'vertex', 'aws', 'amazon', 'bedrock', 'openrouter',
-  'cursor', 'copilot', 'github', 'codex', 'antigravity',
+  'cursor', 'copilot', 'github', 'codex', 'antigravity', 'us', 'eu', 'apac', 'global',
 ]);
+// "Google Flash 4" names no family of its own, so its maker's family stands in for it.
+const MAKER_FAMILY = new Map([['google', 'gemini'], ['openai', 'gpt'], ['anthropic', 'claude'], ['codex', 'codex']]);
+// Tier, tuning, routing and quantization words. Alone they never show that two names are one model.
+const GENERIC_WORDS = new Set([
+  'mini', 'nano', 'micro', 'tiny', 'small', 'medium', 'large', 'lite', 'light', 'flash', 'fast', 'turbo',
+  'pro', 'plus', 'max', 'ultra', 'high', 'low', 'base', 'code', 'coder', 'coding', 'chat', 'instruct', 'it',
+  'reasoning', 'thinking', 'vision', 'vl', 'preview', 'experimental', 'exp', 'beta', 'latest', 'stable',
+  'free', 'nitro', 'extended', 'floor', 'online', 'model', 'v', 't', 'b', 'k', 'm', 's', 'p', 'q', 'f', 'fp', 'bf', 'int', 'bit',
+]);
+const isWord = (t) => /[a-z]/.test(t);
+const wordsAndVersion = (tokens) => ({
+  words: tokens.filter((t) => isWord(t) && t !== 'v'),
+  version: tokens.filter((t) => !isWord(t)).map((t) => t.replace(/^0+(?=\d)/, '')),
+});
 
-/** A label's words without its provider path, "(harness)" or "[variant]" notes and release marks. */
-function coreWords(name) {
-  const wordsOf = (label) => contributorTokens(label).filter((t) => /[a-z]/.test(t) && t !== 'v');
-  const bare = String(name).replace(/\([^()]*\)|\[[^[\]]*\]/g, ' ');
-  // Cut after the last separator that still has a word and a number behind it: ":0" and ":free" are tags.
-  const words = [bare.replace(/^.*[/:](?=.*[a-z])(?=.*\d)/i, ''), bare, name].map(wordsOf).find((w) => w.length > 0) ?? [];
-  while (['preview', 'thinking'].includes(words.at(-1))) words.pop();
-  while (words.length > 1 && PROVIDER_WORDS.has(words[0])) words.shift();
-  return words;
+/** A label without notes, harness, region, snapshot, context-size and quantization marks. */
+function withoutWrappers(name) {
+  let label = String(name).toLowerCase();
+  for (let before = null; before !== label;) {
+    before = label;
+    label = label.replace(/\([^()]*\)|\[[^[\]]*\]/g, ' ');
+  }
+  return label
+    .replace(/\s(?:via|in|on|using)\s.*$/, ' ')
+    .replace(/@[^\s/:]*/g, ' ')
+    .replace(/(?<![a-z0-9])(?:t3[\s_-]*code|(?:[a-z]{2}|europe|asia|australia)(?:-gov)?-(?:north|south|east|west|central)+-?\d|20\d\d-?\d\d-?\d\d|\d+[km]|\d+[\s_-]?bit|i?q\d(?:_[a-z0-9]+)*|(?:fp|bf|f|int)\d+)(?![a-z0-9])/g, ' ');
 }
+
+/**
+ * The model names a label may hold. "/" and ":" separate providers, harnesses, models and tags in no
+ * fixed order ("harness:model", "model:tag"), so every part that could name a model is a reading.
+ */
+function readings(name) {
+  const complete = (tokens) => tokens.some((t) => isWord(t) && t !== 'v') && tokens.some((t) => !isWord(t));
+  const partsOf = (label) => label.split(/[/:]/).map((part) => {
+    const short = contributorTokens(part.replace(/[\s._-]v\d+\s*$/, ''));
+    return complete(short) ? short : contributorTokens(part);
+  }).filter(complete);
+  const parts = [partsOf(withoutWrappers(name)), partsOf(name), [contributorTokens(name)]].find((p) => p.length > 0);
+  const distinctive = parts.filter((tokens) => tokens.some((t) => isWord(t) && !GENERIC_WORDS.has(t) && !PROVIDER_WORDS.has(t)));
+  return (distinctive.length > 0 ? distinctive : parts).map((tokens) => {
+    const rest = [...tokens];
+    let maker = null;
+    while (['preview', 'thinking'].includes(rest.at(-1))) rest.pop();
+    while (PROVIDER_WORDS.has(rest[0]) && rest.slice(1).some(isWord)) {
+      maker = rest.shift();
+      // "Cursor 2 <model> 5": the harness has a version too, unless it is the only number.
+      const next = rest.findIndex(isWord);
+      if (next > 0 && complete(rest.slice(next))) rest.splice(0, next);
+    }
+    while (rest.at(-1) !== 'codex' && PROVIDER_WORDS.has(rest.at(-1)) && rest.slice(0, -1).some(isWord)) rest.pop();
+    const { words, version } = wordsAndVersion(rest);
+    if (MAKER_FAMILY.has(maker) && words.every((t) => GENERIC_WORDS.has(t))) words.unshift(MAKER_FAMILY.get(maker));
+    return { words, version };
+  });
+}
+
+// Families many providers serve under one name, beside those verify.mjs already recognizes.
+const SHARED_FAMILIES = new Set(['claude', 'llama', 'qwen', 'deepseek', 'mistral', 'gemma', 'nova', 'kimi', 'glm']);
+/** True for a word that names a model by itself, such as a family or codename, whoever serves it. */
+const namesModel = (word) => SHARED_FAMILIES.has(word) || MODEL_NAME_PATTERNS.some(({ re }) => re.test(`${word} 1`));
 
 // A partial label can disqualify a reviewer, but must never prove roster equality.
 // Compare complete word tokens (allowing a provider prefix or a variant suffix)
@@ -153,27 +203,33 @@ function coreWords(name) {
 // harness label shows no independence: compare the names without it, in any word order (DEC-133).
 export function contributorConflict(a, b) {
   if (!isComparable(a) || !isComparable(b) || possiblySameModel(a, b)) return true;
-  const split = name => {
+  const split = (name) => {
     const tokens = contributorTokens(name);
-    while (["preview", "thinking"].includes(tokens.at(-1))) tokens.pop();
-    return { words: tokens.filter(t => /[a-z]/.test(t)), version: tokens.filter(t => /^\d/.test(t)).map(t => t.replace(/^0+(?=\d)/, '')) };
+    while (['preview', 'thinking'].includes(tokens.at(-1))) tokens.pop();
+    return { ...wordsAndVersion(tokens), words: tokens.filter(isWord) };
   };
   const left = split(a);
   const right = split(b);
   const prefix = (x, y) => x.length > 0 && x.every((t, i) => t === y[i]);
   const contains = (x, y) => y.some((_, i) => prefix(x, y.slice(i)));
-  const coreLeft = coreWords(a);
-  const coreRight = coreWords(b);
-  const within = (x, y) => x.length > 0 && x.every(t => y.includes(t));
-  // An unlisted provider still leaves the same ending, such as "<provider> <family> <name>".
-  let shared = 0;
-  while (shared < Math.min(coreLeft.length, coreRight.length) && coreLeft.at(-1 - shared) === coreRight.at(-1 - shared)) shared += 1;
-  const sameEnding = shared > 0 && coreLeft.slice(-shared).filter(t => t.length > 1).length >= 2;
   // "62" may be a compact "6.2"; only the reviewer check treats that doubt as a match.
-  return (prefix(left.version, right.version) || prefix(right.version, left.version) ||
-      left.version.join('') === right.version.join('')) &&
-    (contains(left.words, right.words) || contains(right.words, left.words) ||
-      within(coreLeft, right.words) || within(coreRight, left.words) || sameEnding);
+  const sameVersion = (x, y) => prefix(x, y) || prefix(y, x) || x.join('') === y.join('');
+  const fullVersion = sameVersion(left.version, right.version);
+  if (fullVersion && (contains(left.words, right.words) || contains(right.words, left.words))) return true;
+
+  const within = (x, y) => x.length > 0 && x.every((t) => y.includes(t));
+  // An unlisted provider still leaves the same ending, such as "<provider> <family> <name>".
+  const sameEnding = (x, y) => {
+    let shared = 0;
+    while (shared < Math.min(x.length, y.length) && x.at(-1 - shared) === y.at(-1 - shared)) shared += 1;
+    const ending = shared > 0 ? x.slice(-shared) : [];
+    return ending.some(namesModel) ||
+      (ending.filter((t) => t.length > 1).length >= 2 && ending.some((t) => !GENERIC_WORDS.has(t)));
+  };
+  const others = readings(b);
+  return readings(a).some((x) => others.some((y) => (fullVersion || sameVersion(x.version, y.version)) &&
+    (within(x.words, right.words) || within(y.words, left.words) ||
+      within(x.words, y.words) || within(y.words, x.words) || sameEnding(x.words, y.words))));
 }
 
 function validateModelIdentity(raw, label = 'contributor') {

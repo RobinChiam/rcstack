@@ -20,7 +20,7 @@ Use known provider-qualified model identities or a conservative qualified-suffix
 | --- | --- | --- | --- |
 | Proposal | `specs/review-provider-identity/**` | Confirmed reproduction | architect_blueprint |
 | Contract and decision | `specs/initialization-build/spec.md`, `docs/decisions.md` | Human sign-off | security_builder |
-| Regression and behavior | `tests/rc-receipt.test.mjs`, `tests/rc-receipt.test.mjs`, `tests/rc-state.test.mjs`, `scripts/rc-receipt.mjs` | Approved contract | security_builder |
+| Regression and behavior | `tests/rc-receipt.test.mjs`, `tests/rc-state.test.mjs`, `scripts/rc-receipt.mjs` | Approved contract | security_builder |
 
 ## Failure Modes
 
