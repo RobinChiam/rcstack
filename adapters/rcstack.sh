@@ -544,6 +544,16 @@ NODE
 }
 
 # ---------------------------------------------------------------------------- doctor
+# True when link $1, whose text is $2, names the entry $3 under $4 through another spelling of the same
+# place, such as a linked parent directory. A linked runtime root $4 is never accepted (DEC-230).
+link_names_entry() {
+  case "$2" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  [ ! -L "$4" ] && [ ! -L "$2" ] && [ "$1" -ef "$3" ]
+}
+
 cmd_doctor() {
   local home_dir="${HOME:-}" rc_home="${RCSTACK_HOME:-}"
   while [ "$#" -gt 0 ]; do
@@ -659,7 +669,7 @@ NODE
       target="$dist/skills/$skill"
       if [ -L "$dest" ]; then
         current="$(readlink "$dest")"
-        if [ "$current" != "$target" ]; then
+        if [ "$current" != "$target" ] && ! link_names_entry "$dest" "$current" "$target" "$rc_home"; then
           fail "harness link misdirected: $dest -> $current (expected -> $target; fix: re-run bash adapters/install.sh)"
           link_errors=$((link_errors + 1))
         elif [ ! -e "$dest" ]; then
@@ -683,7 +693,7 @@ NODE
   local cli_target="$dist/bin/rcstack"
   if [ -L "$cli_dest" ]; then
     current="$(readlink "$cli_dest")"
-    if [ "$current" != "$cli_target" ]; then
+    if [ "$current" != "$cli_target" ] && ! link_names_entry "$cli_dest" "$current" "$cli_target" "$rc_home"; then
       fail "CLI link misdirected: $cli_dest -> $current (expected -> $cli_target; fix: re-run bash adapters/install.sh)"
     elif [ ! -e "$cli_dest" ]; then
       fail "CLI link dangling: $cli_dest -> $current (fix: re-run bash adapters/install.sh)"

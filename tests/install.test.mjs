@@ -679,7 +679,7 @@ describe('release packaging and standalone installer', () => {
     const rc = path.join(home, 'runtime');
     for (const [flag, other] of [['--rcstack-home', ['--home', home]], ['--home', ['--rcstack-home', rc]]]) {
       for (const bad of [[flag, '--dry-run'], [`${flag}=--dry-run`], [flag, '', '--dry-run'], [`${flag}=`, '--dry-run'],
-        [flag, '-h'], [flag, '--sync-shipped-profiles', '--dry-run'], ['--dry-run', flag]]) {
+        [flag, '-h'], [`${flag}=-h`], [flag, '--sync-shipped-profiles', '--dry-run'], ['--dry-run', flag]]) {
         const res = run([...other, ...bad]);
         const label = JSON.stringify([...other, ...bad]);
         assert.deepEqual([res.downloaded, res.promoted, res.left], [false, null, []], `${label}: nothing ran\n${res.stdout}`);
@@ -1733,6 +1733,58 @@ esac
         assert.deepEqual(state(), withHop, `${command} ${spelling}`);
       }
     }
+  });
+
+  test('doctor and uninstall agree on an installation reached through a linked parent directory', () => {
+    const { home, rc, dist, run } = shellFixture();
+    const linkTo = target => {
+      const link = path.join(freshDir('linked-parent'), 'link');
+      fs.symlinkSync(target, link);
+      return link;
+    };
+    const local = path.join(home, '.rcstack'); // The default runtime under a linked --home.
+    const viaRuntime = ['--rcstack-home', path.join(linkTo(path.dirname(rc)), path.basename(rc))];
+    const expectHealthy = (args, env) => {
+      const doctor = run(['doctor', ...args], env);
+      assert.equal(doctor.status, 0, `${args}\n${doctor.stdout}${doctor.stderr}`);
+      assert.match(doctor.stdout, /8 checks, 8 passed, 0 failed -> PASS/);
+      const plan = run(['uninstall', '--dry-run', ...args], env);
+      assert.equal(plan.status, 0, plan.stderr);
+      assert.match(plan.stdout, /\(26 symlink\(s\) planned\)/);
+    };
+    expectHealthy(viaRuntime);
+    expectHealthy(viaRuntime.concat('--home', linkTo(home)));
+
+    // Links that lead anywhere else are still reported, by both commands and through the same path.
+    const other = shellFixture();
+    const at = (harness, skill) => path.join(home, harness, 'skills', skill);
+    const relink = (link, target) => { fs.unlinkSync(link); fs.symlinkSync(target, link); };
+    const wrong = [
+      [at('.agents', 'rc-router'), path.join(other.dist, 'skills/rc-router')], // Another distribution.
+      [at('.codex', 'rc-init'), '/nonexistent/target'],
+      [path.join(home, '.local/bin/rcstack'), path.join(other.dist, 'bin/rcstack')],
+    ];
+    const swapped = [at('.claude', 'rc-setup'), path.join(dist, 'skills/rc-init')]; // Ours, but another skill.
+    for (const [link, target] of [...wrong, swapped]) relink(link, target);
+    const bad = run(['doctor', ...viaRuntime]);
+    assert.equal(bad.status, 1, bad.stdout);
+    for (const [link, target] of [...wrong, swapped]) assert.ok(bad.stdout.includes(`link misdirected: ${link} -> ${target} (`), `${link}\n${bad.stdout}`);
+    assert.equal(bad.stdout.match(/\[FAIL\]/g).length, 4, bad.stdout);
+    assert.match(run(['uninstall', '--dry-run', ...viaRuntime]).stdout, /\(23 symlink\(s\) planned\)/);
+
+    // The runtime root itself may not be a link, whatever its entries resolve to.
+    for (const [link, target] of [...wrong, swapped]) {
+      relink(link, path.join(dist, link.endsWith('bin/rcstack') ? 'bin/rcstack' : `skills/${path.basename(link)}`));
+    }
+    fs.symlinkSync(rc, local);
+    assert.equal(run(['doctor'], { RCSTACK_HOME: '' }).status, 1, 'doctor does not pass a root that uninstall refuses');
+    assert.equal(run(['uninstall', '--dry-run'], { RCSTACK_HOME: '' }).status, 1);
+    fs.unlinkSync(local);
+    fs.renameSync(rc, local);
+    for (const harness of HARNESSES) for (const skill of SKILLS) relink(at(harness, skill), path.join(local, 'dist/skills', skill));
+    relink(path.join(home, '.local/bin/rcstack'), path.join(local, 'dist/bin/rcstack'));
+    fs.symlinkSync(local, rc); // Keeps the command this fixture runs reachable.
+    expectHealthy(['--home', linkTo(home)], { RCSTACK_HOME: '' });
   });
 
   test('rcstack uninstall removes every owned link whichever way the runtime is spelled', () => {
