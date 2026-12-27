@@ -1713,6 +1713,93 @@ describe('audit evidence trust boundary and hardened checks', () => {
     rejects(f.check('/home/audit.json'), /refusing symlinked audit ancestor/);
   });
 
+  /** Run `change` once, at the moment the gate opens `file`: after its first look at git, before the audit is read. */
+  function whenOpened(t, file, change) {
+    const real = fs.openSync;
+    let fired = 0;
+    const mocked = t.mock.method(fs, 'openSync', (name, ...rest) => {
+      if (name === file && (fired += 1) === 1) change();
+      return real(name, ...rest);
+    });
+    return () => {
+      mocked.mock.restore();
+      assert.ok(fired > 0, 'the scheduled change ran');
+    };
+  }
+
+  test('an edit or HEAD move after the first git check is rejected, even when the audit turns valid with it', (t) => {
+    const commit = (repo) => {
+      write(repo, 'later.txt', 'later\n');
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'later');
+    };
+    for (const [change, pattern] of [
+      [(f) => write(f.repo, 'src/a.js', 'export const a = 3;\n'), /git_boundary: working tree is not clean \(1 .*\) after the evidence was read/],
+      [(f) => write(f.repo, 'scratch.txt', 'x\n'), /git_boundary: working tree is not clean \(1 .*\) after the evidence was read/],
+      [(f) => { write(f.repo, 'src/a.js', 'staged\n'); git(f.repo, 'add', '-A'); }, /working tree is not clean/],
+      [(f) => commit(f.repo), /git_boundary: HEAD moved while the receipt was being checked/],
+      [(f) => git(f.repo, 'reset', '-q', '--hard', f.base), /git_boundary: HEAD moved while the receipt was being checked/],
+    ]) {
+      const f = auditGate();
+      const approving = JSON.stringify(auditRecord(f.base, f.head));
+      const file = writeAudit(auditRecord(f.base, f.head, { reviewer: 'Claude Opus 5.5' }));
+      rejects(f.check(file), /reviewer != builder/);
+      const done = whenOpened(t, file, () => {
+        change(f);
+        fs.writeFileSync(file, approving);
+      });
+      const result = f.check(file);
+      done();
+      rejects(result, pattern);
+      assert.equal(result.checks.git_boundary, 'fail');
+      assert.equal(fs.readFileSync(file, 'utf8'), approving);
+    }
+  });
+
+  test('a stable checkout and a clean ancestor slice still pass the final git check', () => {
+    const f = auditGate();
+    const file = writeAudit(auditRecord(f.base, f.head));
+    assert.equal(f.check(file).assurance, 'A3');
+    write(f.repo, 'later.txt', 'later\n');
+    git(f.repo, 'add', '-A');
+    git(f.repo, 'commit', '-q', '-m', 'later');
+    const ancestor = f.check(file);
+    assert.equal(ancestor.assurance, 'A3', ancestor.reasons.join('\n'));
+    assert.equal(ancestor.head_sha, f.head);
+    git(f.repo, 'checkout', '-q', '--detach');
+    assert.equal(f.check(file).assurance, 'A3', 'a detached checkout has a HEAD too');
+  });
+
+  test('state admission refuses an edit made while the audit is read and leaves its history unchanged', () => {
+    const f = makeRepo();
+    const dir = fs.mkdtempSync(path.join(SANDBOX, 'state-'));
+    const audit = writeAudit(auditRecord(f.base, f.head), dir);
+    const claim = path.join(dir, 'receipt.json');
+    fs.writeFileSync(claim, JSON.stringify(receipt(f.base, f.head, { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 })));
+    const hook = path.join(dir, 'edit.cjs');
+    fs.writeFileSync(hook, `const fs = require('node:fs'); const real = fs.openSync;
+      fs.openSync = (name, ...rest) => {
+        if (name === ${JSON.stringify(audit)}) fs.writeFileSync(${JSON.stringify(path.join(f.repo, 'src/a.js'))}, 'edited\\n');
+        return real(name, ...rest);
+      };`);
+    const runtime = path.join(dir, 'runtime');
+    const state = (args, env = {}) => spawnSync(process.execPath, [path.resolve(path.dirname(SCRIPT), 'rc-state.mjs'), ...args,
+      '--repo', f.repo, '--runtime-dir', runtime], { encoding: 'utf8', env: { ...process.env, ...env } });
+    const init = state(['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--base-sha', f.base, '--goal', 'gate']);
+    assert.equal(init.status, 0, init.stderr);
+    const admit = ['transition', '--expected-rev', '1', '--admit-receipt', claim, '--audit', audit, '--contributor', 'Claude Opus 5.5'];
+    const before = git(runtime, 'rev-parse', 'HEAD');
+    const raced = state(admit, { NODE_OPTIONS: `--require ${JSON.stringify(hook)}` });
+    assert.equal(raced.status, 1, raced.stdout);
+    assert.match(raced.stderr, /RECEIPT_REJECTED[\s\S]*working tree is not clean .* after the evidence was read/);
+    assert.equal(git(runtime, 'rev-parse', 'HEAD'), before);
+    assert.equal(git(runtime, 'status', '--porcelain'), '');
+    write(f.repo, 'src/a.js', 'export const a = 2;\n');
+    const admitted = state(admit);
+    assert.equal(admitted.status, 0, admitted.stderr);
+    assert.equal(JSON.parse(admitted.stdout).achieved_assurance, 'A2');
+  });
+
   test('never executes verify_cmd strings from receipts', () => {
     const f = makeRepo();
     const marker = path.join(SANDBOX, 'must-not-exist.marker');

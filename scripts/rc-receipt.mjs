@@ -765,6 +765,32 @@ function compareContributorRosters(supplied, audited) {
   return errors;
 }
 
+function headCommit(repo) {
+  return git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).stdout.trim();
+}
+
+function cleanlinessErrors(repo) {
+  // --no-optional-locks: checking cleanliness must not write to the repository's index.
+  const status = git(repo, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+  if (!status.ok) return [`git status failed: ${status.stderr}`];
+  if (status.stdout.trim() === '') return [];
+  const count = status.stdout.trim().split('\n').length;
+  return [`working tree is not clean (${count} uncommitted or untracked path(s))`];
+}
+
+/**
+ * Look at the checkout again once all evidence is read. The commits are immutable, so an unmoved HEAD
+ * around a clean status shows that every accepted fact held together at that moment (DEC-141).
+ */
+function finalBoundaryErrors({ repo, tip }) {
+  const before = headCommit(repo);
+  const errors = cleanlinessErrors(repo).map((m) => `${m} after the evidence was read`);
+  if (before !== tip || headCommit(repo) !== tip) {
+    errors.push('HEAD moved while the receipt was being checked; submit it again against a stable checkout');
+  }
+  return errors;
+}
+
 /**
  * Point 2: the receipt's claim matches git exactly, stays in bounds, and the tree is clean.
  * Every command runs from the repository root with explicit options, so neither a `--repo` that
@@ -773,7 +799,7 @@ function compareContributorRosters(supplied, audited) {
  */
 export function gitBoundary(receipt, repoArg, allowedPaths = null) {
   const errors = [];
-  const out = { errors, base: null, head: null, files: null, repo: null };
+  const out = { errors, base: null, head: null, files: null, repo: null, tip: null };
   const top = git(repoArg, ['rev-parse', '--show-toplevel']);
   if (!top.ok) {
     errors.push(top.inexact ? `cannot use "${repoArg}": ${top.stderr}` : `"${repoArg}" is not a git work tree`);
@@ -781,6 +807,7 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
   }
   const repo = top.stdout.replace(/\r?\n$/, '');
   out.repo = repo;
+  out.tip = headCommit(repo);
   const resolve = (sha, label) => {
     // Look among the objects first: revision lookup alone also accepts a branch or tag of that name (DEC-139).
     const commits = git(repo, ['rev-parse', `--disambiguate=${sha}`]).stdout.split('\n')
@@ -805,7 +832,7 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
     } else if (!git(repo, ['merge-base', '--is-ancestor', out.base, out.head]).ok) {
       errors.push('base_sha is not an ancestor of head_sha');
     }
-    if (!git(repo, ['merge-base', '--is-ancestor', out.head, 'HEAD']).ok) {
+    if (!git(repo, ['merge-base', '--is-ancestor', out.head, out.tip]).ok) {
       errors.push(`head_sha ${out.head.slice(0, 12)} is not contained in the checked-out branch`);
     }
     const diff = git(repo, ['-c', 'diff.relative=false', 'diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', `${out.base}..${out.head}`]);
@@ -826,14 +853,7 @@ export function gitBoundary(receipt, repoArg, allowedPaths = null) {
     }
   }
 
-  // --no-optional-locks: checking cleanliness must not write to the repository's index.
-  const status = git(repo, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
-  if (!status.ok) {
-    errors.push(`git status failed: ${status.stderr}`);
-  } else if (status.stdout.trim() !== '') {
-    const count = status.stdout.trim().split('\n').length;
-    errors.push(`working tree is not clean (${count} uncommitted or untracked path(s))`);
-  }
+  errors.push(...cleanlinessErrors(repo));
   return out;
 }
 
@@ -1017,6 +1037,10 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
     checks.assurance_tagging = 'fail';
   }
 
+  if (reasons.length === 0) {
+    add('git_boundary', finalBoundaryErrors(boundary));
+    if (reasons.length > 0) checks.git_boundary = 'fail';
+  }
   if (reasons.length > 0) return result;
 
   if (auditSummary !== null) {
