@@ -14,8 +14,9 @@ the umask. With the common umask 022 other users can read task goals and receipt
 
 ## Data Shapes & Interfaces
 
-The script sets its own umask to 077, which its git processes inherit, creates the runtime directory
-and missing parents with mode 0700, and overrides `core.sharedRepository`. Directories are 0700 and files 0600 or
+A command, and the exported `ensureRuntime` around creation, run with umask 077, which their git processes
+inherit, and put the umask of the caller back when they return or fail. The runtime directory and missing
+parents are created with mode 0700, and `core.sharedRepository` is overridden. Directories are 0700 and files 0600 or
 stricter whatever the caller's umask is. When an existing runtime directory is open to group or others,
 `show` and `init` say so on stderr with the `chmod` command that closes it. JSON output is unchanged.
 
@@ -28,6 +29,7 @@ stricter whatever the caller's umask is. When an existing runtime directory is o
 ## Failure Modes
 
 - A machine-wide git setting shares repositories. The override on every shadow call wins.
+- A library caller gets an open repository, or keeps a changed umask. Both exported functions are scoped.
 - An old runtime stays open unnoticed. The note repeats until the owner closes it.
 
 ## Acceptance Criteria

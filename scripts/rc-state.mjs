@@ -261,12 +261,24 @@ function usableRuntime(supplied) {
   return runtimeDir;
 }
 
+/** Run `fn` so that whatever it or its child processes create is closed to group and others. The caller's umask is put back. */
+function privately(fn) {
+  const before = process.umask(0o077);
+  try {
+    return fn();
+  } finally {
+    process.umask(before);
+  }
+}
+
 /** Make sure the runtime directory is a local-only git repository of its own. */
 export function ensureRuntime(supplied) {
   const runtimeDir = usableRuntime(supplied);
   if (!hasShadowRepo(runtimeDir)) {
-    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-    const init = runGit(runtimeDir, ['-c', 'init.defaultBranch=main', '-c', 'core.sharedRepository=umask', 'init', '-q']);
+    const init = privately(() => {
+      fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+      return runGit(runtimeDir, ['-c', 'init.defaultBranch=main', '-c', 'core.sharedRepository=umask', 'init', '-q']);
+    });
     if (!init.ok) fail('RUNTIME_INIT_FAILED', `git init failed in ${runtimeDir}: ${init.stderr}`);
   }
   const top = runGit(runtimeDir, ['rev-parse', '--show-toplevel']);
@@ -1896,11 +1908,10 @@ export function main(argv) {
     console.log(USAGE);
     return command === undefined ? 1 : 0;
   }
-  // Goals and receipts are private: whatever this process or its git creates is closed to group and others.
-  process.umask(0o077);
   try {
     if (!Object.hasOwn(COMMANDS, command)) fail('USAGE', `unknown command "${command}"`);
-    return COMMANDS[command].run(parseFlags(command, rest));
+    const flags = parseFlags(command, rest);
+    return privately(() => COMMANDS[command].run(flags)); // goals and receipts are private
   } catch (err) {
     if (err instanceof StateError) {
       const message = `${err.message}${err.hint ?? ''}`;

@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ensureRuntime, parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
+import { ensureRuntime, main, parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
 import { sameModel } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
@@ -192,6 +192,53 @@ describe('init', () => {
       const mode = (file) => fs.statSync(path.join(f.runtime, file)).mode & 0o777;
       assert.deepEqual(['', '.git', '.git/objects', 'state', path.dirname(stateRel(f))].map(mode), Array(5).fill(0o700));
       assert.deepEqual([stateRel(f), '.git/config', '.git/index', '.git/HEAD'].map(mode), Array(4).fill(0o600));
+    }
+  });
+
+  test('a runtime created through the exported function is private too, and the umask of the caller stays', POSIX_ONLY, () => {
+    const before = process.umask();
+    try {
+      for (const umask of [0o000, 0o022]) {
+        process.umask(umask);
+        const f = fixture();
+        const runtime = path.join(path.dirname(f.repo), 'deep', 'runtime');
+        ensureRuntime(runtime);
+        assert.equal(process.umask(), umask, 'after success');
+        assert.deepEqual(openPaths(path.dirname(runtime)), [], umask.toString(8));
+
+        // An open directory that is already there keeps its mode; the repository put into it is private.
+        const existing = path.join(path.dirname(f.repo), 'existing');
+        fs.mkdirSync(existing);
+        fs.chmodSync(existing, 0o755);
+        ensureRuntime(existing);
+        assert.deepEqual(openPaths(existing), [existing]);
+        ensureRuntime(existing);
+
+        // A failure puts the umask back as well, wherever it happens.
+        const file = path.join(path.dirname(f.repo), 'file');
+        fs.writeFileSync(file, '');
+        assert.throws(() => ensureRuntime(path.join(file, 'runtime')));
+        const saved = process.env.PATH;
+        process.env.PATH = '';
+        try {
+          assert.throws(() => ensureRuntime(path.join(path.dirname(f.repo), 'no-git')), (err) => err.code === 'RUNTIME_INIT_FAILED');
+        } finally {
+          process.env.PATH = saved;
+        }
+        assert.equal(process.umask(), umask, 'after a failure');
+
+        // main() is exported as well.
+        const print = console.error;
+        console.error = () => {};
+        try {
+          assert.deepEqual([main(['show', '--repo', f.repo, '--runtime-dir', runtime]), main(['show', '--bad'])], [1, 1]);
+        } finally {
+          console.error = print;
+        }
+        assert.equal(process.umask(), umask, 'after a command');
+      }
+    } finally {
+      process.umask(before);
     }
   });
 
