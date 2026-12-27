@@ -2168,6 +2168,76 @@ test('profile diff returns failure on comparison errors but succeeds for ordinar
   assert.deepEqual(fs.readFileSync(shipped), original);
 });
 
+test('profile validate refuses links and special files at once, named or discovered', () => {
+  const { home, rc, dist, run } = shellFixture();
+  const profiles = path.join(rc, 'profiles');
+  const outside = path.join(freshDir('valid-profile'), 'valid.yaml');
+  fs.copyFileSync(path.join(profiles, MAIN_PROFILE), outside);
+  const pipe = file => assert.equal(spawnSync('mkfifo', [file], { env: gitEnv() }).status, 0);
+  const entry = path.join(profiles, 'other.yaml');
+  for (const [kind, make] of [
+    ['link to a valid profile', file => fs.symlinkSync(outside, file)],
+    ['dangling link', file => fs.symlinkSync(`${outside}.gone`, file)],
+    ['pipe', pipe],
+    ['link to a pipe', file => { pipe(`${outside}.pipe`); fs.symlinkSync(`${outside}.pipe`, file); }],
+    ['directory', file => fs.mkdirSync(file)],
+  ]) {
+    make(entry);
+    const before = snapshot(rc);
+    for (const args of [[entry], [path.relative(home, entry)], []]) {
+      const res = run(['profile', 'validate', ...args]); // A hang ends in the fixture's timeout, without a status.
+      assert.equal(res.status, 1, `${kind} ${args}\n${res.stdout}${res.stderr}`);
+      assert.ok(res.stdout.includes(`${entry} is not a regular file`), `${kind} ${args}\n${res.stdout}`);
+      // The other profiles are still checked.
+      assert.equal(res.stdout.includes(`[PASS] profile ${path.join(profiles, MAIN_PROFILE)} `), args.length === 0, res.stdout);
+    }
+    assert.deepEqual(snapshot(rc), before, kind);
+    fs.rmSync(entry, { recursive: true });
+  }
+
+  // Real files stay valid: consolidated, outside the runtime and through a linked parent.
+  // The report and status are exactly those of the installed verifier.
+  const linkedParent = path.join(home, 'linked-profiles');
+  fs.symlinkSync(profiles, linkedParent);
+  const broken = path.join(path.dirname(outside), 'broken.yaml');
+  fs.writeFileSync(broken, 'broken: [1, 2]\n');
+  for (const [file, status] of [[outside, 0], [path.join(linkedParent, MAIN_PROFILE), 0], [broken, 1], [`${outside}.missing`, 1]]) {
+    const direct = spawnSync(process.execPath, [path.join(dist, 'scripts/verify.mjs'), '--profile', file, '--schema', path.join(dist, 'defaults/profiles/schema.json')], { encoding: 'utf8', env: gitEnv() });
+    const res = run(['profile', 'validate', file]);
+    assert.deepEqual([res.status, res.stderr], [status, ''], file);
+    assert.equal(res.status, direct.status);
+    assert.equal(res.stdout.replace(/lstat|open/g, 'read'), direct.stdout.replace(/lstat|open/g, 'read'));
+  }
+});
+
+test('profile validate never reads an entry swapped in while it opens the profile', () => {
+  for (const kind of ['link', 'pipe', 'after the open']) {
+    const { rc, run } = shellFixture();
+    const main = path.join(rc, 'profiles', MAIN_PROFILE);
+    const special = path.join(freshDir('validate-swap'), 'special');
+    if (kind === 'pipe') assert.equal(spawnSync('mkfifo', [special], { env: gitEnv() }).status, 0);
+    else if (kind === 'link') fs.symlinkSync(path.join(ROOT, 'profiles', MAIN_PROFILE), special);
+    else fs.writeFileSync(special, 'broken: [1, 2]\n');
+    const preload = path.join(path.dirname(special), 'swap.cjs');
+    fs.writeFileSync(preload, `
+const fs = require('node:fs');
+const { openSync } = fs;
+fs.openSync = (file, ...rest) => {
+  if (file !== ${JSON.stringify(main)}) return openSync(file, ...rest);
+  const swap = () => { fs.renameSync(file, file + '.previous'); fs.renameSync(${JSON.stringify(special)}, file); };
+  if (${kind !== 'after the open'}) swap();
+  const fd = openSync(file, ...rest);
+  if (${kind === 'after the open'}) swap();
+  return fd;
+};
+`);
+    const res = run(['profile', 'validate', main], { NODE_OPTIONS: `--require ${preload}` });
+    assert.ok(fs.existsSync(`${main}.previous`), 'the swap ran');
+    assert.equal(res.status, kind === 'after the open' ? 0 : 1, `${kind}\n${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, kind === 'after the open' ? /\[PASS\] profile / : /\[FAIL\] profile /);
+  }
+});
+
 test('rollback selectors conflict even when listing or previewing', () => {
   const { rc, run } = shellFixture();
   const name = '.' + MAIN_PROFILE + '.bak-20261226T010000Z';
@@ -2349,6 +2419,7 @@ test('profile availability checks the shipped default for domains missing a lega
     const legacy = JSON.parse(result.stdout);
     assert.equal(legacy.domain, domain);
     fs.writeFileSync(path.join(rc, 'profiles', 'rcstack-' + domain + '.yaml'), yaml(legacy));
+    assert.equal(run(['profile', 'validate']).status, 0, 'legacy profiles stay valid');
     if (domain === 'study') {
       assert.equal(run(['doctor']).status, 0);
       for (const cmd of [['status'], ['profile', 'list']]) {

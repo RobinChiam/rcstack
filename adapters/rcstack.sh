@@ -778,6 +778,39 @@ NODE
 }
 
 # ---------------------------------------------------------------------------- profile
+# Runs the installed verifier $1 with schema $2 on profile $3, which must be a regular file and not a
+# link. It is opened once, without following a link or waiting on a pipe, and the verifier judges the
+# bytes read from that descriptor, so an entry swapped in later is never read (DEC-233).
+check_profile_file() {
+  node --input-type=module - "$@" <<'NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [verifier, schema, given] = process.argv.slice(2);
+const file = path.resolve(given);
+let text;
+let refusal = null;
+try {
+  const refuse = () => { throw new Error(`${file} is not a regular file`); };
+  if (!fs.lstatSync(file).isFile()) refuse();
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  if (!fs.fstatSync(fd).isFile()) refuse();
+  text = fs.readFileSync(fd, 'utf8');
+  fs.closeSync(fd);
+} catch (err) {
+  refusal = err;
+}
+const { main } = await import(pathToFileURL(verifier).href);
+const read = fs.readFileSync;
+fs.readFileSync = (name, ...options) => {
+  if (name !== file) return read(name, ...options);
+  if (refusal) throw refusal;
+  return text;
+};
+process.exitCode = main(['--profile', file, '--schema', schema]);
+NODE
+}
+
 cmd_profile() {
   if [ "$#" -eq 0 ]; then
     die "profile needs a subcommand: list | diff | validate"
@@ -892,7 +925,7 @@ cmd_profile() {
       [ -f "$verify_script" ] && [ ! -L "$verify_script" ] || die "installed script missing: $verify_script"
       [ -f "$schema_file" ] && [ ! -L "$schema_file" ] || die "installed schema missing: $schema_file"
       if [ -n "$target_file" ]; then
-        node "$verify_script" --profile "$target_file" --schema "$schema_file"
+        check_profile_file "$verify_script" "$schema_file" "$target_file"
         return $?
       fi
       local count=0 failed=0 pf
@@ -900,7 +933,7 @@ cmd_profile() {
         for pf in "$rc_home"/profiles/*.yaml; do
           [ -e "$pf" ] || [ -L "$pf" ] || continue
           count=$((count + 1))
-          if ! node "$verify_script" --profile "$pf" --schema "$schema_file"; then
+          if ! check_profile_file "$verify_script" "$schema_file" "$pf"; then
             failed=$((failed + 1))
           fi
         done
