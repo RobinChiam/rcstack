@@ -1157,6 +1157,7 @@ publish_profile() {
 const fs = require('node:fs');
 const [staged, target, backup] = process.argv.slice(2);
 // A signal must not separate the two steps: a handler cannot run before this synchronous script ends.
+// The shell holds the same signals; node resets inherited ones, so it needs its own.
 for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(signal, () => {});
 const entry = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -1185,17 +1186,25 @@ function publish() {
   }
 }
 
-// True when the displaced profile is current again.
+// Makes the displaced profile current again. Returns what the user must know if that failed.
 function putBack() {
   try {
     fs.linkSync(backup, target);
-    fs.unlinkSync(backup);
-    return true;
   } catch {
-    if (entry(target)) return false;
-    fs.renameSync(backup, target);
-    return true;
+    try {
+      if (entry(target)) return `; ${target} was saved again and kept, and the version before it is ${backup}`;
+      fs.renameSync(backup, target);
+      return '';
+    } catch (err) {
+      return `; putting the previous profile back failed too (${err.message}): move ${backup} back to ${target}`;
+    }
   }
+  try {
+    fs.unlinkSync(backup);
+  } catch {
+    // The profile is current; the second name is only one more backup.
+  }
+  return '';
 }
 
 function restore() {
@@ -1206,18 +1215,17 @@ function restore() {
   if (current) {
     if (entry(backup)) throw new Error(`backup name is already taken: ${backup}`);
     fs.renameSync(target, backup);
-    // Something else can take the name after the check above.
-    if (!entry(backup)?.isFile()) throw new Error(putBack() ? refusal : `${refusal}; it was moved to ${backup}`);
   }
   try {
+    // Something else can take the name after the check above.
+    if (current && !entry(backup)?.isFile()) throw new Error(refusal);
     publish();
   } catch (err) {
     if (err.code === 'EEXIST') {
       throw new Error(`${target} changed during the rollback; the new version was kept` +
         (current ? `, and the version before it is ${backup}` : ''));
     }
-    if (current && !putBack()) throw new Error(`${err.message}; the previous ${target} is ${backup}`);
-    throw err;
+    throw new Error(err.message + (current ? putBack() : ''));
   }
   return current ? 'displaced' : 'absent';
 }
@@ -1374,14 +1382,27 @@ cmd_rollback() {
   fi
 
   local pre_bak="$profiles_dir/.${target_name}.bak-$(date -u +%Y%m%dT%H%M%SZ)-$$" outcome
-  outcome="$(publish_profile "$ROLLBACK_TMP" "$target_path" "$pre_bak")" ||
-    die "${outcome:-the rollback was interrupted; if $target_path is missing, its last version is $pre_bak}"
+  # Until the outcome is reported, a signal is only recorded: the staged copy must outlive the two
+  # steps. The subshell ignores it, because a trap does not carry over into a command substitution.
+  local held="" publish_rc=0
+  trap 'held=129' HUP
+  trap 'held=130' INT
+  trap 'held=143' TERM
+  outcome="$(trap '' HUP INT TERM; publish_profile "$ROLLBACK_TMP" "$target_path" "$pre_bak")" || publish_rc=$?
+  cleanup_rollback
+  ROLLBACK_TMP=""
+  if [ "$publish_rc" -ne 0 ]; then
+    printf 'rcstack: error: %s\n' "${outcome:-the rollback was interrupted; if $target_path is missing, its last version is $pre_bak}" >&2
+    exit "${held:-1}"
+  fi
   if [ "$outcome" = "displaced" ]; then
     say "rcstack rollback: backed up current $target_name to $pre_bak"
   fi
-  cleanup_rollback
-  ROLLBACK_TMP=""
   say "rcstack rollback: restored $backup_name -> $target_path"
+  if [ -n "$held" ]; then
+    printf 'rcstack: a signal arrived during the replacement; the rollback was completed first\n' >&2
+    exit "$held"
+  fi
 }
 
 # ---------------------------------------------------------------------------- uninstall

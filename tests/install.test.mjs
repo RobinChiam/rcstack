@@ -2896,7 +2896,7 @@ test('rollback preview names every file the real run creates or changes', () => 
 
 // Runs `hook` once inside a rollback, right after the current profile was moved aside (or, when there
 // is none, right before the staged one is published). A command that still uses mv runs it before mv.
-function rollbackWithHook({ home, rc, dist, run }, hook, during = null) {
+function rollbackWithHook({ home, rc, dist, run }, hook, during = null, ownGroup = false) {
   const dir = freshDir('rollback-hook');
   const script = path.join(dir, 'hook.cjs');
   fs.writeFileSync(script, `
@@ -2921,12 +2921,18 @@ else {
   fs.writeFileSync(path.join(dir, 'mv'), `#!/bin/sh\n'${process.execPath}' '${script}' mv\nexec '${mv}' "$@"\n`, { mode: 0o755 });
   const env = { PATH: dir + path.delimiter + process.env.PATH, NODE_OPTIONS: `--require ${script}` };
   // `during` is a second rollback that starts and ends while the first one is stopped in its hook.
-  const result = during === null ? run(['rollback', '--latest'], env) : spawnSync('bash', ['-c', `
+  // `ownGroup` runs the rollback as its own process group and records its process id for the hook.
+  const wrapper = ownGroup ? `
+set -m
+"$1" rollback --latest & echo $! >"$2/pid"
+wait $!` : `
 "$1" rollback --latest & first=$!
 for _ in $(seq 600); do [ ! -e "$2/ran" ] || break; sleep 0.05; done
 NODE_OPTIONS= "$1" rollback --profile "$3" >"$2/during.log" 2>&1 || cat "$2/during.log" >&2
 : >"$2/continue"
-wait "$first"`, 'overlap', path.join(dist, 'bin/rcstack'), dir, during], {
+wait "$first"`;
+  const result = during === null && !ownGroup ? run(['rollback', '--latest'], env) : spawnSync('bash',
+    ['-c', wrapper, 'overlap', path.join(dist, 'bin/rcstack'), dir, during ?? ''], {
     encoding: 'utf8', cwd: home, timeout: 120000, env: gitEnv({ HOME: home, RCSTACK_HOME: rc, ...env }),
   });
   assert.ok(fs.existsSync(path.join(dir, 'ran')), `the hook never ran\n${result.stdout}${result.stderr}`);
@@ -3014,6 +3020,54 @@ test('an interrupted, failing or overlapping rollback never loses the current pr
   const after = outer.read();
   assert.equal(after[MAIN_PROFILE], after[other]);
   assert.equal(Object.values(after).filter(text => text === old).length, 1);
+});
+
+test('a signal to the rollback or its process group between the two steps never leaves the profile missing', () => {
+  for (const [signal, status] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    for (const [whom, pid] of [['the process', 'wrapper'], ['the group', '-wrapper']]) {
+      const fixture = rollbackFixture();
+      const old = fixture.read()[MAIN_PROFILE];
+      // The replacement stands still until the signal is delivered and a cleanup had time to run.
+      const result = rollbackWithHook(fixture, `
+  const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  const recorded = () => (fs.existsSync(__dirname + '/pid') ? fs.readFileSync(__dirname + '/pid', 'utf8') : '');
+  while (!recorded().endsWith('\\n')) pause();
+  const wrapper = Number(recorded());
+  process.kill(${pid}, '${signal}');
+  const staged = () => fs.readdirSync(require('node:path').dirname(target)).some(name => name.startsWith('.rollback.'));
+  for (let i = 0; i < 50 && staged(); i += 1) pause();`, null, true);
+      const label = `${signal} to ${whom}\n${result.stdout}${result.stderr}`;
+      const after = fixture.read();
+      assert.equal(after[MAIN_PROFILE], after[path.basename(fixture.saved)], label);
+      assert.equal(Object.values(after).filter(text => text === old).length, 1, label);
+      assert.equal(Object.keys(after).length, 3, label);
+      assert.equal(result.status, status, label);
+      assert.match(result.stdout, /backed up current[^]*restored/, label);
+      assert.equal(result.stderr.replace(/^\[1\].*\n/m, ''), 'rcstack: a signal arrived during the replacement; the rollback was completed first\n', label);
+    }
+  }
+});
+
+test('a rollback that can neither publish nor put back names both errors and the only copy', () => {
+  const failure = (code) => `() => { throw Object.assign(new Error('${code}: injected'), { code: '${code}' }); }`;
+  const fixture = rollbackFixture();
+  const old = fixture.read()[MAIN_PROFILE];
+  const result = rollbackWithHook(fixture, `fs.linkSync = fs.copyFileSync = ${failure('ENOSPC')}; fs.renameSync = ${failure('EROFS')};`);
+  const after = fixture.read();
+  const [copy] = Object.keys(after).filter(name => after[name] === old);
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, `rcstack: error: ENOSPC: injected; putting the previous profile back failed too (EROFS: injected): move ${path.join(fixture.profiles, copy)} back to ${fixture.main}\n`);
+  assert.deepEqual(Object.keys(after).sort(), [path.basename(fixture.saved), copy].sort());
+
+  // Only removing the second name fails: the profile is back, so nothing is reported as missing.
+  const linked = rollbackFixture();
+  const current = linked.read()[MAIN_PROFILE];
+  const kept = rollbackWithHook(linked, `fs.linkSync = (from, to) => (from.includes('.rollback.') ? fs.copyFileSync() : linkSync(from, to));
+  fs.copyFileSync = ${failure('ENOSPC')}; fs.unlinkSync = ${failure('EROFS')};`);
+  assert.equal(kept.status, 1);
+  assert.equal(kept.stderr, 'rcstack: error: ENOSPC: injected\n');
+  assert.equal(linked.read()[MAIN_PROFILE], current);
 });
 
 // Everything a refused rollback must leave alone, with each entry's type, identity, mode and content.
