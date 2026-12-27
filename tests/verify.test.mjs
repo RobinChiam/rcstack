@@ -35,6 +35,7 @@ import {
   ROUTER_ONLY_RULE,
   splitFrontmatter,
 } from '../scripts/verify.mjs';
+import { semanticErrors } from '../scripts/rc-log.mjs';
 
 // Git exports these to hooks and rebase --exec; inherited, they aim a fixture command at the developer's own checkout.
 const GIT_LOCATION_ENV = [
@@ -578,10 +579,11 @@ describe('model-name detection', () => {
       assert.equal(sameModel(b, a), false, `${b} / ${a}`);
     }
   });
-  test('sameModel never takes names that differ in a letter or digit of any script for one model', () => {
+  test('sameModel tells different names of any script apart', () => {
     const distinct = [
       ['模型甲', '模型乙'], ['文心一言', '通义千问'], ['Qwen 通义', 'Qwen 千问'], ['Модель Альфа', 'Модель Бета'], ['豆包 2', '混元 2'], ['模型 3', '3'], ['Nova é', 'Nova'],
-      ['Nova 甲 3', 'Nova 3'], ['通义 Nova 3', 'Nova 3'], ['A模B', 'AB模'], ['Nova ٣', 'Nova ٤'], ['Nova ٣', 'Nova 3'], ['मॉडल की', 'मॉडल का'], ['Νova 3', 'Nova 3'],
+      ['Nova 甲 3', 'Nova 3'], ['通义 Nova 3', '千问 Nova 3'], ['A模B', 'AB模'], ['Nova ٣', 'Nova ٤'], ['Nova ٣', 'Nova 3'], ['मॉडल की', 'मॉडल का'],
+      ['模型 3', 'Nova 3'], ['Nová 3', 'Nora 3'], ['Nоvaх 3', 'Prime 3'], ['é', 'Nova'],
       ['!!', '??'], ['', '!!'], ['🚀', '🔥'], ['Nova', ''], ['Nova', '🚀'],
     ];
     for (const [a, b] of distinct) {
@@ -592,20 +594,88 @@ describe('model-name detection', () => {
     for (const [a, b] of [
       ['模型甲', '模型甲'], ['Qwen 通义 3', 'qwen-通义-3'], ['Qwen通义', 'Qwen 通义'], ['МОДЕЛЬ Альфа', 'модель_альфа'], ['通义 3', '3 通义'], ['Alibaba 通义 3', '通义 3'],
       ['Café 3', 'CAFE\u0301 3'], ['!!', '!!'], ['', ''],
+      ['通义 Nova 3', 'Nova 3'], ['通义 千问 3', '千问 3'], ['Café 3', 'Cafe 3'], ['Ｎｏｖａ ３', 'Nova 3'], ['Nova™ 3', 'Nova 3'], ['Nova\u3164 3', 'Nova 3'], ['\u0301 \ufe0f', '\u0301 \ufe0f'],
     ]) {
       assert.equal(sameModel(a, b), true, `${a} / ${b}`);
       assert.equal(sameModel(b, a), true, `${b} / ${a}`);
     }
     assert.equal(normalizeModelName('Qwen 通义-3'), 'qwen通义3');
   });
-  test('a profile may bind names of any script: different ones pass, and self-review is still refused', () => {
+  /** Every way a name can be dressed up without becoming another ASCII name: `[label, variant]`. */
+  const disguises = (name) => {
+    const spread = (label, text) => Array.from({ length: name.length + 1 }, (_, i) => [`${label} at ${i}`, name.slice(0, i) + text + name.slice(i)]);
+    const alike = { a: 'а', c: 'с', e: 'е', i: 'і', o: 'о', p: 'р', s: 'ѕ', t: 'т', n: 'п', d: 'ԁ', l: 'ӏ', g: 'ɡ', r: 'г', b: 'Ь', m: 'м', u: 'υ', h: 'һ', f: 'ƒ', y: 'у' };
+    return [
+      ...['通义', '谷歌', 'ÖpenAI', 'é', 'Модель', 'نموذج', 'O\u0301', '通义 AI'].map((word) => [`the word ${word}`, `${word} ${name}`]),
+      ['a glued word', `通义${name}`],
+      ...spread('a combining mark', '\u0301'), ...spread('a mark that does not compose', '\u0338'),
+      ...['\ufe0f', '\ufe00', '\u{e0100}', '\u180b', '\u034f'].flatMap((c) => spread(`U+${c.codePointAt(0).toString(16)}`, c)),
+      ...['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u115f', '\u3164', '\u{e0041}'].flatMap((c) => spread(`U+${c.codePointAt(0).toString(16)}`, c)),
+      ...[...name].flatMap((c, i) => {
+        const cut = (text) => name.slice(0, i) + text + name.slice(i + 1);
+        const wide = /[!-~]/.test(c) ? [[`a wide ${c}`, cut(String.fromCharCode(c.charCodeAt(0) + 0xfee0))]] : [];
+        return /[a-z]/i.test(c) ? [[`a look-alike ${c}`, cut(alike[c.toLowerCase()] ?? 'ж')], [`an accented ${c}`, cut(`${c}\u0323`)], [`an extra letter after ${c}`, cut(`${c}ж`)], ...wide] : wide;
+      }),
+    ];
+  };
+
+  test('no disguise of a shipped model name passes as its reviewer, in a profile or in telemetry', () => {
     const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8'));
     const shipped = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
-    const named = (builder, reviewer) => checkProfileDocument(shipped.replace('"Claude Opus 5.5"', `"${builder}"`).replace('"Gemini 4 Neon"', `"${reviewer}"`), schema).errors.join('\n');
-    assert.equal(named('模型甲', '模型乙'), '');
-    assert.equal(named('Модель Альфа', 'Модель Бета'), '');
-    assert.match(named('模型 甲', '模型-甲'), /reviewer == builder/);
-    assert.match(named('Модель Альфа 2', 'модель_2_альфа'), /reviewer == builder/);
+    const names = [...shipped.matchAll(/^ {4}model: "(.*)"$/gm)].map((m) => m[1]);
+    assert.equal(names.length, 8);
+    const audited = (builder, reviewer) => semanticErrors({
+      ts: '2026-12-27T14:05:09Z', repo: 'r', branch: 'b', profile: 'rcstack-engineering', playbook: 'security-critical', risk_tier: 3, required_assurance: 'A3', achieved_assurance: 'A3',
+      builders: [builder], reviewers: [reviewer], degraded_single_harness: false, verify_attempts: 1, audit_accepted: {}, audit_dismissed: {}, overridden: false, escalated_from_tier: null,
+    }).join('\n');
+    for (const name of names) {
+      const other = names.find((n) => n !== name);
+      assert.equal(audited(name, other), '', 'an independent audit is accepted');
+      for (const [label, variant] of [...disguises(name), ['a provider', `OpenAI ${name}`]]) {
+        const why = `${label}: ${JSON.stringify(variant)}`;
+        assert.equal(sameModel(name, variant), true, why);
+        assert.equal(sameModel(variant, name), true, why);
+        assert.match(audited(name, variant), /self-review/, why);
+        assert.match(audited(variant, name), /self-review/, why);
+        assert.equal(sameModel(variant, other), false, `${why} against ${other}`);
+      }
+      // The profile refuses the character itself, wherever the name is bound; some also collide.
+      for (const [label, variant] of disguises(name).filter((_, i) => i % 7 === 0)) {
+        const errors = checkProfileDocument(shipped.replace(`model: "${other}"`, `model: "${variant}"`), schema).errors;
+        // A blank at either end is refused by the schema before the name is looked at.
+        if (/^\s|\s$/.test(variant)) {
+          assert.match(errors.join('\n'), /\.model: must match/, label);
+          continue;
+        }
+        const [bad] = /[^\x20-\x7e]/u.exec(variant);
+        const code = `U+${bad.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+        assert.deepEqual(errors, [`model name "${variant}" contains "${bad}" (${code}), which is outside printable ASCII`], label);
+      }
+    }
+    for (const a of names) for (const b of names) assert.equal(sameModel(a, b), a === b, `${a} / ${b}`);
+  });
+  test('a profile names its models in printable ASCII, in both formats and in every slot', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8'));
+    const shipped = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
+    const refused = (name) => new RegExp(`model name "${name}" contains ".*" \\(U\\+[0-9A-F]{4,}\\), which is outside printable ASCII`, 'u');
+    for (const name of ['模型甲', 'Модель Бета', 'Nova\u00a03', 'Nova\u007f3', 'Nova – 3', 'Nova 🚀']) {
+      assert.match(checkProfileDocument(shipped.replace('"Claude Opus 5.5"', `"${name}"`), schema).errors.join('\n'), refused(name));
+      // An alias that nothing uses yet is judged too.
+      assert.match(checkProfileDocument(shipped.replace('invariants:\n', `  spare:\n    driver_kind: "codex"\n    model: "${name}"\n$&`), schema).errors.join('\n'), refused(name));
+      const { 'rcstack-engineering': legacy } = checkProfileDocument(shipped, schema).profiles;
+      for (const change of [
+        (p) => { p.capabilities.deep_grounding.model = name; },
+        (p) => { p.capabilities.deep_grounding.companion = { ...p.capabilities.deep_grounding, model: name }; },
+        (p) => { p.review_matrix['GPT 6.2 Sol'].tier1_primary = name; },
+        (p) => { p.review_matrix.default_fallback = name; },
+        (p) => { p.review_matrix[name] = { primary: 'GPT 6.2 Astra', fallback: 'GPT 6.2 Sol' }; },
+      ]) {
+        const profile = structuredClone(legacy);
+        change(profile);
+        assert.match(checkProfileInvariants(profile).join('\n'), refused(name));
+      }
+    }
+    for (const name of ['Nova~3 (preview)', 'Nova_3!', "Nova '3'"]) assert.deepEqual(checkProfileDocument(shipped.replace('"Claude Opus 5.5"', `"${name}"`), schema).errors, [], name);
   });
   test('flags a bound name of any script, and not the bare digits in it', () => {
     for (const [text, name] of [['请使用模型甲来构建。', '模型甲'], ['use 豆包-2 here', '豆包 2'], ['use МОДЕЛЬ альфа here', 'Модель Альфа 3'], ['the\n模型\n甲 one', '模型 甲']]) {
@@ -822,21 +892,21 @@ describe('repository validation', () => {
     const out = judge(['--root', root, '--quiet'], 1).stdout;
     for (const text of [`rules/x${shown} is not part`, 'rules/y\\u009b2K is not', 'rules/z\\u202egnp is not', 'rules/w\\u2028v is not', `specs/d${shown}/ has no spec.md`]) assert.ok(out.includes(text), text);
 
-    // A model name in a profile that fails, in both forms of the report, and in one that passes.
+    // A model name in a profile that fails, in both forms of the report, and an option in one that passes.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-output-'));
     tmpDirs.push(dir);
     const shipped = fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8');
     const file = path.join(dir, `p${CR}.yaml`);
-    const named = shipped.replace('"Claude Sonnet 5.5"', `"Nova${ESC}[2K\u009b1A\u202e 9"`);
-    fs.writeFileSync(file, named.replace('  sonnet:\n    primary: "neon"\n', ''));
-    const missing = 'no entry for builder model "Nova\\u001b[2K\\u009b1A\\u202e 9"';
-    assert.ok(judge(['--profile', file], 1).stdout.includes(missing));
-    assert.ok(judge(['--profile', file, '--domain', 'engineering'], 1).stderr.includes(missing));
-    fs.writeFileSync(file, named);
+    const hidden = `Nova${ESC}[2K\u009b1A\u202e 9`;
+    fs.writeFileSync(file, shipped.replace('"Claude Sonnet 5.5"', `"${hidden}"`));
+    const refused = 'model name "Nova\\u001b[2K\\u009b1A\\u202e 9" contains "\\u001b" (U+001B)';
+    assert.ok(judge(['--profile', file], 1).stdout.includes(refused));
+    assert.ok(judge(['--profile', file, '--domain', 'engineering'], 1).stderr.includes(refused));
+    fs.writeFileSync(file, shipped.replace('    model: "Claude Opus 5.5"', `$&\n    options:\n      note: "${hidden}"`));
     assert.match(judge(['--profile', file], 0).stdout, /^\[PASS\] profile .*p\\u000d\.yaml parses/m);
-    // The projection is still JSON, and the name in it is still the name in the file.
-    const { review_matrix: matrix } = JSON.parse(judge(['--profile', file, '--domain', 'engineering'], 0).stdout);
-    assert.ok(Object.hasOwn(matrix, `Nova${ESC}[2K\u009b1A\u202e 9`));
+    // The projection is still JSON, and the text in it is still the text in the file.
+    const { capabilities } = JSON.parse(judge(['--profile', file, '--domain', 'engineering'], 0).stdout);
+    assert.equal(capabilities.primary_builder.options.note, hidden);
 
     // Arguments: a specs directory on a passing run, and every message about a bad one.
     const specs = path.join(dir, `ok${CR}\n[PASS] forged${ESC}[K`);

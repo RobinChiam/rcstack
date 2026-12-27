@@ -288,11 +288,34 @@ export const MODEL_NAME_PATTERNS = Object.freeze([
   { re: /(?<![a-z0-9])o[1-9][\s_-]*(?:mini|pro|preview)(?![a-z])/i, label: 'o-series model' },
 ]);
 
-/** The word and number tokens of a model name, in lower case. Letters (with their marks) and digits of every script count. */
+/**
+ * The word and number tokens of a model name, in lower case. Letters and digits of every script count,
+ * and a mark counts with the letter before it. Characters that show nothing (variation selectors,
+ * joiners, fillers) and trademark signs are dropped, and width and style variants are unified.
+ */
 function nameTokens(name) {
-  return String(name).toLowerCase().normalize('NFC').match(/[\p{L}\p{M}]+|\p{N}+/gu) ?? [];
+  const visible = String(name).replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\u2120\u2122]/gu, '');
+  return visible.normalize('NFKC').toLowerCase().normalize('NFKC').match(/(?:\p{L}\p{M}*)+|\p{N}+/gu) ?? [];
 }
 const isWord = (token) => !/^\p{N}/u.test(token);
+const isAscii = (token) => /^[a-z0-9]*$/.test(token);
+
+/**
+ * Whether two tokens are the same, or one is an ASCII word and the other may be that word with letters
+ * of another script or accents in it. Such a letter can stand for any letter or for none, so only the
+ * ASCII letters are compared, in order. This errs towards "same", which refuses a self-review.
+ */
+function sameToken(a, b) {
+  if (a === b) return true;
+  if (isAscii(a) === isAscii(b)) return false;
+  const [plain, mixed] = isAscii(a) ? [a, b] : [b, a];
+  const letters = mixed.normalize('NFD').replace(/\p{M}/gu, '');
+  const kept = letters.replace(/[^a-z]/g, '');
+  if (!isWord(plain) || kept === '' || plain.length > letters.length) return false;
+  let found = 0;
+  for (const letter of plain) if (letter === kept[found]) found += 1;
+  return found === kept.length;
+}
 
 /** Model identity as rc-router resolves it: case and punctuation do not distinguish two names. */
 export function normalizeModelName(name) {
@@ -306,16 +329,17 @@ export function normalizeModelName(name) {
  *     ("<family>-<name>-5-5" and "<family>-5-5-<name>", or "<name> 9" and "9 <name>"), while
  *     "5.2" and "2.5" stay different;
  *   - one name is the other with a provider's display name in front ("<provider> <label>").
- * Everything is matched on whole tokens, so "<x>" and "code<x>" are different models. A letter or
- * digit outside ASCII always counts: names that differ in one are different, also when it stands in
- * front, and nothing is transliterated. Names without any letter or digit are compared as written.
+ * Everything is matched on whole tokens, so "<x>" and "code<x>" are different models. Two words outside
+ * ASCII are the same only when they are identical, and nothing is transliterated. A word of any script
+ * may be the provider in front, and an ASCII word with foreign letters in it still counts as that word
+ * (sameToken()). Names without any letter or digit are compared as written.
  */
 export function sameModel(a, b) {
   const ta = nameTokens(a);
   const tb = nameTokens(b);
   if (ta.length === 0 || tb.length === 0) return String(a) === String(b);
   if (ta.join('') === tb.join('')) return true;
-  const equal = (x, y) => x.length === y.length && x.every((t, i) => t === y[i]);
+  const equal = (x, y) => x.length === y.length && x.every((t, i) => sameToken(t, y[i]));
   const same = (x, y, minWords) => {
     if (equal(x, y)) return true;
     const words = x.filter(isWord);
@@ -328,7 +352,7 @@ export function sameModel(a, b) {
   // Behind a prefix a moved version needs two words: "<codename> 4" is a partial name of
   // "<family> 4 <codename>", not another spelling of it.
   for (let lead = 1; lead <= long.length - short.length; lead += 1) {
-    if (long.slice(0, lead).every((t) => /^[a-z]+$/.test(t)) && same(long.slice(lead), short, 2)) return true;
+    if (long.slice(0, lead).every(isWord) && same(long.slice(lead), short, 2)) return true;
   }
   return false;
 }
@@ -1235,7 +1259,18 @@ export function checkProfileInvariants(profile) {
     }
   }
 
-  return [...errors, ...profilePortabilityErrors(profile)];
+  return [...errors, ...profileModelNames(profile).flatMap(modelNameCharacterErrors), ...profilePortabilityErrors(profile)];
+}
+
+/**
+ * A profile binds model names in printable ASCII only, as the receipt gate admits them. A look-alike
+ * letter, a foreign prefix or an invisible character could otherwise pass a model off as its own reviewer.
+ */
+function modelNameCharacterErrors(name) {
+  const [character] = /[^\x20-\x7e]/u.exec(name) ?? [];
+  if (character === undefined) return [];
+  const code = character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+  return [`model name "${name}" contains "${character}" (U+${code}), which is outside printable ASCII`];
 }
 
 // Portable descriptors only: nothing machine-specific may be checked in or seeded.
@@ -1286,6 +1321,7 @@ export function checkProfileDocument(text, schema) {
   if (!schema?.$defs?.main_profile) return { profiles: {}, errors: ['schema has no consolidated profile definition'] };
   const errors = validateNode(document, schema.$defs.main_profile, schema, '$');
   errors.push(...profilePortabilityErrors(document.models));
+  if (errors.length === 0) errors.push(...Object.values(document.models).flatMap(({ model }) => modelNameCharacterErrors(model)));
   if (errors.length > 0) return { profiles: {}, errors };
 
   const resolve = (alias, at) => {
