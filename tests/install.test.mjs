@@ -2021,6 +2021,48 @@ describe('refusals', () => {
     assert.equal(install(home, ['--help']).status, 0);
   });
 
+  test('refuses an empty or option-like path value instead of guessing a directory', () => {
+    const home = freshHome();
+    const cwd = freshDir('cwd');
+    // Every run previews only, whatever the option under test swallows.
+    const run = (args) => spawnSync('bash', [path.join(ROOT, 'adapters/install.sh'), '--dry-run', ...args], {
+      encoding: 'utf8', cwd, env: gitEnv({ HOME: home }),
+    });
+    // Directories with these names exist, so only the argument rule can refuse them.
+    for (const name of ['--dry-run', '--from-local', '-h']) fs.mkdirSync(path.join(cwd, name));
+    const before = snapshot(cwd);
+    for (const option of ['--home', '--rcstack-home']) {
+      for (const args of [[option], [option, ''], [`${option}=`], [option, '--dry-run'], [option, '--from-local'], [option, '-h'], [`${option}=--dry-run`]]) {
+        const res = run(args);
+        assert.equal(res.status, 1, `${args.join(' ')}\n${res.stdout}${res.stderr}`);
+        assert.equal(res.stderr, `install: error: ${option} needs a value\n`, args.join(' '));
+        assert.equal(res.stdout, '', `${args.join(' ')}: no plan and no help text`);
+      }
+    }
+    assert.deepEqual(snapshot(cwd), before);
+    assert.deepEqual(snapshot(home), []);
+  });
+
+  test('still accepts separated, equals and explicit relative directory arguments', () => {
+    const home = freshHome();
+    const cwd = freshDir('cwd');
+    fs.mkdirSync(path.join(cwd, '--dry-run'));
+    fs.mkdirSync(path.join(cwd, 'plain'));
+    for (const [args, homeDir, rcHome] of [
+      [['--home', 'plain', '--rcstack-home', 'rc'], 'plain', 'rc'],
+      [['--home=plain', '--rcstack-home=rc'], 'plain', 'rc'],
+      [['--home', './--dry-run', '--rcstack-home=./--from-local'], '--dry-run', '--from-local'],
+    ]) {
+      const res = spawnSync('bash', [path.join(ROOT, 'adapters/install.sh'), '--dry-run', ...args], {
+        encoding: 'utf8', cwd, env: gitEnv({ HOME: home }),
+      });
+      assert.equal(res.status, 0, `${args.join(' ')}\n${res.stdout}${res.stderr}`);
+      assert.ok(res.stdout.includes(`  rcstack home:  ${path.join(cwd, rcHome)}\n`), res.stdout);
+      assert.ok(res.stdout.includes(`  harness home:  ${path.join(cwd, homeDir)}\n`), res.stdout);
+    }
+    assert.deepEqual(snapshot(cwd), ['--dry-run/', 'plain/']);
+  });
+
   test('refuses to install inside the source checkout', () => {
     const source = copySource();
     const home = freshHome();
