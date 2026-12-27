@@ -639,11 +639,13 @@ function nowIso() {
 
 /**
  * Publish `text` as `file`, whole or not at all: a write may store fewer bytes than it was given.
- * `held` throws when the lock is no longer ours; storing the bytes may have taken any amount of time.
+ * `held` throws when the lock is no longer ours or the path was redirected; storing the bytes may
+ * have taken any amount of time.
  */
 function writeAtomic(file, text, held) {
   const bytes = Buffer.from(text, 'utf8');
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  held();
   try {
     const fd = fs.openSync(tmp, 'wx', 0o600);
     try {
@@ -897,6 +899,28 @@ function committedText(ctx, rel = ctx.rel) {
 }
 
 /**
+ * The writer moves, replaces and removes files at this path before git looks at it, so every part
+ * below the runtime directory must be the real thing: a link could lead into a target repository.
+ */
+function assertStatePath(ctx) {
+  const parts = ctx.rel.split('/');
+  let current = ctx.runtimeDir;
+  for (const [i, part] of parts.entries()) {
+    current = path.join(current, part);
+    let found;
+    try {
+      found = fs.lstatSync(current);
+    } catch (err) {
+      if (err.code === 'ENOENT') return;
+      fail('STATE_PATH_INVALID', `cannot inspect ${current}: ${err.message}; nothing was recorded`);
+    }
+    const kind = i < parts.length - 1 ? 'directory' : 'file';
+    if (found.isSymbolicLink()) fail('STATE_PATH_INVALID', `${current} is a link, and task state is never written through one; nothing was recorded. Replace it with a real ${kind}, or remove it if no task needs it`);
+    if (!(kind === 'file' ? found.isFile() : found.isDirectory())) fail('STATE_PATH_INVALID', `${current} is not a regular ${kind}; nothing was recorded. Move it away and run the command again`);
+  }
+}
+
+/**
  * Under the lock: make the working file equal the last commit, byte for byte. Anything else on
  * disk was left by a writer that died before committing, or was written by hand; it is not state.
  * The comparison reads the bytes directly, so no ignore rule or git status quirk can hide a file.
@@ -937,8 +961,12 @@ function withLock(ctx, flags, fn) {
   ensureRuntime(ctx.runtimeDir);
   const token = acquireLock(ctx.locks, ctx.lock);
   try {
-    const held = () => assertHeld(ctx.locks, token);
+    const held = () => {
+      assertHeld(ctx.locks, token);
+      assertStatePath(ctx);
+    };
     refreshIdentity(ctx, flags);
+    held();
     syncWithHistory(ctx, held);
     return fn(held);
   } finally {
@@ -987,6 +1015,7 @@ function subject(meta, from, to) {
 }
 
 function commitPath(ctx, held, message, body) {
+  held();
   const add = shadowGit(ctx.runtimeDir, ['add', '-f', '--', ctx.rel]);
   if (!add.ok) throw new Error(`git add failed: ${add.stderr}`);
   const args = ['commit', '-q', '--no-verify', '-m', message];
@@ -1354,6 +1383,7 @@ function cmdClose(flags) {
       fail('COMMIT_FAILED', `git commit failed: ${commit.stderr}; the state was not closed`);
     }
     try {
+      held();
       fs.rmdirSync(path.dirname(ctx.file));
     } catch {
       // other branches of this repository still have state

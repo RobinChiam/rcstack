@@ -1255,6 +1255,116 @@ describe('transition', () => {
     assert.match(run(f, 'show').stderr, /RUNTIME_NOT_A_REPO/);
   });
 
+  /** Every file, directory and link below `dir`, with content or link target. */
+  function treeOf(dir) {
+    return fs.readdirSync(dir, { withFileTypes: true, recursive: true })
+      .map((entry) => {
+        const file = path.join(entry.parentPath ?? entry.path, entry.name);
+        if (entry.isSymbolicLink()) return [file, `-> ${fs.readlinkSync(file)}`];
+        return [file, entry.isFile() ? fs.readFileSync(file, 'latin1') : entry.isDirectory() ? 'directory' : 'special'];
+      })
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+  }
+  const NEW_TASK = ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g'];
+
+  test('a linked state directory or file is refused before anything is moved, written or removed', () => {
+    for (const depth of [1, 2, 3]) {
+      for (const tasks of ['none', 'unrelated', 'own']) {
+        const f = fixture();
+        const parts = stateRel(f).split('/');
+        const linked = path.join(f.runtime, ...parts.slice(0, depth));
+        // The target tracks a note exactly where the redirected path ends.
+        const note = path.join('notes', ...parts.slice(depth));
+        commitFile(f.repo, note, 'a note, not task state\n', 'note');
+        if (tasks === 'unrelated') ok(f, ...NEW_TASK, '--repo-name', 'unrelated');
+        if (tasks === 'own') init(f);
+        if (depth === 1 && fs.existsSync(linked)) fs.renameSync(linked, path.join(f.runtime, 'moved'));
+        fs.rmSync(linked, { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(linked), { recursive: true });
+        fs.symlinkSync(path.join(f.repo, depth === 3 ? note : 'notes'), linked);
+        // A first command may still create the empty shadow repository.
+        if (tasks === 'none') git(f.runtime, 'init', '-q');
+        const before = [treeOf(f.repo), treeOf(f.runtime)];
+        for (const command of [NEW_TASK, ['transition', '--expected-rev', '1', '--next', 'x'], ['close', '--expected-rev', '1', '--abandon']]) {
+          const label = `${command[0]} with a link at depth ${depth}, tasks: ${tasks}`;
+          const res = run(f, ...command);
+          assert.equal(res.status, 1, `${label}: ${res.stdout}`);
+          assert.ok(res.stderr.startsWith(`rc-state: STATE_PATH_INVALID: ${linked} is a link`), `${label}: ${res.stderr}`);
+          assert.deepEqual([treeOf(f.repo), treeOf(f.runtime)], before, label);
+        }
+        if (tasks === 'own') {
+          assert.equal(ok(f, 'show', '--json').rev, 1, 'the committed task is still readable');
+          fs.rmSync(linked);
+          assert.equal(ok(f, 'transition', '--expected-rev', '1', '--next', 'x').rev, 2, 'without the link the task goes on');
+        }
+      }
+    }
+  });
+
+  test('a state directory swapped for a link while a writer runs never leads into the target', () => {
+    for (const [point, ...command] of [['sync', 'transition', '--expected-rev', '1', '--next', 'x'], ['rename', 'transition', '--expected-rev', '1', '--next', 'x'], ['rm', 'close', '--expected-rev', '1', '--abandon']]) {
+      const f = fixture();
+      commitFile(f.repo, 'notes/main.md', 'a note, not task state\n', 'note');
+      init(f);
+      const dir = path.dirname(stateFile(f));
+      const preload = path.join(path.dirname(f.repo), 'swap.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const child = require('node:child_process');
+        const { POINT, DIR, NOTES } = process.env;
+        let done = false;
+        const after = (object, name, point) => {
+          const real = object[name];
+          object[name] = (...args) => {
+            const result = real(...args);
+            if (!done && point(args) === POINT) {
+              done = true;
+              if (fs.existsSync(DIR)) fs.renameSync(DIR, DIR + '.moved');
+              else fs.mkdirSync(require('node:path').dirname(DIR), { recursive: true });
+              fs.symlinkSync(NOTES, DIR);
+            }
+            return result;
+          };
+        };
+        after(fs, 'fsyncSync', () => 'sync');
+        after(fs, 'renameSync', () => 'rename');
+        after(child, 'spawnSync', ([, args]) => (args.includes('rm') ? 'rm' : ''));
+        require('node:module').syncBuiltinESMExports();
+      `);
+      const before = treeOf(f.repo);
+      const res = runEnv({ NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, POINT: point, DIR: dir, NOTES: path.join(f.repo, 'notes') }, f, ...command);
+      assert.equal(res.status, 1, `${point}: ${res.stdout}`);
+      assert.match(res.stderr, /^rc-state: STATE_PATH_INVALID: .* is a link/, point);
+      assert.deepEqual(treeOf(f.repo), before, `${point}: the target is untouched`);
+      assert.equal(shadowLog(f).length, 1, `${point}: no shadow commit`);
+      fs.rmSync(dir);
+      assert.equal(ok(f, 'transition', '--expected-rev', '1', '--next', 'recovered').rev, 2, point);
+    }
+  });
+
+  test('an object that is no state file is refused at once, and a link to the runtime itself still works', () => {
+    const f = fixture();
+    init(f);
+    const committed = fs.readFileSync(stateFile(f), 'utf8');
+    const linked = path.join(path.dirname(f.repo), 'linked');
+    fs.symlinkSync(f.runtime, linked);
+    fs.writeFileSync(stateFile(f), 'left by a crash');
+    const recovered = run({ ...f, runtime: linked }, 'transition', '--expected-rev', '9', '--next', 'x');
+    assert.match(recovered.stderr, /discarded an uncommitted state write[\s\S]*REV_CONFLICT/);
+    assert.equal(fs.readFileSync(stateFile(f), 'utf8'), committed);
+    fs.rmSync(stateFile(f));
+    const update = ['transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--expected-rev', '1', '--next', 'x'];
+    for (const make of [() => fs.mkdirSync(stateFile(f)), () => assert.equal(spawnSync('mkfifo', [stateFile(f)]).status, 0)]) {
+      make();
+      const res = spawnSync(process.execPath, [SCRIPT, ...update], { encoding: 'utf8', env: ENV, timeout: 60000 });
+      assert.equal(res.status, 1, res.error?.message);
+      assert.match(res.stderr, /STATE_PATH_INVALID: .*main\.md is not a regular file/);
+      assert.ok(fs.existsSync(stateFile(f)));
+      fs.rmSync(stateFile(f), { recursive: true });
+    }
+    assert.equal(ok({ ...f, runtime: linked }, 'transition', '--expected-rev', '1', '--next', 'x').rev, 2);
+  });
+
   test('a failed shadow commit rolls the state file back', () => {
     const f = fixture();
     init(f);
