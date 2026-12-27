@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Fix `rcstack gate` reporting PASS when the runtime directory is unreadable, when task or receipt state changes between its reads, or when it is invoked through a path alias. An empty `RCSTACK_HOME` is treated as unset (DEC-060 through DEC-063, DEC-066).
+- Fix `rcstack uninstall`, `rollback` and `update` running for real when a path option was given no value and swallowed a following `--dry-run`. A missing or empty path value is now a usage error in every command.
+- Fix `gate --receipt -` and `rcstack log` rejecting stdin input that arrives late or is larger than 64 KiB. The direct stdin modes of `rc-receipt.mjs` and `rc-state.mjs` still have this limit.
+- `rcstack who-reviews` refuses profile aliases, partial names and blank input instead of offering a model as its own reviewer. Use the full model name from the profile; a dated catalog id is refused.
+- `rcstack status`, `doctor`, `profile`, `rollback`, `version` and `log` use the runtime selected by `--rcstack-home` or `RCSTACK_HOME`. `doctor` rejects a broken shadow repository and unexpected skills; update guidance names the installation and repository that were inspected.
+- `rcstack update` fails unless the target version is installed afterwards, prints release metadata escaped, and names a missing `node` instead of blaming the installation. With an empty `HOME`, `version` and the structured commands refuse like the other commands.
+- Plain output of `gate`, `stats`, `route` and `who-reviews` escapes control and bidirectional characters and quotes names that contain delimiters, so a receipt field or model name cannot forge a result line. `--json` output is unchanged.
+- The telemetry schema rejects control and bidirectional formatting characters in repository, branch and model names (DEC-102). Stored rows containing them are counted as malformed by `rcstack stats`. Counts that are not safe integers are rejected, and totals saturate with a warning.
+- `rcstack stats` skips malformed rows with a warning instead of failing, attributes audit counts to the declared reviewer, rejects impossible dates and shows per-profile counts in plain output. The logger reports partial writes as failures.
+- Thirteen playbooks defer receipt admission and shipping mechanics to the router instead of restating older commands, and state what a task below its assurance floor needs before it can ship (DEC-101).
+- The test files no longer pass inherited `RCSTACK_HOME` or git location variables to fixtures. Before this, running the suite from a git hook in a linked worktree could write into the real repository.
+- Accept DEC-058 through DEC-102 and sign off the audit's protected-path proposals (DEC-103).
+
 - Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
 - Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
 

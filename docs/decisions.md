@@ -924,7 +924,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-058 — Select one runtime for shell inspection and profile recovery
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Extend DEC-026 to status, doctor, profile, rollback and version. Prefer an explicit
   runtime directory, then a nonempty `RCSTACK_HOME`, then the harness home's `.rcstack` directory.
   The harness home still locates the harness links.
@@ -936,7 +936,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-059 — Isolate CLI tests from the operator runtime
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Remove inherited `RCSTACK_HOME` in the CLI test helpers before applying fixture-specific overrides. Use those helpers for removal and recovery tests.
 - **Rejected Alternative:** Setting `HOME` alone cannot isolate the independently selected runtime.
 - **Guardrail:** The two CLI suites exercise conflicting parent values with a disposable uninstall preview and a structured command.
@@ -944,7 +944,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-060 — Execute the structured CLI when its path has an alias
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Test the identity of the script and the executing module using physical paths in the structured CLI, consistent with the other entry points.
 - **Rejected Alternative:** Comparing the lexical argument with a resolved module URL skips commands when a parent directory has two names.
 - **Guardrail:** The CLI suite runs an identical missing-state gate through an ordinary directory and its alias and checks a side-effect-free import.
@@ -952,7 +952,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-061 — Treat an empty runtime override as unset
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Apply the same empty environment fallback in the structured resolver as in the shell launcher. Keep explicit valid runtime arguments first.
 - **Rejected Alternative:** Using an empty directory string makes the caller’s working directory select the data source.
 - **Guardrail:** The CLI suite compares an actual dirty task across empty, unset and explicit runtime selections from a sibling directory.
@@ -960,7 +960,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-062 — Reject inconsistent active task reads at the gate
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Require consistent active-task identity, revision and Git reconciliation across the CLI state gate. Reject drift and missing state during the check.
 - **Rejected Alternative:** Comparing just the shadow revision and recorded head permits two tasks on different branches to supply parts of one decision.
 - **Guardrail:** The CLI suite changes the checked-out branch and advances the target between actual state reads. It tests the result against both stable endpoints.
@@ -968,7 +968,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-063 — Check the live receipt target again before reporting success
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Recheck the target revision and cleanliness at the explicit CLI gate after admission. Reject an inconsistent view without carrying over assurance.
 - **Rejected Alternative:** Checking only the last HEAD can pair a later commit with an earlier clean status.
 - **Guardrail:** The CLI suite schedules a staged edit and a stale-to-dirty switch immediately after the real receipt child finishes.
@@ -976,7 +976,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-064 — Reject ambiguous or overlapping static reviewer choices
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Require a unique match in static reviewer lookup, retain exact catalog matches alongside effort-normalized matches and reject any reviewer that is exclusive or conflicts with the requested builder. Fail the entire projection on an invalid review choice.
 - **Rejected Alternative:** The first matching key depends on profile order and can point to an alias of the actual builder.
 - **Guardrail:** CLI regressions cover ambiguous row order, exclusive models, effort labels and conflicts in active and fallback reviewer slots.
@@ -984,7 +984,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-065 — Preserve the registered minimum in static route projections
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Use the higher registered or installed minimum for static projections. Require valid tier and assurance data and keep the existing exemption limited to matching metadata.
 - **Rejected Alternative:** Using only the installed tier lets one changed field lower the projected review requirements.
 - **Guardrail:** CLI tests exercise lowered critical, research and Socratic defaults, explicit requests, invalid values and a stricter installed default.
@@ -992,7 +992,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-066 — Detect a replaced task during the active gate
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Confirm the complete gate-relevant state across reads. Treat a record disappearing or changing during active inspection as failure even when a replacement reuses its predecessor's identifiers.
 - **Rejected Alternative:** Comparing only fields common to the reconciliation summaries cannot detect all changes to the blocker list and required floor.
 - **Guardrail:** The CLI tests replace committed tasks with equal revision numbers while changing evidence, blockers and the required assurance.
@@ -1000,7 +1000,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-067 — Reject ambiguous telemetry option values
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Require nonempty telemetry option values and refuse to consume another long option as a separate value. Keep explicit relative paths valid.
 - **Rejected Alternative:** Allowing arbitrary empty or option-like tokens can turn a preview into a write.
 - **Guardrail:** The telemetry tests exercise missing and empty arguments and confirm the temporary working directory stays empty after rejection.
@@ -1008,7 +1008,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-068 — Report partial telemetry writes as failed appends
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Require the returned byte count to match the complete UTF-8 append before reporting success. Report a partial write explicitly and leave existing data untouched.
 - **Rejected Alternative:** Truncating to an earlier file length can erase another writer's record. Returning the requested length hides the failure.
 - **Guardrail:** The logger suite simulates both a short multibyte write and a zero write, checks prior data and exercises a subsequent append.
@@ -1016,7 +1016,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-069 — Use the same file for separator inspection and append
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Read the tail from the same regular file descriptor used for append, retaining the single data write and exact byte-count check. Refuse the append when the observed tail vanishes during inspection.
 - **Rejected Alternative:** Reopening by name can pair a separator decision from one file with the contents of another.
 - **Guardrail:** The logger suite replaces a file with one having the opposite newline state before append and checks exact contents and byte counts.
@@ -1024,7 +1024,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-070 — Serialize every validated telemetry field in canonical order
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Use the canonical telemetry field list for serialization. A supplied schema may constrain the input without changing the stored event shape.
 - **Rejected Alternative:** Deriving output keys from the root required property silently drops requirements expressed in equivalent nested clauses.
 - **Guardrail:** The logger suite uses three equivalent schema shapes and a permissive one, checks preview parity and validates the emitted row again.
@@ -1032,7 +1032,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-071 — Require a nonempty consensus identity after effort normalization
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Reject a consensus contributor or reviewer whose identity has no tokens after recognized effort suffixes are removed. Use this same rule throughout the consensus event.
 - **Rejected Alternative:** Retaining a final effort marker permits one real participant and two effort settings to appear as a complete panel.
 - **Guardrail:** CLI tests exercise punctuation, repeated effort markers, invalid extra participants, reviewer rejection, degraded attempts and valid labels.
@@ -1040,7 +1040,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-072 — Use the selected runtime for default telemetry output
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Derive the implicit log destination from a nonempty runtime override just as the statistics reader does. Keep explicit destination flags first.
 - **Rejected Alternative:** Using the override only for script selection writes an event that the same installation cannot find.
 - **Guardrail:** The logger suite isolates parent environment settings and checks data visibility across direct CLI, wrapper and explicit overrides.
@@ -1048,7 +1048,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-073 — Distinguish explicit model version components in consensus
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** In consensus telemetry preserve explicit numeric components over the same span of digits so compact snapshots cannot shift comparisons across words. Keep eight-digit and four-two-two digit snapshot labels separate anywhere in the name. Keep equivalent moved spellings. Keep the conservative comparison for compact aliases.
 - **Rejected Alternative:** Flattening every version into one digit run treats distinct versions as identical. Treating a compact alias as distinct can weaken independence.
 - **Guardrail:** Telemetry regressions cover 1.11 versus 11.1 plus moved, dated, multi-run, compact and effort-suffixed controls for panel membership, review and audit counts.
@@ -1056,7 +1056,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-074 — Keep absolute paths out of telemetry branch labels
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Reject absolute branch paths for both supported path syntaxes in the logger, without echoing them in diagnostics.
 - **Rejected Alternative:** A generic non-whitespace check accepts paths and rejecting all separators excludes ordinary feature branches.
 - **Guardrail:** Logger regressions cover absolute paths and ordinary nested branch names, no writes on rejection, and non-disclosing error messages.
@@ -1064,7 +1064,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-075 — Validate installation metadata before shell field splitting
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Check required metadata fields and their record delimiters before emitting the shell representation. Reject malformed input consistently across metadata consumers. Compare a release only with a numeric three-part version or a genuinely absent installation.
 - **Rejected Alternative:** Testing for empty fields after shell splitting cannot recover positions lost when adjacent tabs collapsed.
 - **Guardrail:** The shell suite removes required fields and injects invalid values alongside valid controls for local and release records.
@@ -1072,7 +1072,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-076 — Require successful inspection of the shadow repository
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Report a healthy shadow repository only after successful remote inspection of its own Git directory.
 - **Rejected Alternative:** Ignoring the command failure makes a broken installation look like a successful empty listing.
 - **Guardrail:** The shell suite tests a valid repository, process-local remote, broken directory and enclosing repository without changing any real Git configuration.
@@ -1080,7 +1080,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-077 — Check every installed skill name in doctor
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Enumerate hidden as well as visible installed skill entries and compare whole filenames against the allowed roster in doctor.
 - **Rejected Alternative:** A visible-only wildcard misses hidden entries. Substring tests can also accept an unrelated multiword name.
 - **Guardrail:** Shell regressions check hidden files and folders, ordinary extra names, adjacent names joined by a space, clean controls and unchanged contents.
@@ -1088,7 +1088,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-078 — Report failed profile comparisons
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Treat the documented difference result as success and propagate actual comparison failures through the profile command.
 - **Rejected Alternative:** Discarding all nonzero statuses masks read and execution failures.
 - **Guardrail:** The shell suite exercises identical, changed and failed comparisons without activating the installer.
@@ -1096,7 +1096,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-079 — Reject conflicting rollback selectors before listing
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Validate the mutually exclusive rollback selectors and require a nonempty explicit backup name before listing or recovery. Keep the no-argument listing.
 - **Rejected Alternative:** Letting the listing branch win silently ignores requests for a particular restore.
 - **Guardrail:** The shell suite checks conflicting selectors, positive preview and listing controls, and file preservation.
@@ -1104,7 +1104,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-080 — Read the full active task when reporting route details
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Use the full read-only state view for dashboard details and match it to the current reconciliation before display. Keep private task content out of diagnostics.
 - **Rejected Alternative:** Guessing the floor from the tier is incorrect for raised floors and relying on the summary alone leaves required fields undefined.
 - **Guardrail:** The shell suite checks a real task with an explicitly raised floor, drift behavior, no private content and unchanged shadow files.
@@ -1112,7 +1112,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-081 — Report an unavailable routing profile accurately
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Check that the selected fallback exists before describing it as active. Check the shipped fallback for any domain without a local route, including partial legacy configurations. Label only the actual local selection as primary.
 - **Rejected Alternative:** Counting all YAML files treats unrelated custom notes as a substitute for a usable route.
 - **Guardrail:** Shell tests cover custom-only, partial and complete legacy sets with missing or invalid fallback data, and compare reported availability with actual routing.
@@ -1120,7 +1120,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-084 — Validate telemetry rows before aggregating statistics
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Check each telemetry event before counting it. Report malformed input by line, continue with valid events and preserve historical degraded rows without independent reviewer credit.
 - **Rejected Alternative:** Checking only two fields can count incomplete data or abort an entire report when a later field has the wrong type.
 - **Guardrail:** The CLI suite checks mixed input, numeric totals, output stability and the historical degraded exception.
@@ -1128,7 +1128,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-085 — Finish structured output before exiting
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Return the structured CLI result through the process exit code and let pending output drain.
 - **Rejected Alternative:** Forcing process termination after console output can discard buffered bytes.
 - **Guardrail:** The CLI suite compares large reports through a shell pipe and a regular file and checks nonzero error propagation.
@@ -1136,7 +1136,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-086 — Reject nonexistent dates in statistics filters
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Check absolute statistics cutoffs by round-tripping the UTC calendar date. Preserve relative filters and the inclusive lower bound.
 - **Rejected Alternative:** A finite parsed timestamp alone also accepts calendar rollovers.
 - **Guardrail:** CLI tests cover February and April boundaries, leap days, midnight and relative filters.
@@ -1144,7 +1144,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-087 — Distinguish missing telemetry from unreadable input
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Preserve filesystem errors when inspecting telemetry and distinguish genuine absence from nonregular or unreadable inputs. Keep the existing no-follow rule on the final name.
 - **Rejected Alternative:** A boolean existence check reports some filesystem failures as an empty log.
 - **Guardrail:** The statistics tests cover missing paths, a non-directory parent, a directory leaf, a named pipe and linked entries.
@@ -1152,7 +1152,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-088 — Attribute audit counts to the declared reviewer within an event
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Use the appender’s existing per-playbook identity comparison to attribute alternate audit-count keys to a unique declared reviewer in the same event.
 - **Rejected Alternative:** Joining raw count keys to names by exact spelling alone splits valid aliases into zero-run entries.
 - **Guardrail:** The CLI tests submit exact and aliased keys accepted by the logger, including consensus labels, different reviewers and degraded history.
@@ -1160,7 +1160,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-089 — Explain the observed Git drift at the gate
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Render drift codes and descriptions from reconciliation in the existing gate reasons.
 - **Rejected Alternative:** Joining raw objects loses the explanation even when the correct failure has already been detected.
 - **Guardrail:** The CLI suite checks multiple simultaneous drift reasons in text and structured output, with an unchanged exit status.
@@ -1168,7 +1168,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-090 — Reject nonregular inputs in static routing
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Validate the selected input type before reading routing data. Fail promptly for nonregular schema, profile and playbook entries without changing precedence.
 - **Rejected Alternative:** Testing existence alone allows blocking input streams to be mistaken for documents.
 - **Guardrail:** The CLI suite replaces each relevant input with a named pipe and checks a prompt error and successful recovery.
@@ -1176,7 +1176,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-091 — Keep update instructions on the inspected installation
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Keep the selected home and runtime in the suggested update command whenever plain update would choose different destinations. Quote both arguments for Bash.
 - **Rejected Alternative:** A bare update command can synchronize profiles in the wrong runtime.
 - **Guardrail:** Compare the printed hint with explicit offline checks on two synthetic roots without executing a suggested command.
@@ -1184,7 +1184,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-092 — Report unusable selected profile entries
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Report an unavailable selection when a present non-link local entry blocks a needed domain. Preserve local main precedence and the existing link exclusion policy.
 - **Rejected Alternative:** Skipping an invalid high priority entry hides a routing failure.
 - **Guardrail:** Use isolated directory fixtures and check status and profile list with and without a usable local main.
@@ -1192,7 +1192,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-093 — Bound statistics schema reads
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Read the statistics schema with the existing regular file helper. Propagate inspection errors through the CLI error contract.
 - **Rejected Alternative:** Opening a pipe without a writer can leave an automated summary waiting indefinitely.
 - **Guardrail:** Run bounded statistics commands using copied scripts and a synthetic schema under the test directory.
@@ -1200,7 +1200,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-094 — Keep structured errors for invalid arguments
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Honor a standalone --json request on option parsing errors across route, who-reviews, stats and gate.
 - **Rejected Alternative:** Mixed error channels require callers to guess whether parsing failed.
 - **Guardrail:** Exercise both modes and both flag positions on all four commands.
@@ -1208,7 +1208,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-095 — Keep catalog identity with an extra effort suffix
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Compare recognized trailing effort variants to complete catalog labels in static lookup, including exclusive roles and reviewer conflicts. Retain ambiguity rejection.
 - **Rejected Alternative:** Removing every effort word before checking for a match can lose part of a catalog name.
 - **Guardrail:** Exercise numeric, effort-only and mixed catalog labels with both regular and exclusive assignments.
@@ -1216,7 +1216,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-096 — Keep the selected repository in update instructions
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Include the selected nondefault repository in the suggested update command alongside required directory options.
 - **Rejected Alternative:** Dropping the explicit source selects the default repository on the next invocation.
 - **Guardrail:** Compare two local release documents with update --check without executing the recommendation.
@@ -1224,7 +1224,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-097 — Distinguish inaccessible metadata from an absent installation
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Only a missing metadata path can report no installed version. Treat permission and path lookup errors as invalid metadata.
 - **Rejected Alternative:** Assuming every failed lookup means absence can permit an unintended downgrade.
 - **Guardrail:** Use a non-directory parent as a portable negative control and compare a genuinely missing entry.
@@ -1232,7 +1232,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-098 — Preserve structured errors for missing home arguments
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Do not use an empty or long-option token as a directory override when selecting the structured CLI. Reject missing values before dispatch using the structured usage-error format and forward valid arguments unchanged.
 - **Rejected Alternative:** Mistaking an option for a path sends the command to the wrong directory.
 - **Guardrail:** Compare the wrapper with the direct CLI using a copied runtime and malformed home flags.
@@ -1240,7 +1240,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-099 — Reject malformed participant lists before comparing entries
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Reject non-string participants before schema equality checks in statistics. Keep schema validation for every remaining row and preserve per-line diagnostics.
 - **Rejected Alternative:** Comparing nested values before checking participant types can interrupt the report.
 - **Guardrail:** Use a bounded three-row example and check the warning, totals and unchanged log bytes.
@@ -1248,7 +1248,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-100 — Include profile counts in plain statistics
 
 - **Date:** 2026-12-26
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** Print nonempty per-profile counts in the text statistics summary alongside the tier counts.
 - **Rejected Alternative:** Without the breakdown a user must reconstruct profile counts manually.
 - **Guardrail:** Compare plain and JSON summaries for two profiles and a filtered result.
@@ -1256,7 +1256,7 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-101 — Playbooks defer admission and shipping mechanics to the router
 
 - **Date:** 2026-12-27
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** A Tier 2 or 3 playbook names whose work is admitted at a phase and defers to the router's Receipt admission step for the command. Only `ship-and-babysit` keeps the full evidence flags, because it re-admits original evidence. Closing steps transition to `SHIPPED` before logging and closing. Exit gates state that an `ASSURANCE GAP` banner discloses a gap without permitting shipping, and leave the human to choose among the endings the scripts already provide. Admission and shipping policy are unchanged.
 - **Rejected Alternative:** Repeating the complete commands in every playbook. The earlier copies went stale when DEC-053 to DEC-055 changed the evidence and acceptance flags.
 - **Guardrail:** `tests/verify.test.mjs` checks every Tier 2 and 3 playbook for the deferral or the complete evidence flags, and checks the closing order and gap endings.
@@ -1264,7 +1264,15 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 ## DEC-102 — Refuse control and bidirectional formatting characters in telemetry names
 
 - **Date:** 2026-12-27
-- **Status:** Proposed
+- **Status:** Accepted
 - **Decision:** The telemetry contract rejects control characters (Unicode category Cc) and the bidirectional embedding, override and isolate characters with their terminators (U+202A to U+202E, U+2066 to U+2069) in `repo`, `branch`, `builders`, `reviewers` and the model keys of `audit_accepted` and `audit_dismissed`. `rcstack stats` validates stored rows with the same contract, so a row already on disk with such a character is from now on counted as malformed with a warning and left out of the totals. The log itself is not changed. Direction marks (U+061C, U+200E, U+200F) and joiners stay valid, because real names need them.
 - **Rejected Alternative:** Rejecting every format character (Cf) also refuses legitimate names, such as a branch with a joined emoji or a word with a zero-width non-joiner. Escaping only at print time leaves the characters in the log for every other reader.
 - **Guardrail:** Test an escape, a line feed, a NUL and each bidirectional embedding, override and isolate in each position. Keep every shipped profile model name, a non-Latin name and a branch with a joined emoji valid.
+
+## DEC-103 — Accept the audit decisions and sign off the protected-path proposals
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The owner accepts DEC-058 through DEC-102 and signs off the audit's proposals for protected paths (`adapters/install.sh`, `scripts/verify.mjs`, `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `profiles/schema.json`) and for the release adapters. Each still follows the `security-critical` route: a regression test first, a cross-family adversarial review with no open Blocker or Major, and all three gates. The full test suite counts as a required gate when it runs under a redirected home directory.
+- **Rejected Alternative:** Treating the sign-off as permission to skip review or gates for protected paths, or continuing to run only part of the test suite.
+- **Guardrail:** A protected-path change lands only with its own regression test, an independent approval and passing `node scripts/verify.mjs`, `node --test tests/*.test.mjs` and `bash adapters/install.sh --dry-run`.
