@@ -219,11 +219,13 @@ const CONTRACT_REQUIREMENTS = Object.freeze({
 /**
  * Profile risk-tier gates and what a playbook must carry to honour each one. A playbook whose
  * default tier switches a gate on must list the contract, name the capability and mention the tool.
+ * "verify" is an ordinary word, so its gate has a pattern: the whole word or a script file of that
+ * name counts, and part of another identifier ("verifyLater", "job.verify") does not.
  */
 const TIER_GATES = Object.freeze([
   { flag: 'require_spec', contract: 'contracts/spec.md' },
   { flag: 'require_state_file', mention: 'rc-state.mjs' },
-  { flag: 'require_verify', mention: 'verify' },
+  { flag: 'require_verify', mention: 'verify', pattern: /(?<![\w$.-])verify(?:\.(?:mjs|cjs|js|ts|sh|py)(?![\w$-])|(?![\w$-]|\.\w))/ },
   { flag: 'require_receipt_gate', contract: 'contracts/work-receipt.md', mention: 'rc-receipt.mjs' },
   { flag: 'require_cross_model_audit', contract: 'contracts/audit-findings.md', capability: REVIEWER_CAPABILITY },
   { flag: 'require_review_map', contract: 'contracts/review-map.md' },
@@ -265,7 +267,7 @@ export function checkPlaybookGates({ playbook, frontmatter = null, tierConfig, c
     const where = `profile gate ${gate.flag} (Tier ${playbook.tier})`;
     if (gate.contract && !contracts.includes(gate.contract)) errors.push(`${where}: contracts must list ${gate.contract}`);
     if (gate.capability && !capabilities.includes(gate.capability)) errors.push(`${where}: required_capabilities must list ${gate.capability}`);
-    if (gate.mention && !workflow.includes(gate.mention)) errors.push(`${where}: the workflow or exit gate must use \`${gate.mention}\``);
+    if (gate.mention && !(gate.pattern?.test(workflow) ?? workflow.includes(gate.mention))) errors.push(`${where}: the workflow or exit gate must use \`${gate.mention}\``);
   }
   return errors;
 }
@@ -994,6 +996,11 @@ export function checkProfileInvariants(profile) {
         errors.push(`risk_tiers["${tier}"].${gate} must be true (Tier 2-3 floor)`);
       }
     }
+  }
+
+  // Tier 1 always verifies. The one exemption belongs to a playbook (DEC-018), never to a profile.
+  if (profile.risk_tiers['1'].require_verify !== true) {
+    errors.push('risk_tiers["1"].require_verify must be true (only study/socratic-session at its default Tier 1/A0 is exempt, and it needs no profile change)');
   }
 
   for (const pattern of profile.tier3_path_patterns) {

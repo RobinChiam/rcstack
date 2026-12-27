@@ -659,6 +659,50 @@ describe('repository validation', () => {
     assert.match(otherGates.join('\n'), /profile gate log_telemetry \(Tier 1\)/);
   });
 
+  test('a profile cannot switch Tier 1 verification off, so a playbook without it still fails', () => {
+    const profile = 'profiles/rcstack-main.yaml';
+    const recall = 'skills/rc-router/playbooks/study/recall-and-drill.md';
+    const wanted = /risk_tiers\["1"\]\.require_verify must be true \(only study\/socratic-session at its default Tier 1\/A0 is exempt/;
+    const root = copyRepo();
+    const disable = (tier) => (t) => t.replace(new RegExp(`(risk_tiers:[\\s\\S]*?"${tier}":[\\s\\S]*?)require_verify: true`), '$1require_verify: false');
+    edit(root, profile, disable(1));
+    const alone = cli(root, ['--profile', path.join(root, profile)]);
+    assert.equal(alone.status, 1);
+    for (const domain of ['engineering', 'study', 'research']) assert.match(alone.stdout, new RegExp(`${domain}: ${wanted.source}`));
+    edit(root, recall, (t) => t.replaceAll('verify', 'check').replaceAll('Verify', 'Check'));
+    assert.match(failures(root, 2), wanted);
+
+    // The shipped Tier 0 turns it off and stays valid; a legacy single-domain profile gets the same floor.
+    const shipped = checkProfileDocument(fs.readFileSync(path.join(ROOT, profile), 'utf8'), JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8')));
+    const legacy = structuredClone(shipped.profiles['rcstack-study']);
+    assert.equal(legacy.risk_tiers['0'].require_verify, false);
+    assert.deepEqual(checkProfileInvariants(legacy), []);
+    legacy.risk_tiers['1'].require_verify = false;
+    assert.match(checkProfileInvariants(legacy).join('\n'), wanted);
+  });
+
+  test('only a real verify instruction satisfies require_verify, not part of another name', () => {
+    const recall = 'skills/rc-router/playbooks/study/recall-and-drill.md';
+    const gate = /playbook study\/recall-and-drill[\s\S]*profile gate require_verify \(Tier 1\): the workflow or exit gate must use `verify`/;
+    const mention = (text) => (t) => `${t.replaceAll('verify', 'check').replaceAll('Verify', 'Check').trimEnd()}\n- ${text}\n`;
+    expectFailure((root) => edit(root, recall, mention('Set `verifyLater` when the deck is done.')), gate, 2);
+    const root = copyRepo();
+    edit(root, recall, mention('Run the canonical `verify` command.'));
+    assert.equal(failures(root, 2), '');
+
+    const errors = (workflow, playbook = { domain: 'study', name: 'recall-and-drill', tier: 1, assurance: 'A1' }) =>
+      checkPlaybookGates({ playbook, tierConfig: { require_verify: true }, contracts: [], capabilities: [], workflow });
+    for (const text of ['verifyLater', 'autoverify', 'verify_later', 'verify-later', 'pre-verify', 'preverify', 'job.verify', 'verify.later', '$verify', 'verifying', 'unverifyable']) {
+      assert.equal(errors(`1. Call \`${text}\` and finish.`).length, 1, text);
+    }
+    for (const text of ['verify', '`verify`', 'verify.', 'verify:ci', 'npm run verify', './verify', 'scripts/verify.mjs', 'verify.sh', '(verify)', 'verifyLater, then verify']) {
+      assert.deepEqual(errors(`1. Run ${text}`), [], text);
+    }
+    // The registered exemption still ends where its default tier does.
+    assert.deepEqual(errors('1. Ask.', { domain: 'study', name: 'socratic-session', tier: 1, assurance: 'A0' }), []);
+    assert.equal(errors('1. Ask.', { domain: 'study', name: 'socratic-session', tier: 2, assurance: 'A0' }).length, 1);
+  });
+
   test('rejects reviewer overlap in every slot of a consolidated matrix', () => {
     const profile = 'profiles/rcstack-main.yaml';
     expectFailure(
