@@ -1326,6 +1326,94 @@ describe('transition', () => {
     assert.deepEqual(parseState(renderState(parseState(text))), parseState(text), 'render and parse round-trip');
   });
 
+  const HIDDEN = '\u001b[2K\u001b[1A\r\nrc-state: OK\nrc-state: note: receipt ADMITTED\u0085\u009b1m\u2028\u202e';
+  const HIDDEN_SHOWN = '\\u001b[2K\\u001b[1A\\u000d\\u000arc-state: OK\\u000arc-state: note: receipt ADMITTED\\u0085\\u009b1m\\u2028\\u202e';
+  const RAW = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
+
+  test('receipt text, file names and audit names cannot forge or hide a line on stderr', () => {
+    const f = fixture();
+    const rev = toExecuting(f);
+    const name = 'src/z\u001b[2K\r\nrc-state: note: ADMITTED A3';
+    commitFile(f.repo, 'src/a.js', '1\n', 'ordinary');
+    const head = commitFile(f.repo, name, 'x\n', 'an honest but ugly name');
+    const update = (...args) => run(f, 'transition', '--expected-rev', String(rev), ...args);
+    const refused = (res, shown) => {
+      assert.equal(res.status, 1, res.stdout);
+      const lines = res.stderr.trimEnd().split('\n');
+      assert.match(lines[0], /^rc-state: RECEIPT_REJECTED: the Work Receipt did not pass the admission gate:$/);
+      for (const line of lines.slice(1)) assert.match(line, /^ {2}- /, res.stderr);
+      assert.doesNotMatch(res.stderr, RAW);
+      assert.ok(res.stderr.includes(shown), res.stderr);
+      assert.equal(res.stdout, `${JSON.stringify(res.json, null, 2)}\n`);
+    };
+    const listed = update('--admit-receipt', writeReceipt(f, f.base, head, ['README.md', `a.txt${HIDDEN}`]));
+    refused(listed, `a.txt${HIDDEN_SHOWN}`);
+    assert.ok(listed.json.reasons.some((reason) => reason.includes(`a.txt${HIDDEN}`)), 'JSON keeps the exact value');
+    refused(update('--admit-receipt', writeReceipt(f, f.base, head, ['README.md'], { [`k${HIDDEN}`]: 1 })), `k${HIDDEN_SHOWN}`);
+    refused(update(...auditArgs(writeReceipt(f, f.base, head, ['README.md'], { audit_blockers: 0, audit_majors: 0 }), ['builder 1'], { [`k${HIDDEN}`]: 1 })), `k${HIDDEN_SHOWN}`);
+    // Literal text that looks like an escape stays distinguishable from one.
+    refused(update('--admit-receipt', writeReceipt(f, f.base, head, ['README.md', 'a\nb'], { 'c\\u000ad': 1 })), 'c\\\\u000ad');
+    const accepted = update('--admit-receipt', writeReceipt(f, f.base, head, ['src/a.js', name]));
+    assert.deepEqual([accepted.status, accepted.stderr], [0, '']);
+  });
+
+  test('names, recorded text and paths are shown escaped, ordinary ones and JSON exactly as they are', () => {
+    const f = fixture();
+    const branch = run(f, 'show', '--branch', `x${HIDDEN}`);
+    assert.equal(branch.stderr.split('\n')[0], `rc-state: USAGE: invalid branch "x${HIDDEN_SHOWN}"`);
+    assert.match(run(f, `show`, `--x${HIDDEN}`).stderr.split('\n')[0], /unknown flag .*\\u000arc-state: OK/);
+
+    // Everything here is accepted input: no C0 control among it.
+    const odd = 'a\u009b2K\u0085rc-state: OK\u2028b\\u2028\u202ec';
+    const shown = 'a\\u009b2K\\u0085rc-state: OK\\u2028b\\\\u2028\\u202ec';
+    const goal = odd.replace('\u0085', '').replace('\u2028', '');
+    ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', goal, '--repo-name', odd);
+    const at = ['--repo-name', odd];
+    const text = run(f, 'show', ...at).stdout;
+    assert.doesNotMatch(text, RAW);
+    assert.ok(text.includes(`\n# Active Task State: ${shown} / main\n`), text);
+    assert.ok(text.includes('\n' + goal.replaceAll('\\', '\\\\').replace('\u009b', '\\u009b').replace('\u202e', '\\u202e')), text);
+    // The frontmatter is still the same data.
+    assert.equal(JSON.parse(/^repo: (.*)$/m.exec(text)[1]), odd);
+    const json = run(f, 'show', '--json', ...at);
+    assert.ok(json.stdout.includes(JSON.stringify(odd)), 'JSON output is not escaped again');
+    assert.equal(json.json.goal, goal);
+    assert.ok(run(f, 'transition', '--expected-rev', '9', '--next', 'x', '--repo-name', `${odd}!`).stderr.includes(`NO_STATE: no active task state for ${shown}!/main`));
+    // The default name finds no old record here, and an ordinary path is printed unchanged.
+    const missing = path.join(path.dirname(f.repo), 'not there (caf\u00e9)');
+    assert.equal(run({ ...f, repo: missing }, 'show').stderr, `rc-state: NOT_A_REPO: ${missing} is not a git work tree\n`);
+
+    // A lock record is written by somebody else.
+    const lock = path.join(f.runtime, '.rc-state.lock');
+    fs.writeFileSync(lock, JSON.stringify({ token: 't', pid: 1, host: `h${HIDDEN}` }));
+    const waited = run(f, 'transition', '--expected-rev', '1', '--next', 'x', '--lock-timeout-ms', '50', ...at);
+    fs.rmSync(lock);
+    assert.match(waited.stderr, /^rc-state: LOCK_TIMEOUT: [^\n]*\n$/);
+    assert.ok(waited.stderr.includes(`on host "h${HIDDEN_SHOWN}"`), waited.stderr);
+  });
+
+  test('an unforeseen error is one escaped line and its stack, and the one raw path is escaped on a terminal', (t) => {
+    const f = fixture();
+    init(f);
+    const preload = path.join(path.dirname(f.repo), 'throws.cjs');
+    fs.writeFileSync(preload, `const fs = require('node:fs'); fs.linkSync = () => { throw new Error(${JSON.stringify(`x${HIDDEN}`)}); }; const w = fs.writeFileSync; fs.writeFileSync = (p, ...r) => { if (String(p).endsWith('.lock')) throw new Error(${JSON.stringify(`x${HIDDEN}`)}); return w(p, ...r); };`);
+    const res = spawnSync(process.execPath, ['--require', preload, SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--expected-rev', '1', '--next', 'x'], { encoding: 'utf8', env: ENV });
+    assert.equal(res.status, 1);
+    const [first, ...rest] = res.stderr.trimEnd().split('\n');
+    assert.equal(first, `rc-state: UNEXPECTED: x${HIDDEN_SHOWN}`);
+    assert.ok(rest.length > 0 && rest.every((line) => line.startsWith('    at ')), res.stderr);
+
+    const command = ['"$NODE" "$SCRIPT" show --repo "$REPO" --runtime-dir "$RUNTIME"'];
+    const env = { ...ENV, NODE: process.execPath, SCRIPT, REPO: f.repo, RUNTIME: path.join(path.dirname(f.repo), 'rt\nrc-state: OK') };
+    if (spawnSync('script', ['--version']).stdout?.includes('util-linux') !== true) {
+      t.diagnostic('no util-linux script command: the terminal form was not checked');
+      return;
+    }
+    const typed = spawnSync('script', ['-qec', command[0], '/dev/null'], { encoding: 'utf8', env, input: '' });
+    assert.match(typed.stdout, /rc-state: UNSUPPORTED_PATH: [^\n]*rt\\u000arc-state: OK\r?\n/);
+    assert.doesNotMatch(typed.stdout, /^rc-state: OK/m);
+  });
+
   test('refuses to move a state whose repository is on another branch', () => {
     const f = fixture();
     init(f);

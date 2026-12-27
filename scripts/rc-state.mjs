@@ -106,19 +106,41 @@ const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 export class StateError extends Error {
-  constructor(code, message) {
+  constructor(code, message, items = []) {
     super(message);
     this.name = 'StateError';
     this.code = code;
+    this.items = items;
   }
 }
 
-function fail(code, message) {
-  throw new StateError(code, message);
+/** `items` are printed below the message, one line each. */
+function fail(code, message, items) {
+  throw new StateError(code, message, items);
+}
+
+const UNSAFE_TO_PRINT = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+const escapeUnit = (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
+
+/**
+ * Text for one line that a person reads, in the form `rcstack` uses. Receipts, file names, branches and
+ * recorded text can hold anything: a control character, line separator or bidirectional control is shown
+ * as \uXXXX, so no value can end a line, forge another or drive the terminal. A backslash is doubled,
+ * which keeps that reversible. JSON output does not pass through here.
+ */
+function visible(text) {
+  return String(text).replaceAll('\\', '\\\\').replace(UNSAFE_TO_PRINT, escapeUnit);
 }
 
 function note(message) {
-  console.error(`rc-state: note: ${message}`);
+  console.error(`rc-state: note: ${visible(message)}`);
+}
+
+/** The state file as `show` prints it. Its frontmatter values are JSON strings, where the escape is already exact. */
+function visibleState(text) {
+  const lines = text.split('\n');
+  const end = lines.indexOf('---', 1);
+  return lines.map((line, i) => (i <= end ? line.replace(UNSAFE_TO_PRINT, escapeUnit) : visible(line))).join('\n');
 }
 
 // ------------------------------------------------------------------------------------------
@@ -218,8 +240,8 @@ function isInside(child, parent) {
 
 /**
  * Refuse a path this script cannot pass on or print unchanged. A name that is not UTF-8 was already
- * decoded with U+FFFD in it, and so reads as a different path. The message carries the path as it is,
- * like every message here; `rcstack gate` escapes it for display.
+ * decoded with U+FFFD in it, and so reads as a different path. `rcstack gate` passes this message on
+ * and must be able to name the exact path, so main() escapes it only on a terminal.
  */
 function assertUsablePath(p, what) {
   if (CONTROL.test(p) || p.includes('\ufffd')) {
@@ -982,9 +1004,9 @@ function isStale(lockFile, owner, staleMs) {
 function describeHolder(lockFile, staleMs) {
   const owner = readOwner(lockFile);
   const status = ownerStatus(owner);
-  const remove = `remove the lock: rm -- ${shellQuote(lockFile)}`;
+  const remove = `remove the lock: ${printedCommand(`rm -- ${shellQuote(lockFile)}`)}`;
   if (status === 'alive') return `held by process ${owner.pid}, which is still running on this host; wait for it to finish. If that process is not an rc-state command, ${remove}`;
-  if (status === 'elsewhere') return `held by process ${owner.pid} on host ${JSON.stringify(owner.host)}, which cannot be checked from here; it is taken over once it is older than ${staleMs} ms`;
+  if (status === 'elsewhere') return `held by process ${owner.pid} on host "${owner.host}", which cannot be checked from here; it is taken over once it is older than ${staleMs} ms`;
   if (status === 'unknown' && ageMs(lockFile) !== null) return `the lock does not say which process holds it, so it is never taken over. Once no other rc-state command is running, ${remove}`;
   return 'held by another writer';
 }
@@ -1202,12 +1224,17 @@ function shellQuote(text) {
   return `'${text.replaceAll("'", `'"'"'`)}'`; // no backslash: rcstack gate doubles those when it prints
 }
 
+/** A command inside a message. The few that hold a character shown escaped cannot be copied as they are. */
+function printedCommand(command) {
+  return visible(command) === command ? command : `${command} (special characters are shown escaped here: undo that before running it)`;
+}
+
 /** A record filed by name only may belong to any repository of that name: a human has to say which. */
 function refuseLegacy(ctx, old) {
   const name = `--repo-name=${shellQuote(old.name)}`;
   const show = `node ${shellQuote(fileURLToPath(import.meta.url))} show --repo ${shellQuote(ctx.id.top)} --runtime-dir ${shellQuote(ctx.runtimeDir)} ${name} --branch=${shellQuote(ctx.id.branch)}`;
   fail('LEGACY_STATE', `${old.rel} is a task recorded by name only, so it may belong to another repository of the same name; it was not used or changed. ` +
-    `To inspect it: ${show}. If it belongs to this repository, add ${name} to every rc-state command until it is closed. ` +
+    `To inspect it: ${printedCommand(show)}. If it belongs to this repository, add ${name} to every rc-state command until it is closed. ` +
     'If it does not, close it the same way from the repository it belongs to; until then, work here under a different --repo-name. `rcstack gate` and `rcstack status` refuse until it is closed');
 }
 
@@ -1416,7 +1443,7 @@ function cmdTransition(flags) {
         auditPath: flags['--audit'] ?? null, contributors: flags['--contributor'] ?? [] });
       if (admission.status !== 'ADMITTED') {
         console.log(JSON.stringify(admission, null, 2));
-        fail('RECEIPT_REJECTED', `the Work Receipt did not pass the admission gate:\n  - ${admission.reasons.join('\n  - ')}`);
+        fail('RECEIPT_REJECTED', 'the Work Receipt did not pass the admission gate:', admission.reasons);
       }
     }
     const { state, committedText: previousText } = requireState(ctx);
@@ -1542,7 +1569,7 @@ function cmdShow(flags) {
   if (flags['--json']) {
     console.log(JSON.stringify({ ...state.meta, goal: state.goal, receipts: state.receipts, next: state.next, blockers: [...state.blockers, ...auditBlockers(state.meta)] }, null, 2));
   } else {
-    process.stdout.write(text);
+    process.stdout.write(visibleState(text));
   }
   return 0;
 }
@@ -1746,11 +1773,16 @@ export function main(argv) {
     return COMMANDS[command].run(parseFlags(command, rest));
   } catch (err) {
     if (err instanceof StateError) {
-      console.error(`rc-state: ${err.code}: ${err.message}${err.hint ?? ''}`);
+      const message = `${err.message}${err.hint ?? ''}`;
+      const shown = err.code === 'UNSUPPORTED_PATH' && !process.stderr.isTTY ? message : visible(message);
+      console.error([`rc-state: ${err.code}: ${shown}`, ...err.items.map((item) => `  - ${visible(item)}`)].join('\n'));
       if (err.code === 'USAGE') console.error(`\n${USAGE}`);
       return 1;
     }
-    throw err;
+    // Not foreseen: keep the stack for a report, but its first line can name any path.
+    const frames = String(err?.stack ?? '').split('\n').filter((line) => /^ {4}at /.test(line)).map(visible);
+    console.error([`rc-state: UNEXPECTED: ${visible(err?.message ?? err)}`, ...frames].join('\n'));
+    return 1;
   }
 }
 
