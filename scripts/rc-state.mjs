@@ -95,6 +95,7 @@ const META_FIELDS = Object.freeze([
 const OPTIONAL_META = Object.freeze(['blocked_from', 'escalated_from_tier', 'slice_findings']);
 const BODY_HEADINGS = Object.freeze(['## Active Goal', '## Admitted Receipts', '## Next Step', '## Open Blockers']);
 const NONE = '_None._';
+/** Labels the one entry a transition to BLOCKED adds. It means nothing in any other phase. */
 const BLOCKED_TAG = '[BLOCKED] ';
 const TIER3_PROFILE = 'rcstack-engineering';
 const TIER3_PLAYBOOK = 'security-critical';
@@ -490,8 +491,7 @@ function reviewGate(m, state, id, flags) {
   }
   if (to !== 'AWAITING_REVIEW' && to !== 'SHIPPED') return '';
   if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
-  const open = state.blockers.filter(b => !b.startsWith(BLOCKED_TAG));
-  if (open.length) fail('OPEN_BLOCKERS', open.length + ' open blocker(s) remain');
+  if (state.blockers.length) fail('OPEN_BLOCKERS', state.blockers.length + ' open blocker(s) remain');
   if (m.slice_findings) fail('OPEN_BLOCKERS', sliceBlockers(m).join('; '));
   if (m.audit && (m.audit.audit_blockers || m.audit.verdict !== 'APPROVE' ||
       (m.risk_tier === 3 && m.audit.audit_majors))) fail('OPEN_BLOCKERS', 'ASSURANCE_GAP: audit findings prevent approval');
@@ -1107,6 +1107,9 @@ function cmdTransition(flags) {
   }
   const next = flags['--next'] === undefined ? undefined : oneLine(flags['--next'], '--next');
   const blocker = flags['--blocker'] === undefined ? undefined : oneLine(flags['--blocker'], '--blocker');
+  if (to !== 'BLOCKED' && blocker?.startsWith(BLOCKED_TAG)) {
+    fail('USAGE', `--blocker must not start with "${BLOCKED_TAG}": that label marks a suspended task (use --to BLOCKED to suspend it)`);
+  }
   const ctx = context(flags);
 
   // Only the receipt's bytes are read here. The gate itself runs under the lock, so it judges the
@@ -1159,7 +1162,10 @@ function cmdTransition(flags) {
       if (from === 'BLOCKED') {
         if (to !== meta.blocked_from) fail('ILLEGAL_TRANSITION', `BLOCKED returns only to ${meta.blocked_from}, the phase it left`);
         delete meta.blocked_from;
-        state.blockers = state.blockers.filter((b) => !b.startsWith(BLOCKED_TAG));
+        const tagged = state.blockers.filter((b) => b.startsWith(BLOCKED_TAG));
+        if (tagged.length === 1) state.blockers = state.blockers.filter((b) => b !== tagged[0]);
+        // Older versions accepted the label in a user's text, and nothing says which entry that is.
+        else if (!flags['--resolve-blockers']) note(`kept ${tagged.length} blockers labelled "${BLOCKED_TAG.trim()}": at least one is not a suspension marker; clear them with --resolve-blockers`);
       } else if (to === 'BLOCKED') {
         if (blocker === undefined) fail('USAGE', 'entering BLOCKED needs --blocker "<reason>"');
         meta.blocked_from = from;
@@ -1176,7 +1182,9 @@ function cmdTransition(flags) {
       if (rank(`A${tier}`) > rank(meta.required_assurance)) meta.required_assurance = `A${tier}`;
       if (tier === 3) applyTier3EscalatedRoute(meta);
     }
-    if (flags['--resolve-blockers']) state.blockers = state.blockers.filter((b) => b.startsWith(BLOCKED_TAG));
+    if (flags['--resolve-blockers']) {
+      state.blockers = from === 'BLOCKED' && target === 'BLOCKED' ? state.blockers.filter((b) => b.startsWith(BLOCKED_TAG)) : [];
+    }
     if (blocker !== undefined) state.blockers.push(to === 'BLOCKED' ? `${BLOCKED_TAG}${blocker}` : blocker);
     if (next !== undefined) state.next = next;
 

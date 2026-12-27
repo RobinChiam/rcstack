@@ -505,6 +505,62 @@ describe('transition', () => {
     assert.equal(shadowLog(f)[1], `state(widgets/main): EXECUTING -> BLOCKED (rev ${blocked.rev}, A0)`);
   });
 
+  /** Record blockers the way an older version could, with a user's text under the suspension label. */
+  const commitBlockers = (f, change) => {
+    const state = parseState(fs.readFileSync(stateFile(f), 'utf8'));
+    state.blockers = change(state.blockers);
+    fs.writeFileSync(stateFile(f), renderState(state));
+    git(f.runtime, 'commit', '-qam', 'recorded by an older version');
+  };
+
+  test('a user blocker cannot pass for a suspension marker, and one recorded earlier counts until it is resolved', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const log = shadowLog(f);
+    for (const args of [['--blocker', '[BLOCKED] unresolved regression'], ['--blocker', ' [BLOCKED]\u00a0unresolved regression'], ['--to', 'VERIFYING', '--blocker', '[BLOCKED] unresolved regression']]) {
+      const res = run(f, 'transition', '--expected-rev', String(rev), ...args);
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /USAGE: --blocker must not start with "\[BLOCKED\] "/);
+    }
+    assert.deepEqual(shadowLog(f), log);
+    // Text that only resembles the label is an ordinary blocker.
+    rev = ok(f, 'transition', '--expected-rev', String(rev), '--blocker', '[blocked] lower case').rev;
+    commitBlockers(f, () => ['[BLOCKED] unresolved regression']);
+    const head = commitFile(f.repo, 'x', 'x', 'work');
+    rev = move(f, 'VERIFYING', rev, ...auditArgs(writeReceipt(f, f.base, head, ['x'], { audit_blockers: 0, audit_majors: 0 }))).rev;
+    rev = move(f, 'AUDITING', rev).rev;
+    assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(rev)).stderr, /OPEN_BLOCKERS: 1 open blocker/);
+    // Also when an older version already let the task into review.
+    const review = move(f, 'AWAITING_REVIEW', rev, '--resolve-blockers');
+    assert.deepEqual(ok(f, 'show', '--json').blockers, []);
+    commitBlockers(f, () => ['[BLOCKED] unresolved regression']);
+    assert.match(run(f, 'transition', '--to', 'SHIPPED', '--expected-rev', String(review.rev)).stderr, /OPEN_BLOCKERS: 1 open blocker/);
+    rev = ok(f, 'transition', '--expected-rev', String(review.rev), '--resolve-blockers').rev;
+    assert.equal(move(f, 'SHIPPED', rev).phase, 'SHIPPED');
+  });
+
+  test('a suspension removes only its own marker on return', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const blockers = () => ok(f, 'show', '--json').blockers;
+    const step = (...args) => {
+      rev = ok(f, 'transition', '--expected-rev', String(rev), ...args).rev;
+      return blockers();
+    };
+    step('--blocker', 'real regression');
+    assert.deepEqual(step('--to', 'BLOCKED', '--blocker', '[BLOCKED] waiting'), ['real regression', '[BLOCKED] [BLOCKED] waiting'], 'the label is free text in a suspension reason');
+    step('--blocker', 'found while waiting');
+    assert.deepEqual(step('--to', 'EXECUTING'), ['real regression', 'found while waiting']);
+    step('--to', 'BLOCKED', '--blocker', 'waiting');
+    assert.deepEqual(step('--resolve-blockers'), ['[BLOCKED] waiting'], 'resolving blockers does not end the suspension');
+    // Two labels: one is a user blocker, and nothing says which, so neither is dropped silently.
+    commitBlockers(f, (all) => ['[BLOCKED] unresolved regression', ...all]);
+    assert.deepEqual(step('--resolve-blockers'), ['[BLOCKED] unresolved regression', '[BLOCKED] waiting']);
+    assert.deepEqual(step('--to', 'EXECUTING'), ['[BLOCKED] unresolved regression', '[BLOCKED] waiting']);
+    step('--to', 'BLOCKED', '--blocker', 'again');
+    assert.deepEqual(step('--to', 'EXECUTING', '--resolve-blockers'), []);
+  });
+
   test('admits a Work Receipt through the gate and derives achieved assurance from it', () => {
     const f = fixture();
     let rev = toExecuting(f);
