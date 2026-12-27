@@ -11,6 +11,7 @@ import { parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRA
 import { sameModel } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
+const CLI_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-cli.mjs');
 const VERIFY_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/verify.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rcstack-state-'));
 const FAKE_HOME = path.join(SANDBOX, 'home');
@@ -696,6 +697,44 @@ describe('transition', () => {
     git(f.repo, 'checkout', '-q', '-b', 'other');
     assert.match(run(f, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1', '--branch', 'main').stderr, /BRANCH_MISMATCH/);
     assert.match(run(f, 'show').stderr, /NO_STATE: no active task state for widgets\/other/);
+  });
+
+  /** `rcstack gate` in state mode, which finds the task through this script. */
+  function gate(f) {
+    const res = spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', f.repo, '--runtime-dir', f.runtime, '--json'], { encoding: 'utf8', env: ENV });
+    assert.ok(res.stdout, res.stderr);
+    return { exit: res.status, ...JSON.parse(res.stdout) };
+  }
+
+  test('no other ref can change which task the checked-out branch names', () => {
+    for (const branch of ['4.x', 'release/4.x']) {
+      const f = fixture(branch);
+      ok(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'security-critical', '--tier', '3', '--goal', 'g');
+      ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit');
+      const file = fs.readFileSync(stateFile(f), 'utf8');
+      const before = { show: ok(f, 'show', '--json'), reconcile: ok(f, 'reconcile'), gate: gate(f) };
+      assert.equal(before.gate.status, 'FAIL');
+      const refs = [`refs/tags/${branch}`, `refs/tags/heads/${branch}`, `refs/remotes/${branch}`, `refs/${branch}`, `refs/heads/heads/${branch}`];
+      for (const ref of refs) {
+        git(f.repo, 'update-ref', ref, 'HEAD');
+        assert.deepEqual({ show: ok(f, 'show', '--json'), reconcile: ok(f, 'reconcile'), gate: gate(f) }, before, `${branch} with ${ref}`);
+        const second = run(f, 'init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'second');
+        assert.match(second.stderr, /STATE_EXISTS/, `${branch} with ${ref}`);
+      }
+      assert.equal(fs.readFileSync(stateFile(f), 'utf8'), file);
+      assert.equal(ok(f, 'transition', '--expected-rev', '2', '--next', 'x').branch, branch);
+    }
+  });
+
+  test('a branch really named heads/<name> keeps its own task, and a HEAD outside refs/heads is not a branch', () => {
+    const f = fixture('x');
+    init(f);
+    git(f.repo, 'checkout', '-q', '-b', 'heads/x');
+    assert.match(run(f, 'show').stderr, /NO_STATE: no active task state for widgets\/heads\/x/);
+    assert.equal(init(f).branch, 'heads/x');
+    git(f.repo, 'update-ref', 'refs/other/x', 'HEAD');
+    fs.writeFileSync(path.join(f.repo, '.git', 'HEAD'), 'ref: refs/other/x\n');
+    assert.match(run(f, 'show').stderr, /DETACHED_HEAD/);
   });
 
   test('discards a write that a crashed writer never committed', () => {

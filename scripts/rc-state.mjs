@@ -205,8 +205,9 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   const name = nameOverride ?? (path.basename(common) === '.git' ? path.basename(path.dirname(common)) : path.basename(topDir));
   const head = runGit(topDir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (!head.ok) fail('NO_COMMITS', `${topDir} has no commits yet`);
-  const live = runGit(topDir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const liveBranch = live.ok ? live.stdout.trim() : null;
+  // The full ref, never git's --short form: that one changes when a tag or another ref shares the name.
+  const live = runGit(topDir, ['symbolic-ref', '--quiet', 'HEAD']);
+  const liveBranch = live.ok ? /^refs\/heads\/(.+)\n$/.exec(live.stdout)?.[1] ?? null : null;
   const branch = branchOverride ?? liveBranch;
   if (!branch) fail('DETACHED_HEAD', 'HEAD is detached; pass --branch <name>');
   for (const [label, value] of [['repository name', name], ['branch', branch]]) {
