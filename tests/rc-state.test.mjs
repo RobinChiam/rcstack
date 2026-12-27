@@ -561,6 +561,65 @@ describe('transition', () => {
     assert.deepEqual(step('--to', 'EXECUTING', '--resolve-blockers'), []);
   });
 
+  /** A task in review at A2, and the arguments that would admit another audited receipt for it. */
+  const toReview = (f) => {
+    let rev = toExecuting(f);
+    const head = commitFile(f.repo, 'x', 'x', 'work');
+    const evidence = (files = ['x']) => auditArgs(writeReceipt(f, f.base, git(f.repo, 'rev-parse', 'HEAD'), files, { audit_blockers: 0, audit_majors: 0 }));
+    rev = move(f, 'VERIFYING', rev, ...evidence()).rev;
+    rev = move(f, 'AUDITING', rev).rev;
+    return { rev: move(f, 'AWAITING_REVIEW', rev).rev, head, evidence };
+  };
+
+  test('a task suspended in review keeps the restrictions of review', () => {
+    const f = fixture();
+    const { rev: reviewed, evidence } = toReview(f);
+    const changes = [evidence(), ['--degraded-reason', 'no-reviewer'], ['--escalate-tier', '3']];
+    const refuse = (rev, ...args) => {
+      const log = shadowLog(f);
+      const res = run(f, 'transition', '--expected-rev', String(rev), ...args);
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, /ILLEGAL_TRANSITION: return to EXECUTING before changing review evidence/);
+      assert.deepEqual(shadowLog(f), log);
+    };
+    for (const change of changes) {
+      refuse(reviewed, ...change);
+      refuse(reviewed, '--to', 'BLOCKED', '--blocker', 'waiting', ...change);
+    }
+    const blocked = move(f, 'BLOCKED', reviewed, '--blocker', 'waiting').rev;
+    for (const change of changes) {
+      refuse(blocked, ...change);
+      refuse(blocked, '--to', 'AWAITING_REVIEW', ...change);
+    }
+    const noted = ok(f, 'transition', '--expected-rev', String(blocked), '--next', 'still waiting').rev;
+    const resumed = move(f, 'AWAITING_REVIEW', noted);
+    assert.equal(resumed.achieved_assurance, 'A2', 'an unchanged task resumes where it was');
+    assert.equal(move(f, 'SHIPPED', resumed.rev).phase, 'SHIPPED');
+  });
+
+  test('work changed during a review suspension goes back through EXECUTING, and only from there', () => {
+    const f = fixture();
+    const { rev: reviewed, evidence } = toReview(f);
+    let rev = move(f, 'BLOCKED', reviewed, '--blocker', 'waiting').rev;
+    commitFile(f.repo, 'y', 'y', 'changed while suspended');
+    assert.match(run(f, 'transition', '--to', 'AWAITING_REVIEW', '--expected-rev', String(rev)).stderr, /ASSURANCE_GAP: achieved A0/);
+    for (const to of ['VERIFYING', 'AUDITING', 'SHIPPED']) {
+      assert.match(run(f, 'transition', '--to', to, '--expected-rev', String(rev)).stderr, /BLOCKED returns only to AWAITING_REVIEW, the phase it left, or to EXECUTING/);
+    }
+    const back = move(f, 'EXECUTING', rev);
+    assert.deepEqual([back.achieved_assurance, back.verify_attempts], ['A0', 1]);
+    const shown = ok(f, 'show', '--json');
+    assert.deepEqual([shown.blocked_from, shown.blockers], [undefined, []]);
+    rev = move(f, 'VERIFYING', back.rev).rev;
+    // Suspended anywhere else, the task still returns only to that phase, with evidence as before.
+    rev = move(f, 'BLOCKED', rev, '--blocker', 'waiting').rev;
+    assert.match(run(f, 'transition', '--to', 'EXECUTING', '--expected-rev', String(rev)).stderr, /BLOCKED returns only to VERIFYING, the phase it left\n/);
+    rev = move(f, 'VERIFYING', rev, ...evidence(['x', 'y'])).rev;
+    rev = move(f, 'AUDITING', rev).rev;
+    const again = move(f, 'AWAITING_REVIEW', rev);
+    assert.deepEqual([again.achieved_assurance, again.verify_attempts], ['A2', 3], 'each visit to VERIFYING counts');
+  });
+
   test('admits a Work Receipt through the gate and derives achieved assurance from it', () => {
     const f = fixture();
     let rev = toExecuting(f);

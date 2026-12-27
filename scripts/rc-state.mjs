@@ -59,7 +59,8 @@ export const PHASES = Object.freeze([
  * TRIAGE -> RESEARCHING -> PLANNING -> EXECUTING <-> VERIFYING -> AUDITING -> AWAITING_REVIEW -> SHIPPED
  * AUDITING -> EXECUTING is the Blocker loop; AWAITING_REVIEW -> EXECUTING is the same loop when the
  * human raises the blocker. Any phase except SHIPPED may enter BLOCKED, which returns only to the
- * phase it left, so BLOCKED can never be used to skip a gate.
+ * phase it left, so BLOCKED can never be used to skip a gate. A task suspended in AWAITING_REVIEW
+ * stays under the rules of review: its evidence is fixed, and it may also go back to EXECUTING.
  */
 export const TRANSITIONS = Object.freeze({
   TRIAGE: ['RESEARCHING'],
@@ -1152,7 +1153,8 @@ function cmdTransition(flags) {
     const from = meta.phase;
     const target = to ?? from;
     if (from === 'SHIPPED') fail('ILLEGAL_TRANSITION', 'a SHIPPED task cannot be blocked or changed; close it');
-    if (from === 'AWAITING_REVIEW' && to !== 'EXECUTING' &&
+    const suspendedReview = from === 'BLOCKED' && meta.blocked_from === 'AWAITING_REVIEW';
+    if ((from === 'AWAITING_REVIEW' || suspendedReview) && to !== 'EXECUTING' &&
         (admission || degrading || flags['--escalate-tier'])) {
       fail('ILLEGAL_TRANSITION', 'return to EXECUTING before changing review evidence');
     }
@@ -1160,7 +1162,9 @@ function cmdTransition(flags) {
     if (to !== undefined) {
       if (to === from) fail('ILLEGAL_TRANSITION', `the state is already in ${from}; omit --to for an in-place update`);
       if (from === 'BLOCKED') {
-        if (to !== meta.blocked_from) fail('ILLEGAL_TRANSITION', `BLOCKED returns only to ${meta.blocked_from}, the phase it left`);
+        if (to !== meta.blocked_from && !(suspendedReview && to === 'EXECUTING')) {
+          fail('ILLEGAL_TRANSITION', `BLOCKED returns only to ${meta.blocked_from}, the phase it left${suspendedReview ? ', or to EXECUTING when the work has to change' : ''}`);
+        }
         delete meta.blocked_from;
         const tagged = state.blockers.filter((b) => b.startsWith(BLOCKED_TAG));
         if (tagged.length === 1) state.blockers = state.blockers.filter((b) => b !== tagged[0]);
