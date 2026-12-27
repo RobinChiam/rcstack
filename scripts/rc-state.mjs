@@ -184,6 +184,8 @@ function shadowGit(runtimeDir, args) {
     'user.email=rcstack@localhost',
     '-c',
     'core.excludesFile=/dev/null',
+    '-c',
+    'core.sharedRepository=umask',
     ...args,
   ]);
 }
@@ -259,8 +261,8 @@ function assertUsableRuntime(runtimeDir) {
 export function ensureRuntime(runtimeDir) {
   assertUsableRuntime(runtimeDir);
   if (!hasShadowRepo(runtimeDir)) {
-    fs.mkdirSync(runtimeDir, { recursive: true });
-    const init = runGit(runtimeDir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    const init = runGit(runtimeDir, ['-c', 'init.defaultBranch=main', '-c', 'core.sharedRepository=umask', 'init', '-q']);
     if (!init.ok) fail('RUNTIME_INIT_FAILED', `git init failed in ${runtimeDir}: ${init.stderr}`);
   }
   const top = runGit(runtimeDir, ['rev-parse', '--show-toplevel']);
@@ -271,6 +273,13 @@ export function ensureRuntime(runtimeDir) {
   if (remotes !== '') {
     fail('REMOTE_CONFIGURED', `the runtime shadow repository must stay local-only, but has remote(s): ${remotes.replace(/\n/g, ', ')}`);
   }
+}
+
+/** The mode of a runtime directory that was already there is the owner's choice, so it is only reported. */
+function reportOpenRuntime(runtimeDir) {
+  const mode = fs.statSync(runtimeDir).mode & 0o777;
+  if (process.platform === 'win32' || (mode & 0o077) === 0) return;
+  note(`the runtime directory ${runtimeDir} is open to other users of this machine (mode ${mode.toString(8).padStart(4, '0')}), so they may read task goals and receipts; to close it: ${printedCommand(`chmod 700 -- ${shellQuote(runtimeDir)}`)}`);
 }
 
 /** The one path a `git rev-parse` call printed, with any whitespace that belongs to the name. */
@@ -1422,6 +1431,7 @@ function cmdInit(flags) {
       if (err instanceof StateError) throw err;
       fail('COMMIT_FAILED', `${err.message}; the state was not created`);
     }
+    reportOpenRuntime(ctx.runtimeDir);
     console.log(JSON.stringify(summary('init', state, sha), null, 2));
     return 0;
   });
@@ -1601,6 +1611,7 @@ function cmdTransition(flags) {
 function cmdShow(flags) {
   const ctx = context(flags);
   const { state, text } = requireState(ctx);
+  reportOpenRuntime(ctx.runtimeDir);
   const stale = staleAudit(state.meta);
   if (stale) note(`${stale}; effective assurance is ${state.meta.achieved_assurance}`);
   if (flags['--json']) {
@@ -1805,6 +1816,8 @@ export function main(argv) {
     console.log(USAGE);
     return command === undefined ? 1 : 0;
   }
+  // Goals and receipts are private: whatever this process or its git creates is closed to group and others.
+  process.umask(0o077);
   try {
     if (!Object.hasOwn(COMMANDS, command)) fail('USAGE', `unknown command "${command}"`);
     return COMMANDS[command].run(parseFlags(command, rest));

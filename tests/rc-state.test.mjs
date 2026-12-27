@@ -166,6 +166,54 @@ describe('init', () => {
     for (const heading of ['## Active Goal', '## Admitted Receipts', '## Next Step', '## Open Blockers']) assert.ok(body.includes(heading), heading);
   });
 
+  /** Run through a shell that sets `umask` first. */
+  function runWithUmask(umask, f, args, env = ENV) {
+    return spawnSync('bash', ['-c', `umask ${umask} && exec "$@"`, 'bash', process.execPath, SCRIPT, args[0], '--repo', f.repo, '--runtime-dir', f.runtime, ...args.slice(1)], { encoding: 'utf8', env });
+  }
+  /** Everything below and including `dir` that group or others can use in any way. */
+  function openPaths(dir) {
+    const all = [dir, ...fs.readdirSync(dir, { recursive: true }).map((name) => path.join(dir, name))];
+    return all.filter((file) => (fs.lstatSync(file).mode & 0o077) !== 0);
+  }
+  const TASK = ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'private goal'];
+  const POSIX_ONLY = { skip: process.platform === 'win32' && 'no POSIX modes' };
+
+  test('the runtime it creates is closed to group and others whatever the umask is', POSIX_ONLY, () => {
+    for (const umask of ['022', '000', '077', '0777']) {
+      const f = fixture();
+      f.runtime = path.join(path.dirname(f.repo), 'deep', 'runtime');
+      // A machine-wide setting that asks git to share its repositories does not reach this one.
+      const env = { ...ENV, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.sharedRepository', GIT_CONFIG_VALUE_0: 'world' };
+      for (const args of [TASK, ['transition', '--expected-rev', '1', '--blocker', 'private blocker'], ['show'], ['transition', '--expected-rev', '2', '--to', 'RESEARCHING']]) {
+        const res = runWithUmask(umask, f, args, env);
+        assert.deepEqual([res.status, res.stderr], [0, ''], `umask ${umask}: ${args[0]}`);
+      }
+      assert.deepEqual(openPaths(path.dirname(f.runtime)), [], `umask ${umask}`);
+      const mode = (file) => fs.statSync(path.join(f.runtime, file)).mode & 0o777;
+      assert.deepEqual(['', '.git', '.git/objects', 'state', path.dirname(stateRel(f))].map(mode), Array(5).fill(0o700));
+      assert.deepEqual([stateRel(f), '.git/config', '.git/index', '.git/HEAD'].map(mode), Array(4).fill(0o600));
+    }
+  });
+
+  test('a runtime directory that already exists keeps its mode and is reported, and only new parts are closed', POSIX_ONLY, () => {
+    const f = fixture();
+    fs.mkdirSync(f.runtime);
+    fs.chmodSync(f.runtime, 0o755);
+    fs.writeFileSync(path.join(f.runtime, 'telemetry.jsonl'), '');
+    fs.chmodSync(path.join(f.runtime, 'telemetry.jsonl'), 0o644);
+    const said = /^rc-state: note: the runtime directory .*runtime is open to other users of this machine \(mode 0755\).*chmod 700 -- '.*runtime'\n$/;
+    const created = runWithUmask('022', f, TASK);
+    assert.equal(created.status, 0, created.stderr);
+    assert.match(created.stderr, said);
+    const shown = run(f, 'show', '--json');
+    assert.match(shown.stderr, said);
+    assert.equal(shown.json.goal, 'private goal', 'stdout stays plain JSON');
+    assert.equal(fs.statSync(f.runtime).mode & 0o777, 0o755);
+    assert.deepEqual(openPaths(f.runtime), [f.runtime, path.join(f.runtime, 'telemetry.jsonl')]);
+    fs.chmodSync(f.runtime, 0o700);
+    assert.equal(run(f, 'show').stderr, '');
+  });
+
   test('never writes into the target repository or the real home', () => {
     const f = fixture();
     init(f);
