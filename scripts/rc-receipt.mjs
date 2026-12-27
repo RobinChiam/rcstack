@@ -308,6 +308,38 @@ function validateModelIdentity(raw, label = 'contributor') {
   return value;
 }
 
+// A UUID in any spelling, a bounded hexadecimal ID such as a hash or a shortened UUID, and a long mixed ID.
+const OPAQUE_ID = new RegExp([
+  '[0-9a-f]{8}(?:[\\s._:-]?[0-9a-f]{4}){3}[\\s._:-]?[0-9a-f]{12,}',
+  '(?<![0-9a-z])(?=[a-f]*\\d)(?=\\d*[a-f])[0-9a-f]{8,}(?:[-_:][0-9a-f]{4,})*(?![0-9a-z])',
+  '(?<![0-9a-z])(?=\\d+[a-z])[0-9a-z]{20,}(?![0-9a-z])',
+].join('|'), 'i');
+const PLACEHOLDER_WORDS = new Set([...AMBIGUOUS_IDENTITIES, 'nil', 'tba', 'unk']);
+const PLACEHOLDER_STEM = /^(?:unknown|undefined|unspecified|unidentified|undisclosed|unnamed|anonymous|redacted|placeholder)/;
+const ROLE_WORDS = new Set([
+  'model', 'llm', 'ai', 'bot', 'agent', 'assistant', 'reviewer', 'auditor', 'author', 'contributor', 'builder', 'writer', 'user',
+  'name', 'identity', 'id', 'session', 'provider', 'vendor', 'harness', 'family', 'version', 'ver', 'effort',
+]);
+
+/**
+ * Why a well-formed label is no evidence of a model, or null (DEC-142). An identifier is refused even
+ * beside a name: its digits read as a version, and records must not store connection IDs. A placeholder
+ * needs a real name beside it, because a number after "unknown" is not a version.
+ * Applied at admission only, so task state written before this rule stays readable.
+ */
+function modelNameError(value, label) {
+  if (OPAQUE_ID.test(value)) {
+    return `${label} identity contains an opaque identifier; name the model and its version only`;
+  }
+  const { words } = wordsAndVersion(contributorTokens(value.replace(/(?<![a-z])n[\s./_-]?a(?![a-z])/gi, ' na ')));
+  const isPlaceholder = (w) => PLACEHOLDER_WORDS.has(w) || PLACEHOLDER_STEM.test(w);
+  if (!words.some(isPlaceholder)) return null;
+  const isName = (w) => MAKER_FAMILY.get(w) === w || !(isPlaceholder(w) || ROLE_WORDS.has(w) ||
+    PROVIDER_WORDS.has(w) || GENERIC_WORDS.has(w) || EFFORT_MARKERS.has(w));
+  if (words.some(isName)) return null;
+  return `${label} identity "${value}" is a numbered placeholder, not a versioned model name`;
+}
+
 /**
  * Validate a list of contributor model identities. Allows an empty list (for unaudited runs);
  * throws on non-arrays, malformed/ambiguous identities, or duplicates under sameContributor.
@@ -1008,6 +1040,8 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
   let auditEvidenceFailed = false;
   try {
     validatedContributors = validateContributors(contributors);
+    const unnamed = validatedContributors.map((c) => modelNameError(c, 'contributor')).find(Boolean);
+    if (unnamed) throw new Error(unnamed);
     result.contributors = validatedContributors;
   } catch (err) {
     auditEvidenceFailed = true;
@@ -1077,6 +1111,11 @@ export function evaluateReceipt({ receiptText, repo, allowedPaths = null, auditP
     }
 
     if (auditData !== null) {
+      const unnamed = [
+        ...(auditData.contributors ?? []).map((c) => modelNameError(c, 'audit contributor')),
+        auditData.reviewer === null ? null : modelNameError(auditData.reviewer, 'reviewer'),
+      ];
+      auditErrors.push(...new Set(unnamed.filter(Boolean)));
       if (validatedContributors !== null && validatedContributors.length > 0) {
         if (auditData.reviewer !== null) {
           for (const c of validatedContributors) {

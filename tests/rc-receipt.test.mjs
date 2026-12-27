@@ -1459,6 +1459,88 @@ describe('audit evidence trust boundary and hardened checks', () => {
     rejects(run('Violet 04'), /reviewer != builder/);
   });
 
+  test('an opaque identifier or a numbered placeholder is no reviewer or author evidence', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const run = (reviewer, contributor = 'Violet 4', audited = contributor) => gate(f, recOverrides, null, {
+      auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: [audited], reviewer })), contributors: [contributor],
+    });
+    const uuid = '3f2b8c1e-9d4a-4c7b-8e21-a1b2c3d4e5f6';
+    const opaque = [
+      uuid, uuid.toUpperCase(), uuid.replaceAll('-', ''), uuid.replaceAll('-', '_'), uuid.replaceAll('-', ' '), `openai/${uuid}`,
+      `urn:uuid:${uuid}`, `session-2:${uuid}`, `conn${uuid}`, `agent 7 (${uuid})`, uuid.slice(0, 23),
+      `Violet ${uuid}`, `Nova 7 (session ${uuid})`, `${uuid} Violet 4`, 'nova-7-abcdef12',
+      '9f1c2ab77d0e4c1f8a3b5d6e7f8091a2b3c4d5e6', '9f1c2ab7', 'azure/9f1c2ab7', '01arz3ndektsv4rrffq69g5fav', 'req_011CaBcDeFgHiJkLmNoPq',
+    ];
+    const numbered = [
+      'unknown 2', 'unknown2', 'Unknown-3-high', 'unknown high 2', 'openai/unknown-2', 'unknown model 2', 'Unknown Reviewer 1',
+      'UnknownModel 2', 'unknown (v2)', 'unknown mini 4', 'N/A 1', 'n.a. 1', 'TBD 1', 'todo-1', 'none 0', 'null 1', 'anonymous reviewer 3',
+      'redacted 4.5', 'default 1', 'auto 2', 'self 1', 'undefined 1', 'placeholder 1',
+    ];
+    for (const name of [...opaque, ...numbered]) {
+      const reason = opaque.includes(name) ? 'identity contains an opaque identifier' : 'identity ".*" is a numbered placeholder, not a versioned model name';
+      const asReviewer = run(name);
+      rejects(asReviewer, new RegExp(`audit_evidence: reviewer ${reason}`));
+      if (opaque.includes(name)) assert.doesNotMatch(asReviewer.reasons.filter((m) => /opaque/.test(m)).join('\n'), /abcdef12|[0-9a-f]{8}|011C|01arz/i, 'that reason never repeats the identifier');
+      const asAuthor = run('Nova 7', name);
+      rejects(asAuthor, new RegExp(`audit_evidence: contributor ${reason}`));
+      assert.deepEqual(asAuthor.contributors, []);
+      rejects(run('Nova 7', 'Violet 4', name), new RegExp(`audit_evidence: audit contributor ${reason}`));
+      const unaudited = gate(f, {}, null, { contributors: [name] });
+      rejects(unaudited, new RegExp(`audit_evidence: contributor ${reason}`));
+    }
+  });
+
+  test('versioned names stay valid beside date stamps, providers, placeholders and ordinary words', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const shipped = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml'), 'utf8');
+    const bound = [...new Set([...shipped.matchAll(/^ {4}model: "([^"]+)"$/gm)].map((m) => m[1]))];
+    assert.ok(bound.length >= 8);
+    for (const name of [
+      ...bound, 'o3', 'openai/o3', 'gpt62sol', 'Codex 5', 'unknown Codex 5', 'reviewer 1', 'Reader 2',
+      'independent 1', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'vertex/claude-sonnet-4-5@20250929', 'Llama 3 70B',
+      'arn:aws:bedrock:us-east-1:123456789012:nova-7', 'Nova 7 (unknown effort)', 'Auto Violet 7', 'ada-002', 'DeepSeek 4 Coder',
+    ]) {
+      const result = gate(f, recOverrides, null, {
+        auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: ['Zinnia 99'], reviewer: name })), contributors: ['Zinnia 99'],
+      });
+      assert.equal(result.assurance, 'A3', `${name}: ${result.reasons.join('\n')}`);
+      assert.equal(result.audit.reviewer, name);
+      assert.equal(gate(f, {}, null, { contributors: [name] }).assurance, 'A1', name);
+    }
+  });
+
+  test('task history that already holds such a label can still be read, but earns no new credit', () => {
+    const f = makeRepo();
+    const dir = fs.mkdtempSync(path.join(SANDBOX, 'state-'));
+    const runtime = path.join(dir, 'runtime');
+    const claim = path.join(dir, 'receipt.json');
+    fs.writeFileSync(claim, JSON.stringify(receipt(f.base, f.head, { checks_passed: ['mechanical', 'behavioral'], audit_blockers: 0, audit_majors: 0 })));
+    const state = (...args) => spawnSync(process.execPath, [path.resolve(path.dirname(SCRIPT), 'rc-state.mjs'), ...args,
+      '--repo', f.repo, '--runtime-dir', runtime], { encoding: 'utf8' });
+    const admit = (rev, reviewer) => state('transition', '--expected-rev', String(rev), '--admit-receipt', claim,
+      '--audit', writeAudit(auditRecord(f.base, f.head, { reviewer }), dir), '--contributor', 'Claude Opus 5.5');
+    assert.equal(state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--base-sha', f.base, '--goal', 'gate').status, 0);
+    assert.equal(admit(1, 'Nova 7').status, 0);
+    // Rewrite the committed state as an earlier release could have left it.
+    const rel = git(runtime, 'ls-files', 'state');
+    const file = path.join(runtime, rel);
+    const bytes = fs.readFileSync(file, 'utf8').replaceAll('Nova 7', 'unknown 2');
+    assert.match(bytes, /unknown 2/);
+    fs.writeFileSync(file, bytes);
+    git(runtime, 'commit', '-qam', 'legacy label');
+    const before = git(runtime, 'rev-parse', 'HEAD');
+    const shown = state('show', '--json');
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal(JSON.parse(shown.stdout).audit.reviewer, 'unknown 2');
+    const refused = admit(2, 'unknown 2');
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stderr, /RECEIPT_REJECTED[\s\S]*reviewer identity "unknown 2" is a numbered placeholder/);
+    assert.equal(git(runtime, 'rev-parse', 'HEAD'), before);
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+  });
+
   test('rejects a reviewer that is a contributor under another provider or harness label', () => {
     const f = makeRepo();
     const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
