@@ -46,6 +46,10 @@ function spawnSync(file, args, options = {}) {
   return spawnChild(file, args, { ...options, env });
 }
 
+// The limit of a child that must not wait on a named pipe. A blocked child never finishes, so it fails at any
+// limit; a long one only keeps an ordinary call on a busy machine from being taken for a blocked one.
+const BLOCKED_MS = 60000;
+
 function gitEnv() {
   const { RCSTACK_HOME: _inherited, ...inherited } = process.env;
   return {
@@ -2690,7 +2694,7 @@ test('stats file inspection distinguishes a missing log from a broken path and a
   const { file, home, runtime, write, event, run } = statsFixture();
   const inspect = (dir) => spawnSync(process.execPath, [
     path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', dir, '--json',
-  ], { env: { ...gitEnv(), HOME: home }, cwd: home, timeout: 5000, encoding: 'utf8' });
+  ], { env: { ...gitEnv(), HOME: home }, cwd: home, timeout: BLOCKED_MS, encoding: 'utf8' });
   const absent = run();
   assert.equal(absent.status, 0, absent.stderr);
   assert.equal(JSON.parse(absent.stdout).total_runs, 0);
@@ -2843,7 +2847,7 @@ test('routing input types cannot hang the structured CLI on a named pipe', () =>
   const { home, rc, profiles, profile, playbooks } = projectionFixture();
   const invoke = (...args) => spawnSync(process.execPath,
     [path.join(ROOT, 'scripts/rc-cli.mjs'), ...args, '--json'], {
-      cwd: home, env: { ...gitEnv(), HOME: home }, encoding: 'utf8', timeout: 3000,
+      cwd: home, env: { ...gitEnv(), HOME: home }, encoding: 'utf8', timeout: BLOCKED_MS,
     });
   const local = path.join(rc, 'profiles', 'rcstack-main.yaml');
   fs.mkdirSync(path.dirname(local), { recursive: true });
@@ -2877,7 +2881,7 @@ test('statistics schema inspection refuses a pipe without blocking or changing t
   const normal = () => fs.copyFileSync(path.join(ROOT, 'contracts', 'telemetry-event.schema.json'), schema);
   const read = () => spawnSync(process.execPath, [path.join(copy, 'scripts/rc-cli.mjs'),
     'stats', '--runtime-dir', runtime, '--json'], {
-    env: { ...gitEnv(), HOME: home }, cwd: home, encoding: 'utf8', timeout: 3000,
+    env: { ...gitEnv(), HOME: home }, cwd: home, encoding: 'utf8', timeout: BLOCKED_MS,
   });
   normal();
   for (const rows of [[], [event()]]) {
