@@ -1462,6 +1462,17 @@ export function checkSpecsTree(dirArg, label = 'specs', { ignored = new Set() } 
   return errors;
 }
 
+/** What follows `field:` on each line that starts with it, behind an optional list marker and emphasis. */
+function fieldValues(body, field) {
+  return [...body.matchAll(new RegExp(`^[ \\t]*(?:[-*+][ \\t]+)?[*_]{0,3}${field}:(.*)$`, 'gm'))].map((m) => m[1]);
+}
+
+/** Whether `field` is present and has text on its own line everywhere: markup, punctuation and comments are not text. */
+function hasFieldValue(body, field) {
+  const values = fieldValues(body, field);
+  return values.length > 0 && values.every((value) => /[\p{L}\p{N}]/u.test(value.replace(/<!--.*?(?:-->|$)/g, '')));
+}
+
 function checkDecisions(text) {
   const errors = [];
   const heads = [...text.matchAll(/^## (DEC-\d{3})\b.*$/gm)];
@@ -1473,9 +1484,9 @@ function checkDecisions(text) {
     seen.add(id);
     const body = text.slice(head.index, heads[i + 1]?.index ?? text.length);
     for (const field of ['Date', 'Status', 'Decision', 'Rejected Alternative', 'Guardrail']) {
-      if (!new RegExp(`${field}:\\*{0,2}[ \\t]*\\S`).test(body)) errors.push(`${id} is missing "${field}:"`);
+      if (!hasFieldValue(body, field)) errors.push(`${id} is missing "${field}:"`);
     }
-    if (!/Date:\*{0,2}[ \t]*\d{4}-\d{2}-\d{2}\b/.test(body)) errors.push(`${id} needs a YYYY-MM-DD date`);
+    if (!fieldValues(body, 'Date').some((value) => /^[\s*_]*\d{4}-\d{2}-\d{2}\b/.test(value))) errors.push(`${id} needs a YYYY-MM-DD date`);
   });
   return errors;
 }

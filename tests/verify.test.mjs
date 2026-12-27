@@ -1338,6 +1338,32 @@ describe('repository validation', () => {
     expectFailure((root) => fs.writeFileSync(path.join(root, 'docs/decisions.md'), '# Decisions\n'), /no "## DEC-NNN" entry found/, 1);
   });
 
+  test('fails on a decisions field whose value is only markup, punctuation or a comment', () => {
+    const root = copyRepo();
+    const file = path.join(root, 'docs/decisions.md');
+    const fields = { Date: '2026-12-27', Status: 'Accepted', Decision: 'Do it.', 'Rejected Alternative': 'Not doing it.', Guardrail: 'A test.' };
+    const entry = (changed = {}, label = (f) => `- **${f}:**`) => `# Decisions\n\n## DEC-001 \u2014 Title\n\n${Object.entries({ ...fields, ...changed }).map(([f, v]) => `${label(f)}${v === '' ? '' : ` ${v}`}`).join('\n')}\n`;
+    const errors = (text) => {
+      fs.writeFileSync(file, text);
+      return failures(root, 1);
+    };
+    for (const label of [(f) => `- **${f}:**`, (f) => `${f}:`, (f) => `**${f}:**`, (f) => `* *${f}:*`, (f) => `  - ${f}:`]) {
+      assert.equal(errors(entry({}, label)), '', `${label('Date')} is a supported label`);
+      for (const field of Object.keys(fields)) {
+        for (const value of ['', '  \t', '**', '\u2014', '...', '<!-- later -->', '\u00a0\u200b']) {
+          assert.match(errors(entry({ [field]: value }, label)), new RegExp(`DEC-001 is missing "${field}:"`), `${label(field)} ${JSON.stringify(value)}`);
+        }
+      }
+    }
+    // A value may be short, start with markup or be in any script; the next field is never read as the value.
+    for (const value of ['x', '`rc-state.mjs`', '**No.**', '\u4e0d\u8981']) assert.equal(errors(entry({ Decision: value })), '', value);
+    // A mention of the label inside another field is not the field.
+    assert.match(errors(entry({ Decision: 'Keep the Guardrail: line.', Guardrail: '' })), /DEC-001 is missing "Guardrail:"/);
+    assert.match(errors(entry().replace('- **Guardrail:** A test.\n', '').replace('Do it.', 'Keep the Guardrail: line.')), /DEC-001 is missing "Guardrail:"/);
+    assert.match(errors(entry({ Date: 'soon, by 2026-12-27' })), /DEC-001 needs a YYYY-MM-DD date/);
+    assert.match(errors(`${entry()}\n${entry().slice(entry().indexOf('## DEC'))}`), /DEC-001 is defined twice/);
+  });
+
   /** Run `check` with `rel` at `mode`, restoring the old permissions afterwards. */
   function withMode(root, rel, mode, check) {
     const target = path.join(root, rel);
