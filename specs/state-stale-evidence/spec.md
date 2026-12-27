@@ -35,8 +35,12 @@ whole original record) and `refused_contributors`. Then:
 
 `show` and `reconcile` report this in JSON and on stderr and write nothing. The next successful
 transition stores the field. Every other defect stays corrupt: broken JSON, an audit or `stale_evidence`
-with missing, extra or invalid fields, another range, authors the task does not have, a degraded task with
-an audit, and credit without one.
+with missing, extra or invalid fields, another range, a degraded task with an audit, and credit without one.
+
+The authors of the audit must be those of the task, one by one. This is settled before any name is judged,
+by the equality of DEC-057, never by the broader overlap check. That equality decides nothing about a
+character outside ASCII. The plain part of two names is therefore compared by it, and their other letters
+and digits must be the same. A missing or extra author, or a repeated one in place of another, is corrupt.
 
 ## Non-Overlapping File Slices
 
@@ -48,6 +52,7 @@ an audit, and credit without one.
 
 - An adverse audit vanishes together with its refused reviewer. It is set aside open, so it holds.
 - A damaged record passes as an old one. Its shape, range and authors are checked before its names.
+- A foreign author hides behind a repeated or an accented one. Every author needs a partner of its own.
 - One refused name shuts out every reviewer. It is never handed to the identity rules as it is.
 - The allowance leaks into new records. It applies only to text read from history; candidates are strict.
 - A refused author returns as the reviewer. The names stay on record, also after a fresh audit.

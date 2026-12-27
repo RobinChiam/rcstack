@@ -523,12 +523,34 @@ function isWholeAudit(a) {
     (a.verdict === 'APPROVE' ? a.audit_blockers === 0 : a.audit_blockers + a.audit_majors > 0);
 }
 
-/** Whether the stored audit belongs to this task, by everything that no identity rule can change. */
+/**
+ * The equality of DEC-057 for names in a record. It decides nothing about a character outside ASCII, so
+ * the plain part is compared by that rule, and the other letters and digits must be the same.
+ */
+function sameRecordedName(a, b) {
+  const plain = (name) => name.normalize('NFC').replace(/[^\x20-\x7e]/g, ' ');
+  const foreign = (name) => name.normalize('NFC').toLowerCase().replace(/[\x00-\x7f\p{P}\p{Z}\p{C}]/gu, '');
+  return a === b || (foreign(a) === foreign(b) && sameContributor(plain(a), plain(b)));
+}
+
+/** Whether every name in one list has its own partner in the other. A name may equal several, so partners can be reassigned. */
+function pairOff(left, right) {
+  const partner = new Map();
+  const place = (i, tried) => right.some((name, j) => {
+    if (tried.has(j) || !sameRecordedName(left[i], name)) return false;
+    tried.add(j);
+    if (partner.has(j) && !place(partner.get(j), tried)) return false;
+    partner.set(j, i);
+    return true;
+  });
+  return left.length === right.length && left.every((_, i) => place(i, new Set()));
+}
+
+/** Whether the stored audit belongs to this task. That is settled before any name in it is judged. */
 function auditFitsTask(m) {
   const a = m.audit;
   return isWholeAudit(a) && !m.degraded_single_harness && a.base_sha === m.base_sha && a.head_sha === m.head_sha &&
-    a.contributors.length === m.contributors.length &&
-    m.contributors.every((c) => a.contributors.some((x) => c === x || sameContributor(c, x) || contributorConflict(c, x)));
+    pairOff(m.contributors, a.contributors);
 }
 
 /** Why the identity rules do not accept the names in the stored audit, or null when they do. */
@@ -667,7 +689,7 @@ function refusedNameMatches(name, reviewer) {
     (a.words.length > 0 && readsAs(a.words.join(''), b.words.join('')));
   const sameVersion = starts(a.version, b.version) || starts(b.version, a.version) || readsAs(a.version.join(''), b.version.join(''));
   if (sameWords && sameVersion) return true;
-  const spelled = [...a.words.map((word) => b.words.find((other) => readsAs(word, other)) ?? word),
+  const spelled = [...a.words.map((word) => b.words.find((other) => readsAs(word, other)) ?? [...word].map((c) => LOOKALIKES.get(c)?.[0] ?? c).join('')),
     a.version.map((part, i) => (b.version[i] !== undefined && readsAs(part, b.version[i]) ? b.version[i] : part)).join('.')].join(' ');
   return /^[ -~]*$/.test(spelled) && /[a-z].*\d/.test(spelled) && contributorConflict(spelled, reviewer);
 }

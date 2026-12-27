@@ -9,6 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureRuntime, main, parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
 import { sameModel } from '../scripts/verify.mjs';
+import { contributorConflict } from '../scripts/rc-receipt.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
 const CLI_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-cli.mjs');
@@ -4570,6 +4571,72 @@ describe('deterministic v2 enforcement', () => {
       assert.match(run(g.f, ...command).stderr, /^rc-state: CORRUPT_STATE: /, command[0]);
     }
     assert.equal(ok(g.f, 'close', '--expected-rev', String(g.rev), '--abandon').unreadable, true);
+  });
+
+  test('the authors of a stored audit must be those of the task one by one, before any name is judged', () => {
+    const { f, receipt, rev } = audited('AUDITING');
+    const good = fs.readFileSync(stateFile(f), 'utf8');
+    const load = (task, audit) => {
+      const state = parseState(good);
+      state.meta.contributors = task;
+      state.meta.audit.contributors = audit;
+      state.meta.audit.reviewer = 'reviewer 1';
+      return parseState(renderState(state), { stored: true }).meta;
+    };
+    for (const [task, audit] of [
+      [['Alphe 6.2'], ['\u65e5\u672c\u8a9e 99']],
+      [['Alph\u00e9 5.5'], ['Totally Foreign 9']],
+      [['Alphe 6.2', 'Alphe 6.2'], ['Alphe 6.2', 'Foreign 9']],
+      [['Alphe 6.2', 'Foreign 9'], ['Alphe 6.2', 'Alphe 6.2']],
+      [['Alphe 6.2', 'Foreign 9'], ['Alphe 6.2', 'alphe-6.2 high']],
+      [['Alphe 6.2'], ['Alphe 6.2.1']],
+      [['Alphe 6.2'], ['Alphe 6.2', 'Gamma 7']],
+      [['Alphe 6.2', 'Gamma 7'], ['Gamma 7']],
+      [['Alph\u00e9 5.5'], ['Alphe 5.5']],
+      [['Alph\u00e9 5.5'], ['Alph\u00fc 5.5']],
+      [['\u65e5\u672c 9'], ['\u4e2d\u56fd 9']],
+      [['Alph\u00e9 5.5', 'Alph\u00e9 5.5'], ['Alph\u00e9 5.5', '\u65e5\u672c 9']],
+    ]) assert.throws(() => load(task, audit), (err) => err.code === 'CORRUPT_STATE', JSON.stringify([task, audit]));
+
+    // The same authors in another order or spelling belong together, whatever the rules say about the names.
+    for (const [task, audit] of [
+      [['Alphe 6.2', 'Gamma 7'], ['gamma-7 high', 'ALPHE 6.2']],
+      [['Alph\u00e9 5.5'], ['ALPH\u00c9-5.5 high']],
+      [['Alph\u00e9 5.5', 'Gamma 7'], ['Gamma 7', 'Alphe\u0301 5.5']],
+      // The first name equals both of the others, the second only one.
+      [['Zeta Alphe 5', 'acme Zeta Alphe 5'], ['acme Zeta Alphe 5', 'Zeta Alphe 5']],
+      [['Zeta Alphe 5', 'acme Zeta Alphe 5', 'corp Zeta Alphe 5'], ['corp Zeta Alphe 5', 'acme Zeta Alphe 5', 'Zeta Alphe 5']],
+    ]) assert.ok(['A1', 'A2'].includes(load(task, audit).achieved_assurance), JSON.stringify([task, audit]));
+
+    // A whole record with an accented author and a reviewer that is refused now is set aside as before.
+    recorded(f, (m) => {
+      m.contributors = ['Alph\u00e9 5.5'];
+      Object.assign(m.audit, { contributors: ['alph\u00e9-5.5 high'], reviewer: 'Alph\u00e9 5.5 low' });
+    });
+    const shown = run(f, 'show', '--json');
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.deepEqual([shown.json.achieved_assurance, shown.json.stale_evidence.open, shown.json.stale_evidence.audit.contributors], ['A1', true, ['alph\u00e9-5.5 high']]);
+    assert.match(shown.stderr, /stored audit by Alph\u00e9 5\.5 low no longer counts/);
+    assert.equal(run(f, 'transition', '--expected-rev', String(rev), '--next', 'x').status, 0);
+    const fresh = run(f, 'transition', '--expected-rev', String(rev + 1), ...auditArgs(receipt, shown.json.contributors.length ? shown.json.contributors : ['Gamma 7']));
+    assert.equal(fresh.json?.achieved_assurance, 'A2', fresh.stderr);
+
+    // Through the command line, a foreign author is corrupt, and abandoning is the way out.
+    const g = audited('AUDITING');
+    recorded(g.f, (m) => { m.audit.contributors = ['\u65e5\u672c\u8a9e 99']; });
+    assert.match(run(g.f, 'show').stderr, /^rc-state: CORRUPT_STATE: /);
+    assert.equal(ok(g.f, 'close', '--expected-rev', String(g.rev), '--abandon').unreadable, true);
+  });
+
+  test('a look-alike letter in the provider of a refused name does not avoid the ordinary overlap check', () => {
+    const { f, receipt, rev } = audited('AUDITING');
+    recorded(f, (m) => {
+      m.stale_evidence = { open: false, reason: 'refused', achieved_assurance: 'A1', audit: null, refused_contributors: ['b\u0435drock/Alphe 5.5'] };
+    });
+    // Whether two providers of one model overlap is up to the receipt script; the spelling must not matter.
+    const overlap = contributorConflict('bedrock/Alphe 5.5', 'vertex/Alphe 5.5');
+    const res = run(f, 'transition', '--expected-rev', String(rev), ...auditArgs(receipt, ['builder 1'], { reviewer: 'vertex/Alphe 5.5' }));
+    assert.equal(/REVIEWER_CONFLICT/.test(res.stderr), overlap, res.stderr);
   });
 
   test('a refused author name blocks its look-alikes as reviewers, and no unrelated reviewer', () => {
