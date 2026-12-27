@@ -32,8 +32,11 @@ invariants:
   allow_self_review_on_fallback: false
 tier3_path_patterns:
   - "auth/**"
+  - "**/auth/**"
   - "sandbox/**"
+  - "**/sandbox/**"
   - "infra/**"
+  - "**/infra/**"
   - "**/Dockerfile*"
   - "adapters/install.sh"
   - "scripts/verify.mjs"

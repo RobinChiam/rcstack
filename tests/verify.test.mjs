@@ -420,6 +420,25 @@ describe('globToRegExp', () => {
     assert.equal(res.signal, null, 'the match was still running after 60 seconds');
     assert.equal(res.stdout, 'done\n', res.stderr);
   });
+  const tier3Patterns = () => parseYaml(fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8')).tier3_path_patterns;
+  test('the shipped Tier 3 patterns match a protected directory at any depth', () => {
+    const matched = (file) => tier3Patterns().some((glob) => globToRegExp(glob).test(file));
+    for (const dir of ['auth', 'sandbox', 'infra']) {
+      for (const file of [`${dir}/x.ts`, `${dir}/deep/er/x.ts`, `services/${dir}/x.ts`, `services/api/${dir}/x.ts`, `a/b/c/${dir}/deep/x`, `.hidden/${dir}/.env`]) {
+        assert.equal(matched(file), true, file);
+      }
+    }
+    for (const file of ['Dockerfile', 'services/api/Dockerfile.prod', 'adapters/install.sh', 'scripts/verify.mjs', 'scripts/rc-receipt.mjs', 'scripts/rc-state.mjs', 'profiles/schema.json']) {
+      assert.equal(matched(file), true, file);
+    }
+  });
+  test('the shipped Tier 3 patterns match whole directory names only', () => {
+    const matched = (file) => tier3Patterns().filter((glob) => globToRegExp(glob).test(file));
+    for (const file of [
+      'docs/authentication-guide.md', 'src/author/x.ts', 'src/oauth/x.ts', 'src/auth.ts', 'src/auth', 'src/auth-helpers/x.ts',
+      'src/sandboxes/x.ts', 'lib/my-sandbox/x.ts', 'src/infrared/x.ts', 'src/infrastructure.md', 'db/billing-ledger.mjs', 'services/adapters/install.sh',
+    ]) assert.deepEqual(matched(file), [], file);
+  });
   test('rejects absolute, empty, traversing and whitespace globs', () => {
     for (const bad of ['', '/etc/passwd', 'a/../b', 'a//b', 'a b', 'a\\b', 'src/']) {
       assert.throws(() => globToRegExp(bad), /invalid glob/);
