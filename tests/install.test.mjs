@@ -87,12 +87,13 @@ function install(home, args = [], { script = path.join(ROOT, 'adapters/install.s
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, out: `${res.stdout}\n${res.stderr}` };
 }
 
-/** Environment whose `cp` runs a shell snippet once, on the first copy an install makes into staging. */
-function shimDuringStaging(snippet) {
+/** Environment whose `cp` runs a shell snippet once, on the first copy an install makes into staging.
+ *  Name another command to run it later: `date` is first called after the swap, for the metadata. */
+function shimDuringStaging(snippet, command = 'cp') {
   const bin = freshDir('shim');
-  const real = spawnSync('bash', ['-c', 'command -v cp'], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
+  const real = spawnSync('bash', ['-c', `command -v ${command}`], { encoding: 'utf8', env: gitEnv() }).stdout.trim();
   const once = path.join(bin, 'done');
-  fs.writeFileSync(path.join(bin, 'cp'), `#!/usr/bin/env bash
+  fs.writeFileSync(path.join(bin, command), `#!/usr/bin/env bash
 if [ ! -e '${once}' ]; then : >'${once}'; ${snippet}; fi
 exec '${real}' "$@"
 `, { mode: 0o755 });
@@ -1916,6 +1917,67 @@ describe('refusals', () => {
     assert.match(res.stderr, /is inside the source checkout/);
     assert.equal(fs.existsSync(path.join(source, 'installed')), false);
     assert.deepEqual(snapshot(home), []);
+  });
+
+  test('refuses every destination directory redirected into the source, in dry-run and for real', () => {
+    const source = copySource();
+    const script = path.join(source, 'adapters/install.sh');
+    const before = snapshot(source);
+    for (const rel of ['.rcstack/profiles', '.rcstack/runtime', '.rcstack/runtime/state', '.claude', '.cursor/skills', '.local', '.local/bin']) {
+      const home = freshHome();
+      const alias = path.join(home, rel);
+      fs.mkdirSync(path.dirname(alias), { recursive: true });
+      // One alias enters through a second link, so only full resolution finds the source.
+      fs.symlinkSync(path.join(source, 'docs'), path.join(home, 'hop'));
+      fs.symlinkSync(rel === '.claude' ? path.join(home, 'hop') : path.join(source, 'docs'), alias);
+      const homeBefore = snapshot(home);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, args, { script });
+        assert.equal(res.status, 1, `${rel} ${args.join(' ')}\n${res.out}`);
+        assert.match(res.stderr, /COLLISION: .* leads into the source checkout/, rel);
+        assert.match(res.stderr, /refusing to overwrite 1 conflicting destination/, rel);
+        assert.doesNotMatch(res.stdout, /would|dry run complete/, `${rel}: no plan is printed`);
+        assert.deepEqual(snapshot(home), homeBefore, rel);
+        assert.deepEqual(snapshot(source), before, `${rel}: the source is untouched`);
+      }
+    }
+  });
+
+  test('keeps working with aliases to directories outside the source and dist', () => {
+    const source = copySource();
+    const home = freshHome();
+    const dotfiles = freshDir('dotfiles');
+    // A sibling whose name starts with the source path is not inside the source.
+    const sibling = `${source}-data`;
+    fs.mkdirSync(path.join(dotfiles, 'claude'));
+    fs.mkdirSync(path.join(sibling, 'profiles'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.rcstack'));
+    fs.symlinkSync(path.join(dotfiles, 'claude'), path.join(home, '.claude'));
+    fs.symlinkSync(path.join(sibling, 'profiles'), path.join(home, '.rcstack/profiles'));
+    const script = path.join(source, 'adapters/install.sh');
+    const before = snapshot(home);
+    const preview = install(home, ['--dry-run'], { script });
+    assert.equal(preview.status, 0, preview.out);
+    assert.deepEqual(snapshot(home), before);
+    const res = install(home, [], { script });
+    assert.equal(res.status, 0, res.out);
+    assertLinks(home);
+    assert.deepEqual(fs.readdirSync(path.join(sibling, 'profiles')), [MAIN_PROFILE]);
+  });
+
+  test('refuses to write through a directory redirected into the source during the install', () => {
+    const source = copySource();
+    const before = snapshot(source);
+    for (const [rel, command] of [['.rcstack/profiles', 'cp'], ['.rcstack/profiles', 'date'], ['.codex/skills', 'date']]) {
+      const home = freshHome();
+      const alias = path.join(home, rel);
+      const env = shimDuringStaging(`mkdir -p '${path.dirname(alias)}'; ln -s '${source}/docs' '${alias}'`, command);
+      const res = install(home, [], { script: path.join(source, 'adapters/install.sh'), env });
+      assert.equal(res.status, 1, `${rel} ${command}\n${res.out}`);
+      assert.match(res.stderr, /error: .* leads into the source checkout/, `${rel} ${command}`);
+      assert.deepEqual(snapshot(source), before, `${rel} ${command}: the source is untouched`);
+      assert.deepEqual(fs.readdirSync(path.join(home, '.rcstack')).filter((n) => /^\.(staging|install)/.test(n)), [], 'staging and lock are cleaned up');
+    }
   });
 
   test('cannot be steered into the source checkout through ".." in a path that does not exist yet', () => {

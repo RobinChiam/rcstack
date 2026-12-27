@@ -227,9 +227,9 @@ check_dist() {
   fi
 }
 
-# The swap deletes everything below the previous dist, so nothing that must survive may live there,
-# not even through an alias. $1 reports a problem, as in check_dist; the rest are directories. Below a
-# directory already reported, children are not reported again.
+# The source stays clean and the swap deletes everything below the previous dist, so no directory the
+# install writes to may lead into either one, not even through an alias. $1 reports a problem, as in
+# check_dist; the rest are directories. Below a directory already reported, children are not reported again.
 check_dirs() {
   local report="$1" dir real dist reported="none"
   shift
@@ -243,11 +243,18 @@ check_dirs() {
       "$report" "cannot resolve $dir: a directory on the way cannot be entered"
     elif within "$real" "$dist"; then
       "$report" "$dir is inside $DIST, which the install replaces; move it out or choose another --rcstack-home"
+    elif [ "$dir" != "$SRC" ] && within "$real" "$SRC"; then
+      "$report" "$dir leads into the source checkout ($SRC); point it at a directory outside the source"
     else
       continue
     fi
     reported="$dir"
   done
+}
+# Create a destination directory, checked again at the last moment: an alias may have changed since preflight.
+make_dir() {
+  check_dirs die "$1"
+  mkdir -p "$1"
 }
 check_dist collide
 check_dirs collide "$SRC" "${DEST_DIRS[@]}"
@@ -352,7 +359,7 @@ trap 'exit 143' TERM
 # ---------------------------------------------------------------------------- 1. stage
 say "$DO stage rules/, profiles/ (as defaults/profiles/), contracts/, scripts/, skills/, adapters/rcstack.sh (as bin/rcstack) in $RC_HOME/.staging.*"
 if [ "$DRY_RUN" -eq 0 ]; then
-  mkdir -p "$RC_HOME"
+  make_dir "$RC_HOME"
   mkdir "$RC_HOME/.install.lock" 2>/dev/null ||
     die "another install is running, or one crashed: remove $RC_HOME/.install.lock if none is in progress"
   LOCK="$RC_HOME/.install.lock"
@@ -413,7 +420,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------- 4. profiles
-if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$RC_HOME/profiles"; fi
+if [ "$DRY_RUN" -eq 0 ]; then make_dir "$RC_HOME/profiles"; fi
 main_dest="$RC_HOME/profiles/$MAIN_PROFILE"
 has_legacy=0
 for legacy in $LEGACY_PROFILES; do
@@ -489,16 +496,16 @@ if [ -e "$RC_HOME/runtime/.git" ]; then
 else
   say "$DO initialize the local-only shadow git repository in $RC_HOME/runtime"
   if [ "$DRY_RUN" -eq 0 ]; then
-    mkdir -p "$RC_HOME/runtime"
+    make_dir "$RC_HOME/runtime"
     git -c init.defaultBranch=main init -q "$RC_HOME/runtime"
   fi
 fi
-if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$RC_HOME/runtime/state"; fi
+if [ "$DRY_RUN" -eq 0 ]; then make_dir "$RC_HOME/runtime/state"; fi
 
 # ---------------------------------------------------------------------------- 6. harness links
 linked=0
 for harness in $HARNESSES; do
-  if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$HOME_DIR/$harness/skills"; fi
+  if [ "$DRY_RUN" -eq 0 ]; then make_dir "$HOME_DIR/$harness/skills"; fi
   for skill in $SKILLS; do
     dest="$HOME_DIR/$harness/skills/$skill"
     target="$DIST/skills/$skill"
@@ -525,7 +532,7 @@ done
 
 # ---------------------------------------------------------------------------- 7. CLI symlink
 cli_target="$DIST/bin/rcstack"
-if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$HOME_DIR/.local/bin"; fi
+if [ "$DRY_RUN" -eq 0 ]; then make_dir "$HOME_DIR/.local/bin"; fi
 if [ -L "$cli_dest" ]; then
   current="$(readlink "$cli_dest")"
   if [ "$current" = "$cli_target" ]; then
