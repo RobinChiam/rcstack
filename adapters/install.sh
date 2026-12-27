@@ -278,6 +278,10 @@ make_dir() {
   check_dirs die "$1"
   mkdir -p "$1"
 }
+# The real run takes the lock with an exclusive mkdir; the preview must report one that would stop it.
+if present "$RC_HOME/.install.lock"; then
+  collide "$RC_HOME/.install.lock exists: another install is running, or one crashed; remove it if none is in progress"
+fi
 check_dist collide
 check_dirs collide "${DEST_DIRS[@]}"
 for dir in "$RC_HOME" "$RC_HOME/profiles" "$RC_HOME/runtime" "$RC_HOME/runtime/state"; do

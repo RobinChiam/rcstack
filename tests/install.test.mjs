@@ -2267,6 +2267,41 @@ describe('refusals', () => {
     assert.equal(fs.existsSync(path.join(home, '.rcstack', 'dist')), false);
   });
 
+  test('reports an existing lock in the preview too, without taking or removing it', () => {
+    for (const [label, make] of [
+      ['a directory', (lock) => fs.mkdirSync(lock)],
+      ['a file', (lock) => fs.writeFileSync(lock, 'x\n')],
+      ['a dangling link', (lock) => fs.symlinkSync('missing', lock)],
+    ]) {
+      const home = freshHome();
+      const lock = path.join(home, '.rcstack/.install.lock');
+      fs.mkdirSync(path.dirname(lock));
+      make(lock);
+      const before = snapshot(home);
+      for (const args of [['--dry-run'], []]) {
+        const res = install(home, args);
+        assert.equal(res.status, 1, `${label} ${args.join(' ')}\n${res.out}`);
+        assert.ok(res.stderr.includes(`COLLISION: ${lock} exists: another install is running, or one crashed`), res.stderr);
+        assert.equal(res.stdout, '', `${label}: no plan is printed`);
+        assert.deepEqual(snapshot(home), before, `${label}: nothing changed`);
+      }
+      fs.rmSync(lock, { recursive: true });
+      const res = install(home, ['--dry-run']);
+      assert.equal(res.status, 0, res.out);
+      assert.deepEqual(snapshot(home), ['.rcstack/']);
+    }
+  });
+
+  test('still refuses a lock taken after preflight, and leaves it to its owner', () => {
+    const home = freshHome();
+    const lock = path.join(home, '.rcstack/.install.lock');
+    // The first mkdir of an install creates the rcstack home, after preflight and before the lock.
+    const res = install(home, [], { env: shimDuringStaging(`/bin/mkdir -p '${lock}'`, 'mkdir') });
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.stderr, /error: another install is running, or one crashed/);
+    assert.deepEqual(snapshot(home), ['.rcstack/', '.rcstack/.install.lock/']);
+  });
+
   test('refuses a home that does not exist, and unknown arguments', () => {
     const missing = path.join(SANDBOX, 'no-such-home');
     const res = install(missing);
