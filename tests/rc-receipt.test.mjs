@@ -859,6 +859,48 @@ describe('contributor identity matching and validation', () => {
     assert.equal(sameContributor(null, 'Gemini 4 Neon'), false);
   });
 
+  test('explicit version components separate authors but never clear a reviewer', () => {
+    for (const [a, b] of [
+      ['Violet 1.21', 'Violet 12.1'], ['Violet 1.21', 'violet-12-1-high'], ['1.21 Violet', 'acme/violet-12.1'],
+      ['Violet 1.21', 'Violet 121'], ['GPT 6.2 Sol', 'gpt62sol'],
+    ]) {
+      assert.equal(sameContributor(a, b), false, `${a} / ${b}`);
+      assert.equal(sameContributor(b, a), false, `${b} / ${a}`);
+      assert.deepEqual(validateContributors([a, b]), [a, b]);
+    }
+    for (const [a, b] of [['Violet 1.21', 'Violet 12.1'], ['Violet 1.21', 'Violet 121'], ['GPT 6.2 Sol', 'gpt62sol high'], ['Claude Opus 5.5', 'claudeopus55'], ['Violet 4', 'Violet 04']]) {
+      assert.equal(contributorConflict(a, b), true, `${a} / ${b}`);
+      assert.equal(contributorConflict(b, a), true, `${b} / ${a}`);
+    }
+    for (const [a, b] of [['Violet 1.21', 'violet_1_21-xhigh'], ['Acme Violet 1.21', 'acme-1-21-violet'], ['Acme Violet 1.21', 'acme/violet-1.21'], ['Violet 4 2025-09-29', 'violet-4-20250929']]) {
+      assert.equal(sameContributor(a, b), true, `${a} / ${b}`);
+    }
+  });
+
+  test('names outside printable ASCII are refused, never normalized into another name', () => {
+    const control = /must not contain control or invisible formatting characters/;
+    const foreign = /outside printable ASCII and cannot be verified/;
+    for (const [name, reason] of [
+      ['Vio\u200blet 4', control], ['Vio\u200dlet 4', control], ['Vio\u00adlet 4', control], ['Violet 4\u2060', control],
+      ['\ufeffViolet 4', control], ['Violet 4\u009b2K', control], ['Violet 4\u0085', control], ['Violet \u202e4', control],
+      ['Violet\u2028 4', control], ['Violet 4\u001b[2K', control], ['Violet\t4', control],
+      ['V\u0456olet 4', foreign], ['\uff36iolet 4', foreign], ['Violet \uff14.1', foreign], ['Viol\u00e9t 4', foreign],
+      ['Viole\u0301t 4', foreign], ['Violet\u00a04', foreign], ['\u00a0Violet 4', foreign], ['Vio\u3164let 4', foreign],
+    ]) {
+      const shown = JSON.stringify(name);
+      let message = null;
+      try { validateContributors([name]); } catch (err) { message = err.message; }
+      assert.match(message ?? 'accepted', reason, shown);
+      assert.match(message, /^[\x20-\x7e]+$/, 'the refusal never repeats the character');
+      for (const other of [name, 'Violet 4', 'Nova 7']) {
+        assert.equal(sameContributor(name, other), false, `${shown} is no proof of authorship`);
+        assert.equal(sameContributor(other, name), false);
+        assert.equal(contributorConflict(name, other), true, `${shown} cannot be shown independent`);
+        assert.equal(contributorConflict(other, name), true);
+      }
+    }
+  });
+
   test('validateContributors accepts empty or distinct lists and throws on malformed, ambiguous, or duplicate identities', () => {
     assert.deepEqual(validateContributors([]), []);
     assert.deepEqual(validateContributors(['Claude Opus 5.5', 'GPT 6.2 Astra']), ['Claude Opus 5.5', 'GPT 6.2 Astra']);
@@ -1110,6 +1152,50 @@ describe('audit evidence trust boundary and hardened checks', () => {
         /reviewer != builder/,
       );
     }
+  });
+
+  test('rejects a roster that differs from the audit only in version components, in receipt and gate modes', () => {
+    const f = makeRepo();
+    const body = JSON.stringify(receipt(f.base, f.head, { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 }));
+    const auditFile = writeAudit(auditRecord(f.base, f.head, { contributors: ['Violet 12.1'] }));
+    const gateScript = path.resolve(path.dirname(SCRIPT), 'rc-cli.mjs');
+    const run = (contributor) => {
+      const flags = ['--receipt', '-', '--repo', f.repo, '--audit', auditFile, '--contributor', contributor];
+      const direct = cli(flags, body);
+      const viaGate = spawnSync(process.execPath, [gateScript, 'gate', ...flags, '--home', process.env.HOME,
+        '--rcstack-home', path.join(process.env.HOME, '.rcstack'), '--json'], { encoding: 'utf8', input: body });
+      return { direct, viaGate };
+    };
+    for (const same of ['Violet 12.1', 'violet-12-1-high']) {
+      const { direct, viaGate } = run(same);
+      assert.equal(direct.status, 0, direct.stdout);
+      assert.equal(JSON.parse(direct.stdout).assurance, 'A3');
+      assert.equal(viaGate.status, 0, viaGate.stdout + viaGate.stderr);
+    }
+    for (const other of ['Violet 1.21', 'violet-1-21-high', 'Violet 121']) {
+      const { direct, viaGate } = run(other);
+      assert.equal(direct.status, 1, `${other}: ${direct.stdout}`);
+      const { reasons } = JSON.parse(direct.stdout);
+      assert.ok(reasons.includes(`audit_evidence: supplied contributor "${other}" is missing from audit contributors`), reasons.join('\n'));
+      assert.ok(reasons.includes('audit_evidence: audit contributor "Violet 12.1" is missing from supplied contributors'), reasons.join('\n'));
+      assert.equal(viaGate.status, 1, `${other}: ${viaGate.stdout}`);
+      assert.match(viaGate.stdout, /is missing from audit contributors/);
+    }
+  });
+
+  test('rejects a reviewer or author name with invisible, control or look-alike characters', () => {
+    const f = makeRepo();
+    const recOverrides = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const run = (reviewer, contributor = 'Violet 4', audited = contributor) => gate(f, recOverrides, null, {
+      auditPath: writeAudit(auditRecord(f.base, f.head, { contributors: [audited], reviewer })), contributors: [contributor],
+    });
+    assert.equal(run('Nova 7').assurance, 'A3', 'control');
+    for (const name of ['Vio\u200blet 4', 'Vio\u00adlet 4', 'V\u0456olet 4', '\uff36iolet 4', 'Viol\u00e9t 4', 'Nova 7\u009b2K', 'Nova 7 \u202e4']) {
+      rejects(run(name), /audit_evidence: reviewer identity (?:must not contain control|contains a character outside)/);
+      rejects(run('Nova 7', name), /audit_evidence: contributor identity (?:must not contain control|contains a character outside)/);
+      rejects(run('Nova 7', 'Violet 4', name), /audit_evidence: audit contributor identity (?:must not contain control|contains a character outside)/);
+    }
+    rejects(run('Violet 04'), /reviewer != builder/);
   });
 
   test('rejects a reviewer that is a contributor under another provider or harness label', () => {

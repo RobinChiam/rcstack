@@ -55,7 +55,9 @@ export const MAX_AUDIT_BYTES = 16 * 1024;
 const SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const HOTSPOT = /^(.+):[1-9]\d*$/;
-const CONTROL = /[\x00-\x1f\x7f]/;
+// Control (C0 and C1), invisible formatting, surrogate, private-use and line-separator characters.
+const CONTROL = /[\p{C}\p{Zl}\p{Zp}]/u;
+const NON_ASCII = /[^\x20-\x7e]/;
 const FORBIDDEN_IDENTITY_CHARS = /[,;|&<>?*\\`"'$!^{}]/;
 const EFFORT_MARKERS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
 const AMBIGUOUS_IDENTITIES = new Set([
@@ -96,16 +98,34 @@ function contributorTokens(name) {
   return tokens;
 }
 
-/**
- * True when two contributor/reviewer identities denote the same model after normalizing
- * recognized trailing whole-word effort markers (DEC-037, DEC-053) and applying sameModel.
- */
-export function sameContributor(a, b) {
+// Tokens keep only ASCII letters and digits. A name holding anything else could turn into a different
+// name, so it is never compared: it proves no authorship and shows no independence (DEC-134).
+function isComparable(name) {
+  return typeof name === 'string' && !NON_ASCII.test(name);
+}
+
+/** The same model as far as the letters and digits tell, even if "1.21" and "12.1" look alike. */
+function possiblySameModel(a, b) {
   const ta = contributorTokens(a);
   const tb = contributorTokens(b);
   if (ta.length === 0 || tb.length === 0) return false;
   if (!ta.some((t) => /[a-z]/.test(t)) || !tb.some((t) => /[a-z]/.test(t))) return false;
   return sameModel(ta.join(' '), tb.join(' '));
+}
+
+/** Ordered version components, with a date stamp read alike in its hyphenated and compact forms. */
+function versionComponents(name) {
+  return contributorTokens(name).join(' ').replace(/\b(20\d\d) (\d\d) (\d\d)\b/g, '$1$2$3').match(/\d+/g) ?? [];
+}
+
+/**
+ * True when two contributor/reviewer identities denote the same model after normalizing
+ * recognized trailing whole-word effort markers (DEC-037, DEC-053) and applying sameModel.
+ * This is positive proof, so the explicit version components must be equal as well (DEC-134).
+ */
+export function sameContributor(a, b) {
+  if (!isComparable(a) || !isComparable(b) || !possiblySameModel(a, b)) return false;
+  return versionComponents(a).join('.') === versionComponents(b).join('.');
 }
 
 // Provider and harness names people write before a model name with only a space or hyphen. The list
@@ -131,11 +151,11 @@ function coreWords(name) {
 // and ordered version components, independent of version placement. A provider or
 // harness label shows no independence: compare the names without it, in any word order (DEC-133).
 export function contributorConflict(a, b) {
-  if (sameContributor(a, b)) return true;
+  if (!isComparable(a) || !isComparable(b) || possiblySameModel(a, b)) return true;
   const split = name => {
     const tokens = contributorTokens(name);
     while (["preview", "thinking"].includes(tokens.at(-1))) tokens.pop();
-    return { words: tokens.filter(t => /[a-z]/.test(t)), version: tokens.filter(t => /^\d/.test(t)) };
+    return { words: tokens.filter(t => /[a-z]/.test(t)), version: tokens.filter(t => /^\d/.test(t)).map(t => t.replace(/^0+(?=\d)/, '')) };
   };
   const left = split(a);
   const right = split(b);
@@ -157,7 +177,10 @@ export function contributorConflict(a, b) {
 
 function validateModelIdentity(raw, label = 'contributor') {
   if (typeof raw !== 'string') throw new Error(`${label} identity must be a string`);
-  if (CONTROL.test(raw)) throw new Error(`${label} identity must not contain control characters`);
+  if (CONTROL.test(raw)) throw new Error(`${label} identity must not contain control or invisible formatting characters`);
+  if (NON_ASCII.test(raw)) {
+    throw new Error(`${label} identity contains a character outside printable ASCII and cannot be verified`);
+  }
   const value = raw.trim();
   if (value === '') throw new Error(`${label} identity must not be empty`);
   if (value.length > 160) throw new Error(`${label} identity is too long (max 160 characters)`);
