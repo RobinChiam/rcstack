@@ -1483,3 +1483,179 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** `adapters/build-release.sh` refuses an empty value, `-h` and any value that starts with `--` for `--out-dir` and `--source-repo`, in the separate and the `=` form. An empty value never falls back to the current directory. A directory whose name starts with `--` can still be given as `./--name`.
 - **Rejected Alternative:** Refusing only the empty value leaves an option that swallows the next one, which can package the default repository. The installed CLI already applies the wider rule.
 - **Guardrail:** Test both options with an empty, missing and following-option value in both forms and as a repeated option, run from a repository that holds the same tag, with a directory name that looks like an option as the control.
+
+## DEC-130 — Check receipts against the real commits
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every git call in the receipt gate ignores replace refs and the graft file, so the diff, ancestry and cleanliness checks describe the commits that push, fetch and clone deliver. A receipt that describes the real commits is still admitted in a repository that has such overlays.
+- **Rejected Alternative:** Rejecting any repository that contains a replace ref, which blocks legitimate local use without adding evidence, or leaving substitution enabled because planting a ref needs local access.
+- **Guardrail:** Receipt tests substitute the head and the base, forge ancestry through a graft, and admit an honest receipt at A3 beside both overlays.
+
+## DEC-131 — Accept exactly one receipt per document
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Reject a Markdown document that holds a second receipt, in either order and even when the contents match. A fenced block counts when it names an evidence field (any receipt field except `slice` and `assumptions`), whatever its label, fence length, nesting or key escaping. Outside a fence, only a mapping that names all eleven fields counts. Other code blocks and prose stay ignored.
+- **Rejected Alternative:** Taking the first receipt, which let a passing copy hide a failing one, or rejecting every second code block, which refuses ordinary test output beside a receipt.
+- **Guardrail:** Receipt tests cover conflicting and identical receipts in both orders from a file and stdin, alternative fences, an unfenced copy, and unrelated blocks that must keep working.
+
+## DEC-132 — Reject repeated fields in JSON receipts
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Reject a JSON receipt, bare or fenced, that repeats any key, including through an escaped spelling and even when the values agree. JSON receipts now follow the rule already applied to audit JSON and strict YAML.
+- **Rejected Alternative:** Keeping the last value, which silently discards contradictory command evidence, or rejecting only repeats whose values differ.
+- **Guardrail:** Receipt tests cover both orders of conflicting exit codes and counts, an escaped key, file and stdin input, and field names or punctuation inside string values that must stay valid.
+
+## DEC-133 — Look past provider and harness labels when checking reviewer overlap
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Reviewer eligibility puts both labels through one sequence: notes, harness phrases, regions, date stamps and quantization marks come off the text, then effort, mode, routing and release words come off the end in any order, then providers and harnesses come off both ends, each with a version number of its own. The words and version that remain are compared. "/" is a path, so the name is its last part that could be a model, or the last with a known family. Around ":" every part that could be a model counts. Labels also conflict when they share a known family or codename ending, or an ending of two or more words, at the same version. Tier and tuning words such as "mini" stay part of the name but never make two names one model on their own. All word lists sit in one table in `scripts/rc-receipt.mjs`. The comparison on full labels still applies, and roster equality is unchanged, so two provider labels remain two coauthors. The rule knows only the listed words. An unlisted trailing word is treated as part of the model name, so a name followed by two different unlisted words ("<name> - toolA" and "<name> - toolB") reads as two models. So do two unlisted providers written with a space before an unlisted one-word family, and an unlisted name written version first after a harness version ("<harness> 2 4 <name>"). In the other direction, an unlisted harness with a digit joined by ":" to unlisted families is refused as doubtful. An unlisted model followed by "/" and an unlisted suffix with a number is read from that suffix, so "violet-4/aider-2" and "violet-4/windsurf-3" read as two models, while "violet-4/aider-2" and "zinnia-4/aider-2" are refused as one. Declared identities stay the operator's responsibility.
+- **Rejected Alternative:** Treating every shared final word as the same model, which refuses distinct models, treating every unknown trailing word as a tag, which merges real variants, or relying on a complete provider list, which cannot exist offline.
+- **Guardrail:** Receipt tests keep every spelling from the reviews in both directions at A3. A generated test combines every listed wrapper, effort, mode and tag word before and after the models of the shipped review matrix, and requires each model to conflict with itself and to stay independent of the others. New words go into the table, where the generated test picks them up.
+
+## DEC-134 — Require exact version components and plain ASCII names for author identity
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Two labels prove the same author only when their explicit version components are equal, so 1.21, 12.1 and a compact 121 are different authors. Hyphenated and compact date stamps stay equal. Reviewer eligibility keeps the older, looser comparison and also ignores leading zeros, so the same doubt still disqualifies a reviewer. A name with a control, invisible formatting or other character outside printable ASCII is rejected as unverifiable: it never proves authorship and always conflicts as a reviewer.
+- **Rejected Alternative:** Accepting compact aliases as author proof when they can name more than one version, dropping or transliterating unusual characters before comparison, or tightening reviewer exclusion along with author proof.
+- **Guardrail:** Receipt and gate tests reject swapped and compact versions with exact reasons. Identity tests cover invisible, control, look-alike, full-width and accented spellings for both roles, and every shipped profile name stays valid.
+
+## DEC-135 — Decide audit containment by whole path components
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** An audit file is outside the target only when the path from the target to it leaves through a whole `..` component. A name that merely starts with two dots, such as `..audit.json`, is an ordinary child. The same rule covers the checkout, its own git directory and the common git directory of a linked worktree, before and after the file is opened.
+- **Rejected Alternative:** Refusing every audit path that contains a name starting with two dots, which blocks valid files outside the target and still depends on spelling rather than location.
+- **Guardrail:** Receipt tests refuse ignored two-dot files and directories inside the target and its git directories, and admit the same names in sibling directories at A3.
+
+## DEC-136 — Follow the audit path in the order the system opens it
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The gate walks the supplied audit path one component at a time and refuses a symbolic link before it reads any later parent step, so it never judges a different record than the supplied name opens. Ordinary parent steps, repeated separators and relative paths still work. One trusted system alias directly below the filesystem root is still followed (DEC-056), and its target and the rest of the path are walked the same way. A path that continues past a file, or through a missing directory, is refused instead of repaired.
+- **Rejected Alternative:** Refusing every path that contains a parent step, which blocks ordinary relative paths, or resolving links physically, which accepts the untrusted links that DEC-056 forbids.
+- **Guardrail:** Receipt tests swap an approving and an adverse record behind a link followed by a parent step, from the script and the library, and exercise a simulated system alias with links below it and in its target.
+
+## DEC-137 — Check the checkout git opens for the supplied path
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The receipt gate passes the supplied `--repo` path to git unchanged and uses the root git reports for the diff, the cleanliness check and audit containment. A path through a linked directory followed by a parent step therefore selects the checkout the system opens, never a sibling that only matches the collapsed text. Ordinary subdirectories, linked worktrees, directory aliases and parent steps stay valid.
+- **Rejected Alternative:** Refusing every parent step after a linked directory, which blocks paths that git resolves without doubt and adds a second path rule beside git's own.
+- **Guardrail:** Receipt tests place a dirty named checkout beside a clean look-alike sibling, swap the two, and check that audit containment follows the checkout that was opened.
+
+## DEC-138 — Refuse git paths that a receipt cannot state exactly
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The receipt gate decodes git output strictly. When a changed file or the checkout itself has a name that is not valid UTF-8, the receipt is rejected before any path is compared. Valid names are kept literally: the replacement character, a leading byte order mark, spaces and both Unicode forms of an accented letter are different names. A change that adds, edits or removes such a file cannot be admitted.
+- **Rejected Alternative:** Adding an escaped path form to the receipt format, which changes the contract for a rare case, or comparing names after replacement, which lets one listed file cover two changed ones.
+- **Guardrail:** Receipt tests commit invalid names alone, beside a valid replacement-character name and beside each other, and admit look-alike valid names only under their exact spelling.
+
+## DEC-139 — Resolve receipt revisions only to commit objects
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `base_sha` and `head_sha` must be the ID, or a unique prefix of the ID, of a commit object in the target. A branch or tag whose name looks like an ID never stands in for one, and the ID of an annotated tag is not a commit ID. A prefix shared by two commits, or that also names a ref for something else, is refused with a request for the full ID. A full ID always works, and a prefix that also names a ref for the same commit stays valid.
+- **Rejected Alternative:** Requiring full IDs everywhere, which breaks the documented short form, or preferring the object silently when a ref of the same name points elsewhere.
+- **Guardrail:** Receipt tests cover hexadecimal branch and tag names for both endpoints, tag, tree and file IDs, a real seven-digit collision, refs that share a prefix, and SHA-256 repositories.
+
+## DEC-140 — Refuse an audit record that changes while it is read
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The audit file's identity, size, modification time and change time must be the same before and after the bounded read. After the final repository check the record is read again and must be identical, so the audit and the clean checkout are known to have held together. Any observed change is refused, including a rename over the file, a metadata change and a rewrite with the same bytes. The operator submits again once the file is at rest. On file systems with coarse times the second read still catches a single rewrite, but a writer that alternates records in step with both reads is not detectable.
+- **Rejected Alternative:** Checking only the identity at opening, which a rewrite of the same file passes, or accepting a rewrite that happens to produce the same content.
+- **Guardrail:** Receipt tests rewrite two rejected records of equal size between reads, in place and by rename, freeze the file times, and change, replace, remove or link the record after it was read. Records of several reads and of exactly the maximum size stay valid.
+
+## DEC-141 — Recheck the checkout after the evidence is read
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** After every other check has passed, receipt admission looks at the target again: `HEAD` must be the commit the first checks used, before and after a clean status. The rule covers direct and state admission, with or without an audit. A `HEAD` move during admission is refused even when the new commit contains the slice. A clean ancestor slice on a stable checkout stays admissible, and `rcstack gate` keeps its own current-HEAD rule. The gate takes no lock on the target, so an edit made and undone between the two looks is not observed.
+- **Rejected Alternative:** Checking git only before the audit is read, which joins two states that each fail, or locking the operator's checkout.
+- **Guardrail:** Receipt tests schedule tracked, staged and untracked edits, a new commit and a reset before the audit is opened, and require rejection. A state test requires the same through the state script with unchanged history. Stable, detached and ancestor controls stay admitted.
+
+## DEC-142 — Refuse opaque identifiers and numbered placeholders as model identities
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** At admission, a reviewer or contributor label is refused when it contains an opaque identifier (a number written with 0x, a UUID in any spelling, a mixed hexadecimal ID of eight or more characters, or a long mixed ID that starts with a digit), even beside a model name, because its digits read as a version and records must not store connection IDs. A label needs a version and at least one word that is not in the lists of provider, effort, mode, tier and tag words, so "v1", "high 1" and "openai 1" are refused. A label with a placeholder word such as "unknown", "none" or "auto" is refused unless a real name stands beside it. Provider, role, tier and effort words do not count as that name. The reason for an identifier never repeats it. The rule applies to new receipts and audits only: committed task state with such a label can still be read, keeps the credit it had, and earns no new credit. Role labels such as "reviewer 1" hold no placeholder word and stay valid.
+- **Rejected Alternative:** Accepting any label that holds a letter and a digit, stripping the identifier and judging the rest, or applying the rule to stored state, which would make old history unreadable.
+- **Guardrail:** Receipt tests refuse UUID, hash, 0x and placeholder spellings, and every listed word with only a number, for the reviewer, the audited roster and the supplied roster, with and without an audit. Every model in the shipped profile, date-stamped names and provider-qualified names stay valid. A state test reads old history with such a label and refuses to renew it.
+
+## DEC-143 — Reject JSON numbers that become integers only by rounding
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** In JSON receipts and audit records, a number that is an integer only after rounding is refused, so `1e-400` is neither a passing exit code nor zero findings. The check reads the original text and covers every number in the document, which adds only `schema_version` to the exit code and counts. Any exact spelling of an integer stays valid, such as `0.0`, `2.0` or `1e2`. Digits inside strings are ignored. YAML receipts already accept plain integers only.
+- **Rejected Alternative:** Checking the parsed value, which cannot tell a rounded zero from a real one, or requiring the canonical spelling, which refuses values that lose nothing.
+- **Guardrail:** Receipt tests cover underflow in each field of the receipt and the audit, from a file and from stdin, rounding next to 1 and to the largest safe integer, exact exponent and decimal spellings, and numbers quoted inside strings.
+
+## DEC-144 — Enforce double-quoted commit IDs in YAML receipts
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `base_sha` and `head_sha` in a YAML receipt must be written as double-quoted strings, as the Work Receipt contract says. The check reads the source text, so a bare ID is refused whether it looks like text, a number or an exponent. JSON receipts are unaffected because their strings are always quoted. The shipped contract example and every receipt in the tests already use quotes, and no shipped instruction shows a bare ID.
+- **Rejected Alternative:** Checking only the parsed value, where the outcome depends on which digits an ID happens to hold, or relaxing the contract.
+- **Guardrail:** Receipt tests refuse bare text and numeric IDs in both fields, bare and fenced, with a quoted key, a comment or a quoted decoy elsewhere. They keep quoted and JSON receipts at A3 and parse the example in the contract.
+
+## DEC-145 — Reject malformed allowed-path lists inside the admission result
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The exported evaluator returns `REJECTED` with a Git boundary reason for each invalid glob, instead of throwing. One invalid glob fails the check even when the others cover the change. Only null means that no list applies: an empty list covers nothing, and any other value that is not a list is refused. The command line keeps its own usage message.
+- **Rejected Alternative:** Skipping invalid globs or reading an empty string as "no limit", which hides a mistake in the scope. Leaving each caller to catch the exception.
+- **Guardrail:** Receipt tests pass absolute, parent, empty and non-string globs, mixed lists and values that are not lists with evidence that otherwise earns A3. Valid lists, no list and the command-line message keep their behavior.
+
+## DEC-146 — Find one fenced receipt after prose that begins with a brace
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A document that begins with a brace and is not valid JSON may be prose followed by one fenced receipt. The fence is read only when no receipt field is named before it and no evidence field is named anywhere else in the document. Otherwise the document is rejected as invalid JSON. A valid raw JSON receipt is read whole, even when its strings hold a fence. The rule of exactly one receipt per document still applies.
+- **Rejected Alternative:** Taking the fence whenever the raw text fails to parse, which would let a passing block replace a broken raw receipt that reports a failure.
+- **Guardrail:** Receipt tests admit YAML and JSON fences after several brace prefixes from a file and stdin. They refuse broken, cut and escaped raw receipts beside a fence, a fence inside a broken string, and a second receipt.
+
+## DEC-147 — Reject receipts that are not valid UTF-8
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** The receipt gate decodes the whole document strictly, from a file and from standard input, and rejects it when any byte is not valid UTF-8. The evaluator accepts bytes, so every caller can hand over what it read. A replacement character that the author wrote as valid UTF-8 is kept.
+- **Rejected Alternative:** Replacing invalid bytes, which admitted a verification command that nobody wrote. Checking only the command field, because decoding happens before any field exists.
+- **Guardrail:** Receipt tests place six kinds of invalid sequence in the command of YAML, fenced and JSON receipts on both input channels. They keep accented text, an explicit replacement character and a character split between two reads.
+
+## DEC-148 — Decide any receipt in bounded time
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Parsing a receipt takes time linear in its size. Fences are found in forward scans that never restart, and a bare YAML value that starts with 100 or more digits is refused, whether or not its key is quoted, because the strict YAML parser would rescan it. As a second line of defense a receipt may hold at most 4 MiB, and reading stops there. `--allowed-paths` globs are still validated by the shared compiler, but paths are matched by a routine that returns only to its latest wildcard, so the cost is at most glob length times path length. In that routine `**` also covers a name with a line break, as `*` already did.
+- **Rejected Alternative:** A size limit alone, because 250 KB was enough to block the gate for seconds and one ordinary long name was enough for a glob with five wildcards. A limit of 1 MiB or less, which would refuse a supported receipt that lists hundreds of very long paths.
+- **Guardrail:** Receipt tests run twenty hostile shapes at the maximum size, the exact size boundary, an endless producer and pathological globs under a time limit far above the normal cost. An exhaustive comparison of small globs and paths keeps the matcher equal to `globToRegExp`.
+
+## DEC-149 — Wait for receipt input on standard input
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-receipt.mjs --receipt -` reads standard input until its end. When the producer has not written yet, it sleeps briefly and reads again instead of failing with `EAGAIN`, as the CLI gate and the telemetry logger already do. Nothing is parsed before the input ends.
+- **Rejected Alternative:** Removing the `node:process` import from this file alone, which does not help while an imported module keeps it. Retrying without a pause, which keeps a processor busy.
+- **Guardrail:** Receipt tests pipe a small and a 400 KiB receipt from a fast and a slow shell producer and compare each result with the file input. Empty, closed and cut input stays rejected.
+
+## DEC-150 — Refuse edits that index marks hide from git status
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** A clean work tree means more than an empty `git status`. Every tracked file marked assume-unchanged or skip-worktree is compared with the index, and a receipt is refused when one differs in content, mode, type or link target. The reason names the file and the mark. A marked file that matches is accepted. A missing file is accepted only when it is marked skip-worktree and sparse checkout is on, so sparse checkouts keep working. The gate also ignores a configured file-system monitor, which could hide an edit in the same way. The target's index is only read.
+- **Rejected Alternative:** Refusing every marked entry, which refuses every sparse checkout. Clearing the marks in the target, which changes the operator's index.
+- **Guardrail:** Receipt tests edit, replace, remove and change the mode of marked files, and hide an edit behind a monitor. They admit unmodified marked files and cone, pattern and sparse-index checkouts, and check that the target's index is unchanged and that no hook runs.
+
+## DEC-151 — Receipt git calls ignore inherited repository locations
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** Every git call of the receipt gate runs without the inherited variables that select a repository, work tree, index, object store, namespace, prefix, search limit, shallow file or replace ref base. The checkout named by `--repo` alone is inspected, with its own index, so a temporary index set by a hook is ignored. Identity and configuration variables pass through.
+- **Rejected Alternative:** Refusing to run when such a variable is set, which breaks every use from a git hook. Relying on `git -C`, which does not override an inherited index, work tree or object store.
+- **Guardrail:** Receipt tests name a clean decoy through each variable, a pair and all together, against an edited, a clean and a linked checkout. The result must equal the one from a clean environment and every decoy file must stay unchanged.
