@@ -64,8 +64,10 @@ Turn the telemetry of past runs into specific proposed diffs to profiles and ski
    capability override to its domain. A change to common defaults affects every domain
    that inherits them.
 6. **Respect the invariants.** A proposal never weakens `reviewer != builder`, never enables
-   self-review, never moves a reviewer-only model into a builder capability, and never lowers a
-   tier's assurance floor. Changing a guardrail needs a decision entry, which the proposal drafts.
+   self-review, never moves a reviewer-only model into a builder capability, never lowers a
+   tier's assurance floor, never turns off a tier's gate, and never removes or narrows a
+   `tier3_path_patterns` entry. Step 7 does not catch every such diff, so check for them here.
+   Changing a guardrail needs a decision entry, which the proposal drafts.
 7. **Validate before proposing.** Apply each profile diff to a scratch copy and run
    `node ~/.rcstack/dist/scripts/verify.mjs --profile <scratch copy>`. Drop any diff that fails.
 8. **Deliver the retro:** window and sample size, findings ranked by impact, one diff per finding
@@ -78,6 +80,6 @@ Turn the telemetry of past runs into specific proposed diffs to profiles and ski
 - Every finding cites its count, denominator, and rows; every cause is labelled a hypothesis, and
   missing fields were reported, not inferred.
 - Every recommendation is a concrete diff, and every profile diff passed `verify.mjs --profile`.
-- No proposal weakens `reviewer != builder` or an assurance floor, and degraded rows (including
-  historical ones) were excluded from independent reviewer evidence.
+- No proposal weakens `reviewer != builder`, an assurance floor, a tier's gate or
+  `tier3_path_patterns`, and degraded rows (including historical ones) were excluded from independent reviewer evidence.
 - Nothing was applied: profiles, skills, and `telemetry.jsonl` are unchanged.
