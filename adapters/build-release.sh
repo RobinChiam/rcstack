@@ -46,6 +46,13 @@ show_output() {
   printf '%s\n' "$1" | LC_ALL=C tr -c '\n\t -~' '?' | sed 's/^/  | /' >&2
 }
 
+# An empty value or a following option is never a path; the installed CLI applies the same rule.
+need_dir() {
+  case "$2" in
+    "" | -h | --*) die "$1 needs a directory" ;;
+  esac
+}
+
 # ---------------------------------------------------------------------------- arguments
 TAG=""
 OUT_DIR=""
@@ -61,11 +68,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --tag=*) TAG="${1#*=}" ;;
     --out-dir)
-      [ "$#" -ge 2 ] || die "--out-dir needs a directory"
+      need_dir "$1" "${2-}"
       OUT_DIR="$2"
       shift
       ;;
-    --out-dir=*) OUT_DIR="${1#*=}" ;;
+    --out-dir=*)
+      need_dir --out-dir "${1#*=}"
+      OUT_DIR="${1#*=}"
+      ;;
     --repo)
       [ "$#" -ge 2 ] || die "--repo needs <owner/repo>"
       GITHUB_REPO="$2"
@@ -73,11 +83,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --repo=*) GITHUB_REPO="${1#*=}" ;;
     --source-repo)
-      [ "$#" -ge 2 ] || die "--source-repo needs a directory"
+      need_dir "$1" "${2-}"
       SOURCE_REPO="$2"
       shift
       ;;
-    --source-repo=*) SOURCE_REPO="${1#*=}" ;;
+    --source-repo=*)
+      need_dir --source-repo "${1#*=}"
+      SOURCE_REPO="${1#*=}"
+      ;;
     -h | --help)
       usage
       exit 0

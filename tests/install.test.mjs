@@ -1095,6 +1095,34 @@ describe('release packaging and standalone installer', () => {
     readable(tag, 'tag argument');
   });
 
+  test('build-release.sh refuses an empty value or a following option for a path option', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const parent = freshDir('empty-path');
+    const outDir = path.join(parent, 'new');
+    const before = snapshot(repo);
+    // The working directory is a repository with the same tag, so a fallback to it would build.
+    const run = (args) => spawnSync('bash', [path.join(ROOT, 'adapters/build-release.sh'), '--tag', TAG, ...args], { cwd: repo, encoding: 'utf8', env: gitEnv() });
+    for (const [option, other] of [['--source-repo', ['--out-dir', outDir]], ['--out-dir', ['--source-repo', repo]]]) {
+      for (const args of [
+        [...other, option, ''], [...other, `${option}=`], [...other, option], [option, ...other], [...other, option, '-h'],
+        [...other, option, `--source-repo=${repo}`], [...other, `${option}=--repo`], [option, '', ...other, option, option === '--out-dir' ? outDir : repo],
+      ]) {
+        const res = run(args);
+        const label = JSON.stringify(args);
+        assert.notEqual(res.status, 0, label);
+        assert.equal(res.stderr, `build-release: error: ${option} needs a directory\n`, label);
+        assert.equal(res.stdout, '', label);
+        assert.deepEqual([snapshot(parent), snapshot(repo)], [[], before], label);
+      }
+    }
+    // A directory whose name looks like an option can still be named by a path, and "." still means here.
+    const odd = path.join(parent, '--out');
+    const res = spawnSync('bash', [path.join(ROOT, 'adapters/build-release.sh'), '--tag', TAG, '--source-repo', '.', '--out-dir', path.relative(fs.realpathSync(repo), odd)],
+      { cwd: repo, encoding: 'utf8', env: gitEnv() });
+    assert.equal(res.status, 0, res.stderr);
+    assertPair(odd);
+  });
+
   test('build-release.sh never stages through a name that already exists in the output directory', () => {
     const { repo } = createTaggedRepo(TAG);
     const outDir = freshDir('staging-out');
