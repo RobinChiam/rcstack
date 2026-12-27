@@ -1154,6 +1154,78 @@ test('logger and statistics use the same nonempty runtime override unless a dest
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
 });
 
+/** good/rc and bad/rc are two installations; good/alias leads into bad, so good/alias/../rc is ambiguous. */
+function twoRuntimes(name) {
+  const root = path.join(SANDBOX, name);
+  const source = path.dirname(path.dirname(SCRIPT));
+  const [good, bad] = ['good', 'bad'].map((side) => path.join(root, side));
+  for (const side of [good, bad]) {
+    for (const dir of ['scripts', 'contracts']) fs.cpSync(path.join(source, dir), path.join(side, 'rc/dist', dir), { recursive: true });
+    fs.mkdirSync(path.join(side, 'inner/deep'), { recursive: true });
+    fs.mkdirSync(path.join(side, 'rc/runtime'));
+    fs.writeFileSync(path.join(side, 'rc/runtime/telemetry.jsonl'), `${JSON.stringify(event({ repo: path.basename(side) }))}\n`);
+  }
+  fs.symlinkSync(path.join(bad, 'inner'), path.join(good, 'alias'));
+  fs.symlinkSync(path.join(good, 'inner'), path.join(good, 'same'));
+  const run = (command, args, env = {}) => spawnSync(command, args, {
+    cwd: good, encoding: 'utf8', env: { ...ENV, ...env }, input: JSON.stringify(event()),
+  });
+  return { good, bad, run, cli: path.join(source, 'adapters/rcstack.sh') };
+}
+
+test('a runtime path whose parent segment follows a link never logs into a neighboring installation', () => {
+  const { good, bad, run, cli: shell } = twoRuntimes('linked-parent-segment');
+  const listing = () => [good, bad].map((dir) => fs.readdirSync(dir, { recursive: true }).sort()
+    .map((name) => [name, fs.statSync(path.join(dir, name)).size]));
+  const before = listing();
+  for (const spelling of [`${good}/alias/../rc`, 'alias/../rc', `${good}/missing/../rc`, `${good}/alias/deep/../../rc`, `${good}/missing/../new`]) {
+    for (const [label, command, args, env] of [
+      ['RCSTACK_HOME', process.execPath, [SCRIPT], { RCSTACK_HOME: spelling }],
+      ['--runtime-dir', process.execPath, [SCRIPT, '--runtime-dir', `${spelling}/runtime`], {}],
+      ['--file', process.execPath, [SCRIPT, `--file=${spelling}/runtime/telemetry.jsonl`], {}],
+      ['the home directory', process.execPath, [SCRIPT], { HOME: spelling }],
+      // The wrapper finds its scripts physically, so a missing component stops it earlier.
+      ...(spelling.includes('missing') ? [] : [['RCSTACK_HOME', shell, ['log'], { RCSTACK_HOME: spelling }]]),
+    ]) {
+      for (const dry of [['--dry-run'], []]) {
+        const res = run(command, [...args, ...dry], env);
+        assert.equal(res.status, 1, `${label} ${spelling}\n${res.stdout}${res.stderr}`);
+        const json = JSON.parse(res.stdout);
+        assert.equal(json.status, 'REJECTED');
+        assert.ok(json.errors[0].startsWith(`${label} is ambiguous: ${spelling}`), json.errors[0]);
+        assert.deepEqual(listing(), before, `${label} ${spelling}: nothing was written`);
+      }
+    }
+  }
+});
+
+test('every unambiguous runtime spelling logs where statistics read', () => {
+  const { good, bad, run, cli: shell } = twoRuntimes('agreeing-spellings');
+  const other = fs.readFileSync(path.join(bad, 'rc/runtime/telemetry.jsonl'));
+  let rows = 1;
+  for (const spelling of [`${good}/rc`, `${good}/rc/`, `${good}//./rc`, 'rc', './rc', `${good}/inner/../rc`, `${good}/rc/runtime/..`,
+    '../good/rc', `${good}/same/../rc`, `${good}/alias/../../good/rc`]) {
+    for (const [command, log, stats] of [
+      [process.execPath, [SCRIPT], [path.join(path.dirname(SCRIPT), 'rc-cli.mjs'), 'stats', '--json']],
+      [shell, ['log'], ['stats', '--json']],
+    ]) {
+      const env = { RCSTACK_HOME: spelling };
+      const res = run(command, log, env);
+      assert.equal(res.status, 0, `${spelling}\n${res.stdout}${res.stderr}`);
+      assert.equal(JSON.parse(res.stdout).file, path.join(good, 'rc/runtime/telemetry.jsonl'), spelling);
+      rows += 1;
+      const summary = run(command, stats, env);
+      assert.equal(summary.status, 0, summary.stderr);
+      assert.equal(JSON.parse(summary.stdout).total_runs, rows, spelling);
+    }
+  }
+  // A link used directly is an ordinary name for the runtime behind it.
+  fs.symlinkSync(path.join(good, 'rc'), path.join(bad, 'direct'));
+  assert.equal(run(process.execPath, [SCRIPT], { RCSTACK_HOME: path.join(bad, 'direct') }).status, 0);
+  assert.equal(fs.readFileSync(path.join(good, 'rc/runtime/telemetry.jsonl'), 'utf8').trim().split('\n').length, rows + 1);
+  assert.deepEqual(fs.readFileSync(path.join(bad, 'rc/runtime/telemetry.jsonl')), other);
+});
+
 test('consensus version components distinguish digit boundaries without splitting compact aliases', () => {
   const row = event({ profile: 'rcstack-research', playbook: 'consensus',
     builders: ['Orchid 1.11 Pro', 'Orchid 11.1 Pro', 'Lotus 4'],

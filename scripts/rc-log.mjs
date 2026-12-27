@@ -293,6 +293,28 @@ export function readStdin() {
   }
 }
 
+/**
+ * The absolute path for a selected location. Node resolves ".." by text and the file system by
+ * following links, so a ".." behind a link or a missing directory can name another installation.
+ * Such a path is refused instead of choosing one meaning (DEC-235).
+ */
+function selectedPath(given, label) {
+  const raw = path.isAbsolute(given) ? given : `${process.cwd()}/${given}`;
+  const resolved = path.resolve(raw);
+  const segments = raw.split('/');
+  const last = segments.lastIndexOf('..');
+  if (last === -1) return resolved;
+  const prefix = segments.slice(0, last + 1).join('/');
+  try {
+    const physical = fs.statSync(prefix, { bigint: true });
+    const text = fs.statSync(path.resolve(prefix), { bigint: true });
+    if (physical.dev === text.dev && physical.ino === text.ino) return resolved;
+  } catch {
+    // A component that cannot be inspected confirms nothing.
+  }
+  throw new Error(`${label} is ambiguous: ${given} does not reliably resolve to ${resolved}; pass its direct path`);
+}
+
 export function main(argv) {
   const opts = { json: null, runtimeDir: null, file: null, schema: DEFAULT_SCHEMA, dryRun: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -364,15 +386,19 @@ export function main(argv) {
   for (const key of TELEMETRY_REQUIRED_FIELDS) ordered[key] = event[key];
   const line = JSON.stringify(ordered);
   // Explicit flags win; otherwise a nonempty RCSTACK_HOME selects the runtime that stats reads (DEC-072).
-  let runtimeDir = opts.runtimeDir;
-  if (opts.file === null && runtimeDir === null) {
-    const override = process.env.RCSTACK_HOME;
-    if (override) {
-      if (/[\r\n]/.test(override)) return reject(['RCSTACK_HOME must not contain a newline']);
-      runtimeDir = path.join(override, 'runtime');
-    } else runtimeDir = path.join(os.homedir(), '.rcstack', 'runtime');
+  let file;
+  try {
+    if (opts.file !== null) file = selectedPath(opts.file, '--file');
+    else if (opts.runtimeDir !== null) file = path.join(selectedPath(opts.runtimeDir, '--runtime-dir'), 'telemetry.jsonl');
+    else {
+      const override = process.env.RCSTACK_HOME;
+      if (override && /[\r\n]/.test(override)) return reject(['RCSTACK_HOME must not contain a newline']);
+      const root = override ? selectedPath(override, 'RCSTACK_HOME') : path.join(selectedPath(os.homedir(), 'the home directory'), '.rcstack');
+      file = path.join(root, 'runtime', 'telemetry.jsonl');
+    }
+  } catch (err) {
+    return reject([err.message]);
   }
-  const file = path.resolve(opts.file ?? path.join(runtimeDir, 'telemetry.jsonl'));
 
   if (opts.dryRun) {
     console.log(JSON.stringify({ status: 'DRY_RUN', file, line }, null, 2));
