@@ -94,7 +94,7 @@ rcstack-beta/
 
 ```text
 ~/.rcstack/
-├── install-meta.json                           # { version, commit_sha, source: "local"|"release", installed_at }
+├── install-meta.json                           # { version, commit_sha, source: "local"|"release", dirty (left out when unknown), installed_at }
 ├── dist/                                       # Atomically replaced on install/promote (read-only)
 │   ├── bin/rcstack                             # Installed CLI entrypoint (symlinked from ~/.local/bin/rcstack)
 │   ├── rules/
@@ -112,7 +112,7 @@ rcstack-beta/
 └── runtime/                                    # Local-only shadow git repo (`git init` inside, NEVER pushed)
     ├── .git/
     ├── state/
-    │   └── <repo-slug>/
+    │   └── <repo-slug>/                        # Folder slug @ digest of the shared git directory (section 4, item 8)
     │       └── <branch-slug>.md                # Ephemeral Active Task State (schema_version: 2, deleted on ship)
     └── telemetry.jsonl                         # Append-only local performance log across all repos
 ```
@@ -208,7 +208,7 @@ invokes_scripts:
    TRIAGE -> RESEARCHING -> PLANNING -> EXECUTING <-> VERIFYING -> AUDITING -> AWAITING_REVIEW -> SHIPPED
                                              ^                       |
                                              +------ (Blocker) ------+
-   (Any phase <-> BLOCKED)
+   (Any phase <-> BLOCKED; suspended in AWAITING_REVIEW, BLOCKED may also go to EXECUTING, DEC-111)
    ```
    - **Single-Writer Enforcement (Capability Hiding):** Never pass `~/.rcstack/runtime/state/...` paths into `delegate_task` briefs. Subagents return Work Receipts only; only the main thread invokes `scripts/rc-state.mjs`.
    - **Receipt Admission:** Every Tier 2–3 subagent Work Receipt MUST pass `scripts/rc-receipt.mjs` before admission into state or the Review Map.
@@ -288,7 +288,7 @@ contracts:
 Static routing must preserve the higher registered or installed default tier and reject invalid tier or assurance labels. A mismatch cannot extend the Socratic verification exception (DEC-065).
 
 ### 3.1 Strict Zero-Dep YAML Subset
-All `profiles/*.yaml` MUST use 2-space indentation (NO tabs), block mappings, block sequences (`- item`), comments (`#`), integers, booleans, and plain/double-quoted strings (no anchors `&`/`*`, tags, or block scalars `|`/`>`).
+All `profiles/*.yaml` MUST use 2-space indentation (NO tabs), block mappings, block sequences (`- item`), comments (`#`), integers, booleans, and plain/double-quoted strings (no anchors `&`/`*`, tags, or block scalars `|`/`>`). Only the ASCII space indents; any other blank at the start of a line is refused (DEC-174).
 
 ### 3.2 `profiles/schema.json` Contract
 JSON Schema (Draft 2020-12) constraining:
@@ -300,11 +300,12 @@ JSON Schema (Draft 2020-12) constraining:
   - `require_reviewer_not_equal_builder`: const `true`
   - `require_fresh_context_audit`: const `true`
   - `allow_self_review_on_fallback`: const `false`
-- `tier3_path_patterns`: array of glob strings (e.g., `auth/**`, `sandbox/**`, `infra/**`, `**/Dockerfile*`, `adapters/install.sh`, `scripts/verify.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-state.mjs`, `profiles/schema.json`)
-- `capabilities`: object with required abstract keys (`systems_research`, `architect_blueprint`, `primary_builder`, `security_builder`, `vibe_executor`, `deep_grounding`, `quick_lookup`). Each binding uses **portable** descriptors (`driver_kind`, `model`, optional `options`, `fallback` — NEVER machine-specific `providerInstanceId` UUIDs).
+- `tier3_path_patterns`: array of glob strings (e.g., `auth/**`, `sandbox/**`, `infra/**`, `**/Dockerfile*`, `adapters/install.sh`, `scripts/verify.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-state.mjs`, `profiles/schema.json`). The shipped profile covers every path in the "Tier 3 Paths" list of `AGENTS.md` (DEC-183)
+- `capabilities`: object with required abstract keys (`systems_research`, `architect_blueprint`, `primary_builder`, `security_builder`, `vibe_executor`, `deep_grounding`, `quick_lookup`). Each binding uses **portable** descriptors (`driver_kind`, `model`, optional `options`, `fallback` — NEVER machine-specific `providerInstanceId` UUIDs). Model names are printable ASCII (DEC-182).
 - `review_matrix`: map of `<builder_model>` → `{ primary, tier1_primary?, fallback }` plus `default_fallback`.
-  - **Enforced Invariants:** Every model referenced in `primary_builder`, `security_builder`, `vibe_executor`, `systems_research`, or `architect_blueprint` (primary, secondary, fallback) MUST have an entry in `review_matrix`. For every entry: `primary !== builder`, `tier1_primary !== builder` (if present), `fallback !== builder`, and `primary !== fallback`.
+  - **Enforced Invariants:** Every model referenced in `primary_builder`, `security_builder`, `vibe_executor`, `systems_research`, or `architect_blueprint` (primary, secondary, fallback) MUST have an entry in `review_matrix`. For every entry: `primary !== builder`, `tier1_primary !== builder` (if present), `fallback !== builder`, and `primary !== fallback`. Each bound builder model matches exactly one entry, and every effective reviewer of that entry is compared with the bound model as well as with the entry's key (DEC-156).
 - `risk_tiers`: keys `"0"`, `"1"`, `"2"`, `"3"`, each containing `name`, `required_assurance` (`A0`..`A3`), `default_capabilities`, `require_spec`, `require_state_file`, `require_verify`, `require_receipt_gate`, `require_cross_model_audit`, `require_review_map`, `log_telemetry`.
+  - **Enforced Invariants:** At Tiers 2 and 3 every gate flag MUST be `true`, and so MUST `require_verify` at Tier 1. A profile may switch a gate on for a lower tier but never off for these (DEC-158, DEC-185). The only exemption from `require_verify` is the registered `study/socratic-session` default, which the playbook registry grants, never a profile (DEC-018).
 
 The shipped 2.0 document uses the consolidated schema definition in `profiles/schema.json`.
 It defines an alias catalog, shared invariants and gates, and three domains. Domain capability
@@ -318,9 +319,9 @@ Static reviewer projections must resolve a unique builder identity, preserve exa
 
 Compare recognized trailing effort variants to complete catalog labels in static lookup, including exclusive roles and reviewer conflicts. Retain ambiguity rejection (DEC-095).
 
-### 3.3 Exact Model Stack Mappings (Shipped in All 3 Profile Templates)
+### 3.3 Exact Model Stack Mappings (Shipped in `profiles/rcstack-main.yaml`, by Domain)
 
-| Capability | `rcstack-engineering.yaml` | `rcstack-study.yaml` | `rcstack-research.yaml` |
+| Capability | `rcstack-engineering` | `rcstack-study` | `rcstack-research` |
 | :--- | :--- | :--- | :--- |
 | `systems_research` | `GPT 6.2 Astra` *(fb: `Gemini 4 Neon`)* | `GPT 6.2 Astra` *(fb: `Claude Fable 5.2`)* | `GPT 6.2 Astra` *(fb: `Claude Opus 5.5`)* |
 | `architect_blueprint` | `Claude Fable 5.2` *(fb: `GPT 6.2 Astra`)* | `Claude Fable 5.2` *(fb: `GPT 6.2 Astra`)* | `Claude Fable 5.2` *(fb: `GPT 6.2 Astra`)* |
@@ -330,7 +331,7 @@ Compare recognized trailing effort variants to complete catalog labels in static
 | `deep_grounding` | `Gemini 4 Carbon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* | `Gemini 4 Neon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* | `Gemini 4 Neon` *(paired: `GPT 6.2 Astra`, fb: `GPT 6.2 Astra`)* |
 | `quick_lookup` | `Gemini 4 Hydrogen` *(`exclusive: true`)* | Same | Same |
 
-**Strict `review_matrix` (all 3 profiles, `reviewer != builder`):**
+**Strict `review_matrix` (all 3 domains, `reviewer != builder`):**
 - `Gemini 4 Neon` → `primary: Claude Opus 5.5`, `fallback: GPT 6.2 Sol`
 - `Claude Opus 5.5` → `primary: Gemini 4 Neon`, `fallback: GPT 6.2 Sol`
 - `GPT 6.2 Sol` → `primary: Claude Opus 5.5`, `tier1_primary: Gemini 4 Neon`, `fallback: Gemini 4 Neon`
@@ -345,6 +346,8 @@ Assurance is **mechanically derived from evidence**, never LLM self-rated confid
 - **`A1` (Mechanical — default Tier 1 floor, with the Socratic exception in section 2.4):** Format + lint + static/type checks pass (exit `0`).
 - **`A2` (Behavioral — Tier 2 floor):** `A1` + automated unit/integration tests covering changed paths pass + independent audit with `0` open `Blocker`s.
 - **`A3` (Hardened — Tier 3 floor):** `A2` + targeted edge-case/security/runtime proof + independent cross-family adversarial audit with `0` open `Blocker`s or `Major`s.
+
+Cross-family means that the reviewer and every builder come from different model vendors. The reviewer records it in the audit summary, and the receipt gate does not verify the value (DEC-240).
 
 ---
 
@@ -363,7 +366,8 @@ Assurance is **mechanically derived from evidence**, never LLM self-rated confid
 7. **Evergreen Repo Truth (`docs/decisions.md`):**
    Every entry MUST include `Date`, `Status`, `Decision`, **`Rejected Alternative`**, and **`Guardrail`**.
 8. **Ephemeral Active Task State (`~/.rcstack/runtime/state/<repo-slug>/<branch-slug>.md`):**
-   YAML frontmatter (`schema_version: 2`, `rev`, `repo`, `branch`, `profile`, `playbook`, `risk_tier`, `required_assurance`, `achieved_assurance`, `phase`, `base_sha`, `head_sha`, `verify_attempts`, `updated_at`) + Markdown body (`Active Goal`, `Admitted Receipts`, `Next Step`, `Open Blockers`). Mutated **exclusively** by `scripts/rc-state.mjs`.
+   YAML frontmatter (`schema_version: 2`, `rev`, `repo`, `branch`, `profile`, `playbook`, `risk_tier`, `required_assurance`, `achieved_assurance`, `phase`, `base_sha`, `head_sha`, `verify_attempts`, `updated_at`, the evidence fields `degraded_single_harness`, `degraded_reason`, `historical_assurance`, `overridden`, `contributors`, `audit`, `gap`, and, only while they apply, `blocked_from`, `escalated_from_tier`, `slice_findings`, `stale_evidence`) + Markdown body (`Active Goal`, `Admitted Receipts`, `Next Step`, `Open Blockers`). Mutated **exclusively** by `scripts/rc-state.mjs`.
+   `<repo-slug>` is by default the folder slug, `@` and the SHA-256 digest of the physical path of the repository's shared git directory, so linked worktrees share tasks and same-named repositories do not. `--repo-name <name>` selects the plain slug of that name instead. A record filed by name only is never adopted: where the repository has no task of its own on the branch, default commands, `rcstack gate` and `rcstack status` stop with `LEGACY_STATE` until that record is closed with `--repo-name` (DEC-107).
 
 ---
 
@@ -376,10 +380,10 @@ Each script in the closed set must execute when directly invoked through an equi
 The structured CLI must finish writing its complete output before exiting and preserve its command result when stdout is a pipe (DEC-085).
 
 ### 5.1 `scripts/verify.mjs`
-Supports `--slice=1`, `--slice=2`, or `--slice=3` (default `3`). Exits `0` on full pass, `1` on any error, printing `[PASS]`/`[FAIL]` diagnostics.
-- **Slice 1+ Checks:** `README.md`, `AGENTS.md`, `docs/decisions.md` (at least one `DEC-` entry with `Rejected Alternative:` + `Guardrail:`), `scripts/verify.mjs` exist; no top-level `playbooks/` directory; any directories under `skills/` are a strict subset of the approved 5 (`rc-router`, `rc-setup`, `rc-init`, `rc-doctor`, `rc-retro`). The system spec exists at `specs/initialization-build/spec.md`, the repository root holds no `playbooks`, `SPEC.md` or `spec.md` entry, and a `specs/` tree, when present, follows the feature-local layout of section 1.D (`--specs <dir>` runs that one check on any repository). Exact membership is enforced inside the closed subtrees of the section 1.A tree. `docs/` permits additional files and subdirectories under the owned-tree rules, and `docs/decisions.md` remains required and validated. The root itself is open, so any other top-level entry (for example `.archive/` or local ignored `/tools/`), tracked or not, is neither listed nor read. Paths that git ignores and does not track are skipped, as reported by `git ls-files --others --ignored --exclude-standard`; a tracked file is never skipped, and outside a git worktree nothing is. `--include-ignored` turns the skipping off, and `adapters/install.sh` always passes it, because it copies whole directories. Root-anchored `/tools/` in this repository's `.gitignore` stays outside the owned tree and release inputs without affecting target repositories bootstrapped by `rc-init`.
-- **Slice 2+ Checks:** `profiles/schema.json` valid JSON; `profiles/rcstack-main.yaml` parses via the strict zero-dependency YAML parser and all three projections satisfy `profiles/schema.json` and the **`reviewer != builder` invariant**; all 6 `contracts/*` exist (`telemetry-event.schema.json` valid JSON with `playbook.enum` aligned to all `tier >= 1` canonical playbooks); all 3 `rules/*.md` exist; `skills/rc-router/SKILL.md` passes skill contract + negative-boundary + zero-model-name checks; `skills/rc-router/playbooks/` contains `TEMPLATE.md` and ONLY the exact 20 approved playbooks, each passing frontmatter, `entry_mode === "router_only"`, verbatim `ROUTER-ONLY:` boundary, `## Do NOT Use When`, valid `required_capabilities` & `contracts` refs, profile tier-gate enforcement (with `study/socratic-session` at default `T1`/`A0` as the sole exception to `require_verify`, never by `A0` label alone), and zero hardcoded model names.
-- **Slice 3 (Full Default) Checks:** All 5 exact top-level skills exist and pass frontmatter, headings, negative boundaries, and zero-model-name checks; `scripts/rc-state.mjs`, `scripts/rc-receipt.mjs`, `scripts/rc-log.mjs` exist and pass `node --check`; `adapters/install.sh` exists, is executable (`chmod +x`), and passes `bash -n`; `tests/*.test.mjs` exist; all cross-references across skills, playbooks, contracts, scripts, and profiles resolve to real files.
+Supports `--slice=1`, `--slice=2`, or `--slice=3` (default `3`). Exits `0` on full pass, `1` on any error, printing `[PASS]`/`[FAIL]` diagnostics. `--profile <file>` and `--specs <dir>` check one input instead of the repository. Arguments that a mode would ignore are refused (DEC-176), and control and bidirectional formatting characters in names and arguments are printed as escapes (DEC-180).
+- **Slice 1+ Checks:** `README.md`, `AGENTS.md` (under 100 lines, with the verify command), `docs/decisions.md` (at least one `DEC-` entry, and text in all five fields of every entry, DEC-167), `scripts/verify.mjs` exist; no top-level `playbooks/` directory; any directories under `skills/` are a strict subset of the approved 5 (`rc-router`, `rc-setup`, `rc-init`, `rc-doctor`, `rc-retro`). The system spec exists at `specs/initialization-build/spec.md`, the repository root holds no `playbooks`, `SPEC.md`, `spec.md` or `node_modules` entry, and a `specs/` tree, when present, follows the feature-local layout of section 1.D (`--specs <dir>` runs that one check on any repository). Exact membership is enforced inside the closed subtrees of the section 1.A tree. `docs/` permits additional files and subdirectories under the owned-tree rules, and `docs/decisions.md` remains required and validated. The root itself is open, so any other top-level entry (for example `.archive/` or local ignored `/tools/`), tracked or not, is neither listed nor read. Paths that git ignores and does not track are skipped, as reported by `git ls-files --others --ignored --exclude-standard`; a tracked file is never skipped, and outside a git worktree nothing is. Git variables that name another repository or inject configuration are not passed on (DEC-184). `--include-ignored` turns the skipping off, and `adapters/install.sh` always passes it, because it copies whole directories. Root-anchored `/tools/` in this repository's `.gitignore` stays outside the owned tree and release inputs without affecting target repositories bootstrapped by `rc-init`. Scripts import only `node:` built-ins of the running Node.js and files inside `scripts/`; tests may also import files inside `tests/` (DEC-163, DEC-164). A root `package.json`, when present, is a regular file, and no `package.json` in the owned tree declares dependencies or workspaces and no `node_modules` exists there (DEC-165, DEC-166). An owned file or directory that a check needs and cannot read fails validation; it is never treated as absent or empty (DEC-159).
+- **Slice 2+ Checks:** `profiles/schema.json` valid JSON; `profiles/rcstack-main.yaml` parses via the strict zero-dependency YAML parser and all three projections satisfy `profiles/schema.json` and the **`reviewer != builder` invariant**; all 6 `contracts/*` exist with their required sections and fields (`telemetry-event.schema.json` valid JSON with `playbook.enum` aligned to all `tier >= 1` canonical playbooks); all 3 `rules/*.md` exist; `AGENTS.md`, `rules/` and `contracts/` name no concrete model; `skills/rc-router/SKILL.md` passes skill contract + negative-boundary + zero-model-name checks; `skills/rc-router/playbooks/` contains `TEMPLATE.md` and ONLY the exact 20 approved playbooks, each passing frontmatter, `entry_mode === "router_only"`, verbatim `ROUTER-ONLY:` boundary, `## Do NOT Use When`, valid `required_capabilities` & `contracts` refs, profile tier-gate enforcement (with `study/socratic-session` at default `T1`/`A0` as the sole exception to `require_verify`, never by `A0` label alone), and zero hardcoded model names. Each schema file holds a non-empty schema object that this validator fully enforces, including keyword value types and reference targets (DEC-161, DEC-162). Every path in the "Tier 3 Paths" list of `AGENTS.md` is matched by a `tier3_path_patterns` entry of the shipped profile; `--profile` does not apply this rule (DEC-183).
+- **Slice 3 (Full Default) Checks:** All 5 exact top-level skills exist and pass frontmatter, headings, negative boundaries, and zero-model-name checks; `scripts/` holds exactly the five tools of section 1.A, each passing `node --check`; `adapters/` holds exactly its four files, each executable (`chmod +x`), in strict mode and passing `bash -n`; `tests/` holds exactly the six suites; all cross-references across skills, playbooks, contracts, scripts, profiles, and docs resolve to real files.
 
 Source workspace amendment (DEC-039): root-anchored `/artifacts/` joins `/tools/` in rcstack's
 own `.gitignore`. These local root directories may exist without affecting source validation,
@@ -399,17 +403,21 @@ Honor a standalone --json request on option parsing errors across route, who-rev
 The state CLI rejects initialization for `project-planning` before any runtime writes.
 
 Atomic single-writer state mutator + local shadow git controller (`--runtime-dir <path>` defaults to `~/.rcstack/runtime`):
-- Ensures `<runtime-dir>` is initialized as a local-only git repo (`git init` if missing, no remote configured).
-- Acquires an atomic lock (`mkdir` or exclusive `O_CREAT|O_EXCL` lockfile with stale-lock check), verifies optimistic revision (`--expected-rev N`), writes temp file + atomic `rename`, increments `rev: N -> N+1`, and creates a local shadow git commit (`state(<repo>/<branch>): <OLD_PHASE> -> <NEW_PHASE> (rev <N>, <Ax>)`).
-- Subcommands: `init`, `transition` (where `--escalate-tier 3` atomically sets `profile: rcstack-engineering`, `playbook: security-critical`, `risk_tier: 3`, and `required_assurance: A3` in one shadow commit while preserving the first `escalated_from_tier`; lower-tier escalations and direct Tier 3 `init` retain their selected route; legacy committed states with `risk_tier: 3` and `escalated_from_tier` present the effective route on `show` without writing, persist it on the next successful mutation, and roll back failed commits to the original committed bytes), `show`, `reconcile` (compares state `head_sha` against live repo `git status`/`git rev-parse HEAD` — reporting drift where git beats state), `close` (`git rm` state file + commit on `SHIPPED`).
+- Ensures `<runtime-dir>` is initialized as a local-only git repo (`git init` if missing, no remote configured). Everything the script creates there is closed to group and others whatever the umask is; an existing open runtime directory is reported, never changed (DEC-125). A runtime directory inside the target repository is refused (DEC-114).
+- Reports no active task only when the runtime is absent, empty or readable without a record. An unreadable runtime, a damaged history or a detached shadow `HEAD` is an error (DEC-105, DEC-122).
+- Acquires an exclusive lockfile naming its owner. A running owner on this host is never displaced, an ended one is reclaimed at once, age (`--stale-lock-ms`) decides only for owners on another host or PID namespace, and a lock without an identifiable owner needs manual removal (DEC-108). A lock or guard that is not a regular file is refused at once, and a lock whose guard stays busy is left in place and named on stderr (DEC-117).
+- Under the lock, verifies optimistic revision (`--expected-rev N`), writes temp file + atomic `rename`, increments `rev: N -> N+1`, and creates a local shadow git commit (`state(<repo>/<branch>): <OLD_PHASE> -> <NEW_PHASE> (rev <N>, <Ax>)`).
+- Refuses with `STATE_PATH_INVALID` to write when any component below the runtime directory on the way to the state file is a link or not the expected kind of object (DEC-113).
+- `init` starts a task only on the checked-out branch, read from the full ref of `HEAD`; another `--branch` or a detached `HEAD` is refused. A transition is refused when the recorded base is not an ancestor of `HEAD` (DEC-104, DEC-116). `--base-sha` takes a commit ID or unique prefix, and git calls ignore inherited repository variables, replace refs and grafts (DEC-112, DEC-126).
+- Subcommands: `init`, `transition` (where `--escalate-tier 3` atomically sets `profile: rcstack-engineering`, `playbook: security-critical`, `risk_tier: 3`, and `required_assurance: A3` in one shadow commit while preserving the first `escalated_from_tier`; lower-tier escalations and direct Tier 3 `init` retain their selected route; legacy committed states with `risk_tier: 3` and `escalated_from_tier` present the effective route on `show` without writing, persist it on the next successful mutation, and roll back failed commits to the original committed bytes), `show`, `reconcile` (compares state `head_sha` against live repo `git status`/`git rev-parse HEAD` — reporting drift where git beats state), `close` (`git rm` state file + commit on `SHIPPED`; `--abandon` also discards an unfinished task or a record that cannot be parsed, DEC-128).
 
 #### Deterministic enforcement (DEC-053 through DEC-055)
 
 Apply the approved interfaces in `specs/deterministic-enforcement/spec.md`. Direct receipts, state admission and CLI gate share validation. Keep the 11 receipt fields. With no separate audit, cap at A1 and expose no independent counts. With one, require the exact resolved range, matching verified head, counts, verdict, fresh independent reviewer and separate matching contributor roster. Reject malformed evidence. A3 requires affirmative cross-family evidence as well as hardened checks. The explicit CLI gate requires current HEAD.
 
-Persist aggregate contributors, validated audit summary, degraded reason and gap disposition in v2 state. Read v1 without rewriting history, exposing original credit separately and capping effective assurance at A1 until revalidation. Upgrade on successful mutation only. Recovery requires explicit restoration and current full review. Disclosure at review and revision-specific human acceptance at shipping are separate. Reject replay, dirty trees, blockers and mandatory-gate overrides. Retain measured assurance. Declarations do not authenticate people or prove execution.
+Persist aggregate contributors, validated audit summary, degraded reason and gap disposition in v2 state. Read v1 without rewriting history, exposing original credit separately and capping effective assurance at A1 until revalidation. Upgrade on successful mutation only. Stored evidence that the current identity rules refuse is handled in a similar way (DEC-127): the task loads at A1 at most, `stale_evidence` keeps the original audit and credit, and review and shipping are refused until a fresh audit of the whole task is admitted. Recovery requires explicit restoration and current full review. Disclosure at review and revision-specific human acceptance at shipping are separate. Reject replay, dirty trees, blockers and mandatory-gate overrides. Retain measured assurance. Declarations do not authenticate people or prove execution.
 
-DEC-056 requires versioned identities and conservative reviewer overlap checks for partial model labels. DEC-057 uses normalized equality alone for roster duplicates, matching and accumulation. Only trusted system aliases at the filesystem root may be resolved before the no-symlink walk. Same-head updates cannot discard an adverse audit without fresh integrated review. The gap reason identifies the primary limitation.
+DEC-056 requires versioned identities and conservative reviewer overlap checks for partial model labels. The overlap check ignores provider and harness labels, so the same model under two of them cannot review itself (DEC-133). Admission refuses opaque identifiers and numbered placeholders as identities (DEC-142). DEC-057 uses normalized equality alone for roster duplicates, matching and accumulation, and that equality requires the same explicit version components; names outside printable ASCII are rejected as unverifiable (DEC-134). Audit paths are walked one component at a time in the order the system opens them; only one trusted system alias directly below the filesystem root may be followed, and any other link is refused before a later parent step is read (DEC-136). Same-head updates cannot discard an adverse audit without fresh integrated review. An adverse audit of a slice that ends at the current head blocks review and shipping, caps achieved assurance at A1 and appears as an open blocker until a full audit or a new head. An approved slice with open Majors does the same at Tier 3 and elsewhere lowers A3 to A2 with the gap reason `open-majors` (DEC-109). The gap reason identifies the primary limitation.
 
 For structured CLI commands, empty `RCSTACK_HOME` has the same meaning as an unset value. Explicit `--rcstack-home` and `--runtime-dir` retain precedence (DEC-061).
 
@@ -420,11 +428,11 @@ A repeated revision and range do not prove task identity. The active CLI gate mu
 The active CLI gate reports observed drift codes and details in human-readable and JSON output (DEC-089).
 
 ### 5.3 `scripts/rc-receipt.mjs`
-4-point deterministic Work Receipt admission gate (`--receipt <file|->`, `--repo <path>`, optional `--allowed-paths <glob,glob>`):
-1. **Schema Completeness:** All required fields present and typed correctly.
-2. **Git Boundary & Cleanliness:** Verifies `git diff --name-only <base_sha>..<head_sha>` exactly matches `files_touched`, every touched file is within `--allowed-paths` (when provided), and working tree is clean (`git status --porcelain` empty).
+4-point deterministic Work Receipt admission gate (`--receipt <file|->`, `--repo <path>`, optional `--allowed-paths <glob,glob>`, and `--audit <file>` with `--contributor <identity>` for each author):
+1. **Schema Completeness:** All required fields present and typed correctly. The document holds exactly one receipt (DEC-131), is valid UTF-8 (DEC-147) and at most 4 MiB (DEC-148), and repeats no field (DEC-132). A JSON number that is an integer only after rounding is refused (DEC-143), and YAML receipts must double-quote both commit IDs (DEC-144). Prose before the fenced receipt may begin with a brace, unless it could be a broken raw JSON receipt (DEC-146).
+2. **Git Boundary & Cleanliness:** Verifies `git diff --name-only <base_sha>..<head_sha>` exactly matches `files_touched`, every touched file is within `--allowed-paths` (when provided), and working tree is clean (`git status --porcelain` empty, and no file marked assume-unchanged or skip-worktree differs from the index; files absent under a sparse checkout are accepted, DEC-150). Both revisions must be commit IDs or unique commit prefixes, never branch or tag names (DEC-139). Git reads the real commits of the checkout it opens for `--repo` as given, ignoring replace refs, grafts and inherited repository variables (DEC-130, DEC-137, DEC-151). A changed path that is not valid UTF-8 (DEC-138) or a malformed `--allowed-paths` list (DEC-145) is a rejection. After all evidence is read, `HEAD` and cleanliness are checked again (DEC-141).
 3. **Command Proof:** `verify_cmd` non-empty and `verify_exit_code === 0`.
-4. **Mechanical Assurance Tagging:** Computes `A0` / `A1` / `A2` / `A3` from verified receipt and matching audit evidence (DEC-053) and prints structured JSON admission output; exits `0` on `ADMITTED`, `1` on `REJECTED` with exact failure reasons.
+4. **Mechanical Assurance Tagging:** Computes `A0` / `A1` / `A2` / `A3` from verified receipt and matching audit evidence (DEC-053) and prints structured JSON admission output; exits `0` on `ADMITTED`, `1` on `REJECTED` with exact failure reasons. The audit file must lie outside the checkout and its git directories, judged by whole path components (DEC-135), and must not change while it is read (DEC-140).
 
 Explicit CLI receipt gating must recheck the current target and a clean Git working tree after admission, failing closed on a changed or unreadable checkout (DEC-063).
 
@@ -449,11 +457,13 @@ A telemetry schema override must preserve the complete canonical event and its f
 
 Every listed consensus contributor and reviewer must have a nonempty identity after removing all recognized trailing effort markers (DEC-071).
 
-Default telemetry output respects nonempty `RCSTACK_HOME` after `--file` and `--runtime-dir`. An empty override retains the normal home default (DEC-072).
+Default telemetry output respects nonempty `RCSTACK_HOME` after `--file` and `--runtime-dir`. An empty override retains the normal home default (DEC-072). A location whose `..` leads elsewhere than its text says is refused (DEC-235).
 
 Consensus identity comparison distinguishes different explicit version components within the same span of digits. Compact snapshots must not shift comparisons across words. Keep eight-digit or four-two-two digit snapshot labels separate from adjacent version components in either order and preserve moved spellings. Preserve existing compact-alias, effort and non-consensus behavior (DEC-073).
 
 Branch labels in new telemetry events may not be absolute filesystem paths, including POSIX, Windows drive-rooted and network forms (DEC-074).
+
+Repository, branch and model names may not contain control characters or bidirectional embeddings, overrides and isolates; statistics count stored rows that do as malformed (DEC-102). The logger rejects a count that is not a safe integer, and statistics report a total beyond that range as the largest safe integer with a warning.
 
 The statistics reader must reject malformed event shapes before aggregation, warn per invalid line and continue. Historical degraded outcomes remain readable without reviewer credit (DEC-084).
 
@@ -481,33 +491,47 @@ prevent a claim of completed compatibility; no browser package is added to the i
 
 ### 5.5 `adapters/install.sh`
 Idempotent POSIX `bash` promoter & harness linker (`set -euo pipefail`):
-- Flags: `--from-local` (default), `--from-release --release-commit <sha>`, `--sync-shipped-profiles` (overwrites machine-local profiles whose filenames match shipped release profiles while preserving custom profiles), `--dry-run` (zero mutations), `--home <dir>` (default `$HOME`, used by `tests/install.test.mjs` for hermetic testing), `--rcstack-home <dir>` (default `$HOME/.rcstack`).
+- Flags: `--from-local` (default), `--from-release --release-commit <sha>`, `--sync-shipped-profiles` (overwrites machine-local profiles whose filenames match shipped release profiles, each one that differs only after a complete backup under an unused name, while preserving custom profiles, DEC-197), `--dry-run` (zero mutations), `--home <dir>` (default `$HOME`, used by `tests/install.test.mjs` for hermetic testing), `--rcstack-home <dir>` (default `$HOME/.rcstack`). An empty or option-like directory value is refused (DEC-199).
 - Stages `rules/`, `profiles/` (into `defaults/profiles/`), `contracts/`, `scripts/`, `skills/`, and `adapters/rcstack.sh` (as `bin/rcstack`) into a temporary staging dir inside `~/.rcstack/` and atomically swaps into `~/.rcstack/dist/`. Nothing else is staged: `specs/`, `docs/`, and `tests/` are source-only.
-- Writes `~/.rcstack/install-meta.json` (`version`, `commit_sha`, `source: "local"`, `installed_at`).
+- Writes `~/.rcstack/install-meta.json` (`version`, `commit_sha`, `source` (`"local"` or `"release"`), `dirty`, `installed_at`). `dirty` is left out when `git status` fails on a checkout (DEC-203).
 - Seeds `~/.rcstack/profiles/rcstack-main.yaml` when no local consolidated or legacy profile
-  exists. Existing profile files are preserved on normal installs; `--sync-shipped-profiles`
+  exists. A consolidated or legacy profile name that holds anything but a regular file, a symbolic
+  link included, is refused before any change (DEC-195). Existing profile files are preserved on
+  normal installs; `--sync-shipped-profiles`
   (used by `rcstack update`) overwrites shipped profile filenames with the release's version while
   preserving custom profiles.
 - Release packaging takes a tagged commit, includes the source tree required by verify, and
   generates an installer pinned to the tag and archive digest. The release installer verifies
-  the download before promotion and records the packaged commit with source `release`.
+  the download before promotion and records the packaged commit with source `release`. The
+  builder ignores inherited repository variables and replace refs, refuses when the staged files
+  differ from the tagged tree (DEC-210), and publishes the archive and installer as one pair or
+  restores the prior pair (DEC-214). The rendered installer is one brace group, so a truncated copy
+  fails to parse (DEC-227), and its preview prints the arguments that the real run forwards (DEC-226).
 - `adapters/rcstack.sh` (symlinked at `~/.local/bin/rcstack` → `~/.rcstack/dist/bin/rcstack`)
   provides `rcstack update` and `rcstack update --check` to query the latest GitHub Release over
-  HTTPS, verify the release installer/archive, and install with `--sync-shipped-profiles`.
-- Initializes `~/.rcstack/runtime/` with `git init` if `.git` is missing.
+  HTTPS, verify the release installer/archive, and install with `--sync-shipped-profiles`. An update
+  succeeds only when the installed metadata then records the target version.
+- Initializes `~/.rcstack/runtime/` with `git init` if `.git` is missing. Git location variables inherited from the caller, such as `GIT_DIR`, never select the source or the runtime repository (DEC-205).
 - Symlinks ONLY the **5 top-level skills** from `~/.rcstack/dist/skills/<skill>` into `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, and `~/.cursor/skills`.
 - If a destination exists and is a non-symlink file/directory, refuses to overwrite and exits non-zero.
+- An existing `dist/` is replaced only when it is empty or holds the regular file `skills/rc-router/SKILL.md`; any other directory there is a collision (DEC-190).
+- Refuses when the source, the home or any destination directory resolves to `dist/` or a path below it, because the swap deletes the previous tree (DEC-191).
+- Refuses when any destination directory resolves into the source checkout; aliases to unrelated directories are allowed (DEC-192).
+- Repoints an existing `~/.local/bin/rcstack` link only when its target names a path inside `dist` that runs through no symbolic link (DEC-193).
+- Refuses when a required directory sits at, or is reached through, a place where a link is planned, or when an existing ancestor of the rcstack home is not a directory (DEC-194).
+- Refuses, in the preview too, while `~/.rcstack/.install.lock` exists (DEC-202).
+- Runs every destination check in preflight and again immediately before the swap; a collision found there replaces nothing (DEC-206).
 - The installed shell commands `status`, `doctor`, `profile`, `rollback` and `version` select the runtime using `--rcstack-home`, then nonempty `RCSTACK_HOME`, then `.rcstack` under `--home` or `HOME` (DEC-058). The runtime override does not relocate harness links.
 
 Installed CLI metadata readers validate nonempty version, commit and source values before shell field splitting. Corrupt records cannot be reported healthy or treated as usable installed versions. Version comparison requires an installed numeric triplet unless metadata is absent (DEC-075).
 
 Doctor must inspect the intended shadow repository, fail on an unsuccessful remote check and distinguish that failure from a successful empty listing (DEC-076).
 
-Doctor verifies the complete set of installed skill names, including hidden entries, using exact filename comparisons (DEC-077).
+Doctor verifies the complete set of installed skill names, including hidden entries, using exact filename comparisons (DEC-077). Any symbolic link inside the installed skills is a corrupted installation (DEC-234).
 
-The profile diff command must distinguish ordinary file differences from comparison errors and return a failure for errors (DEC-078).
+The profile diff command must distinguish ordinary file differences from comparison errors and return a failure for errors (DEC-078). Profile validation refuses links and special files (DEC-233).
 
-The rollback command must reject empty backup names and combined list, latest and named profile selectors before taking any action (DEC-079).
+The rollback command must reject empty backup names and combined list, latest and named profile selectors before taking any action (DEC-079). Rollback restores only over an absent or regular profile and never overwrites a file: a concurrent save stays current or is kept in a named backup (DEC-231, DEC-232).
 
 Status displays the complete active route, tier and actual assurance floor, matching the read-only task details to its reconciliation and preserving drift reporting (DEC-080).
 
@@ -523,13 +547,16 @@ Only a missing metadata path can report no installed version. Treat permission a
 
 Do not use an empty or long-option token as a directory override when selecting the structured CLI. Reject missing values before dispatch using the structured usage-error format and forward valid arguments unchanged (DEC-098).
 
+Uninstall removes a known link name only when the link resolves to the selected `dist` or into it, and preserves ambiguous targets (DEC-229). Doctor and uninstall resolve the selected runtime path to one absolute spelling before inspection. Both refuse a path whose `..` leads elsewhere than its text says, and neither accepts a runtime root that is itself a link (DEC-230).
+
 ### 5.6 `tests/` (`node --test`)
 Hermetic unit tests (zero external deps, zero writes outside `os.tmpdir()`) verifying:
-- `verify.test.mjs`: passes on valid repo; fails on rogue skill, hardcoded model name in skill/playbook, missing `ROUTER-ONLY:`, `reviewer == builder`, or a directory under `specs/` without a `spec.md`.
+- `verify.test.mjs`: passes on valid repo; fails on rogue skill, hardcoded model name in skill/playbook, missing `ROUTER-ONLY:`, `reviewer == builder`, a lowered tier gate, an uncovered Tier 3 path, an unreadable owned file, or a directory under `specs/` without a `spec.md`.
 - `rc-state.test.mjs`: `init` → `transition` (shadow git commit + `rev` increment) → optimistic rev conflict rejection → `reconcile` → `close`.
 - `rc-receipt.test.mjs`: admits valid clean-tree receipt with correct `A1/A2/A3` tag; rejects dirty tree, out-of-bounds file diff, non-zero exit code, or missing fields.
 - `rc-log.test.mjs`: validates & appends valid JSONL row; rejects malformed schema or self-review violation.
-- `install.test.mjs`: tests `--dry-run` (zero writes), `--from-local` promote into temp `--home`, verifies harness symlinks point to `<rcstack-home>/dist/skills/*` (NOT source repo), verifies existing user profile edits are preserved on re-run (idempotency), verifies non-symlink collision refusal, and verifies `specs/` is never staged into `dist/`.
+- `rc-cli.test.mjs`: `route`, `who-reviews`, `stats` and `gate` against disposable runtimes, including the failures the gate must report.
+- `install.test.mjs`: tests `--dry-run` (zero writes), `--from-local` promote into temp `--home`, verifies harness symlinks point to `<rcstack-home>/dist/skills/*` (NOT source repo), verifies existing user profile edits are preserved on re-run (idempotency), verifies non-symlink collision refusal, and verifies `specs/` is never staged into `dist/`. It also covers the release builder, the release installer and the `rcstack` shell commands.
 
 CLI test subprocesses must discard an inherited `RCSTACK_HOME` before applying explicit overrides within their disposable fixtures (DEC-059).
 
@@ -542,9 +569,9 @@ Build strictly in 3 sequential vertical slices. Verify each slice before advanci
 - **Slice 1 — Foundation & Validator First:**
   - Clean repo skeleton, `AGENTS.md`, `README.md`, `specs/initialization-build/spec.md`, initial `docs/decisions.md` (recording the 3-directory split, 5-skill layout, router-only playbooks, `A0–A3` assurance, shadow-git state, and `reviewer != builder`), and complete `scripts/verify.mjs` (`--slice=1|2|3`).
   - **Gate:** `node scripts/verify.mjs --slice=1` passes with 0 errors.
-- **Slice 2 — Profiles, Contracts, Rules, `rc-router` & 14 Playbooks:**
-  - `profiles/schema.json`, `profiles/rcstack-main.yaml`, all 6 `contracts/*`, all 3 `rules/*.md`, `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/TEMPLATE.md`, and all 14 nested playbooks.
+- **Slice 2 — Profiles, Contracts, Rules, `rc-router` & 20 Playbooks:**
+  - `profiles/schema.json`, `profiles/rcstack-main.yaml`, all 6 `contracts/*`, all 3 `rules/*.md`, `skills/rc-router/SKILL.md`, `skills/rc-router/playbooks/TEMPLATE.md`, and all 20 nested playbooks.
   - **Gate:** `node scripts/verify.mjs --slice=2` passes with 0 errors.
 - **Slice 3 — Remaining 4 Skills, Deterministic Scripts, Installer & Unit Tests:**
-  - `skills/{rc-setup,rc-init,rc-doctor,rc-retro}/SKILL.md`, `scripts/{rc-state,rc-receipt,rc-log}.mjs`, `adapters/install.sh`, and `tests/*.test.mjs`.
+  - `skills/{rc-setup,rc-init,rc-doctor,rc-retro}/SKILL.md`, `scripts/{rc-state,rc-receipt,rc-log,rc-cli}.mjs`, the four `adapters/` files, and `tests/*.test.mjs`.
   - **Gate:** `node scripts/verify.mjs`, `node --test tests/*.test.mjs`, and `bash adapters/install.sh --dry-run` all pass with 0 errors.
