@@ -352,17 +352,21 @@ for parent in "$HOME_DIR/.local" "$HOME_DIR/.local/bin"; do
   if present "$parent" && [ ! -d "$parent" ]; then collide "$parent exists and is not a directory"; fi
 done
 # True when a CLI link target belongs to the installed dist, so the link may be repointed. The text must
-# name a path below dist without ".", ".." or empty components, and must not leave dist through a link.
-# A relative target is refused: this installer only ever writes absolute ones.
+# name a path below dist without ".", ".." or empty components. No part of it may be a link, not even one
+# that leads nowhere, because this installer never puts a link in dist. It may name something that is gone.
+# A relative target or one with a newline is refused: this installer never writes either.
 owned_cli_target() {
-  local parent dist
+  local parent dist part="$1"
   [ "$1" != "$DIST/bin/rcstack" ] || return 0
   case "$1/" in
-    */../* | */./* | *//*) return 1 ;;
+    *$'\n'* | */../* | */./* | *//*) return 1 ;;
     "$DIST"/*) ;;
     *) return 1 ;;
   esac
-  [ ! -L "$1" ] || return 1
+  while [ "$part" != "$DIST" ]; do
+    [ ! -L "$part" ] || return 1
+    part="${part%/*}"
+  done
   parent="$(physical "$(dirname "$1")")" || return 1
   dist="$(physical "$DIST")" || return 1
   within "$parent" "$dist"

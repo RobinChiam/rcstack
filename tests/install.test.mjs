@@ -2044,6 +2044,40 @@ describe('refusals', () => {
     }
   });
 
+  test('refuses a CLI link whose path below dist runs through any link, even one that cannot be followed', () => {
+    for (const [label, name, target] of [
+      ['a dangling link', 'escape', '/outside/missing-dir'],
+      ['a link loop', 'escape', 'escape'],
+      ['a loop of two', 'escape', 'back'],
+      ['a directory link whose name ends in a newline', 'escape\n', null],
+      ['a link deeper down', 'bin/escape', '/outside/missing-dir'],
+    ]) {
+      const home = freshHome();
+      const dist = path.join(home, '.rcstack', 'dist');
+      const cliLink = path.join(home, '.local/bin/rcstack');
+      const other = path.join(home, 'other');
+      fs.mkdirSync(path.join(dist, 'skills/rc-router'), { recursive: true });
+      fs.writeFileSync(path.join(dist, 'skills/rc-router/SKILL.md'), 'an rcstack dist\n');
+      fs.mkdirSync(path.join(dist, 'bin'));
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(other, 'other-tool'), 'keep\n');
+      fs.symlinkSync(target ?? other, path.join(dist, name));
+      if (target === 'back') fs.symlinkSync('escape', path.join(dist, 'back'));
+      fs.mkdirSync(path.dirname(cliLink), { recursive: true });
+      for (const tail of ['other-tool', 'deeper/other-tool']) {
+        fs.rmSync(cliLink, { force: true });
+        fs.symlinkSync(`${dist}/${name}/${tail}`, cliLink);
+        const before = snapshot(home);
+        for (const args of [['--dry-run'], []]) {
+          const res = install(home, args);
+          assert.equal(res.status, 1, `${label}: ${tail} ${args.join(' ')}\n${res.out}`);
+          assert.match(res.stderr, /COLLISION: .*\.local\/bin\/rcstack is a symbolic link to an unrelated target/, label);
+          assert.deepEqual(snapshot(home), before, `${label}: the link and its target are kept`);
+        }
+      }
+    }
+  });
+
   test('keeps an exact CLI link and repoints one to another path inside dist', () => {
     const home = freshHome();
     const cliLink = path.join(home, '.local/bin/rcstack');
