@@ -6,9 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { spawnSync } from 'node:child_process';
+import { spawnSync as spawnChild } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { globToRegExp, parseYaml } from '../scripts/verify.mjs';
+import { contributorConflict } from '../scripts/rc-receipt.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SANDBOX = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rcstack-rc-cli-'));
@@ -31,6 +32,18 @@ function freshDir(prefix) {
   const dir = path.join(SANDBOX, `${prefix}-${n}`);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+// git exports its location to hooks and `rebase --exec`, and a child that inherits it writes to that
+// repository instead of its fixture. Every child in this file starts here, without those variables.
+const GIT_LOCATION = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX',
+];
+function spawnSync(file, args, options = {}) {
+  const env = { ...(options.env ?? process.env) };
+  for (const name of GIT_LOCATION) delete env[name];
+  return spawnChild(file, args, { ...options, env });
 }
 
 function gitEnv() {
@@ -59,6 +72,49 @@ function installSandbox() {
 function runCli(cli, home, args) {
   return spawnSync(cli, args, { encoding: 'utf8', env: { ...gitEnv(), HOME: home } });
 }
+
+test('fixture children never write to a repository named by inherited git location variables', () => {
+  const decoy = freshDir('decoy');
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', decoy, ...args], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q', '-b', 'decoy');
+  fs.writeFileSync(path.join(decoy, 'kept'), 'kept');
+  git('add', 'kept');
+  git('commit', '-qm', 'decoy');
+  const snapshot = () => fs.readdirSync(decoy, { recursive: true }).sort().map((name) => {
+    const file = path.join(decoy, name);
+    return [name, fs.statSync(file).isFile() ? fs.readFileSync(file).toString('base64') : null];
+  });
+  const before = snapshot();
+  const dir = path.join(decoy, '.git');
+  const location = {
+    GIT_DIR: dir, GIT_WORK_TREE: decoy, GIT_COMMON_DIR: dir, GIT_INDEX_FILE: path.join(dir, 'index'),
+    GIT_OBJECT_DIRECTORY: path.join(dir, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(dir, 'objects'),
+    GIT_NAMESPACE: 'decoy', GIT_CEILING_DIRECTORIES: SANDBOX, GIT_PREFIX: 'decoy/',
+  };
+  const old = Object.fromEntries(Object.keys(location).map((name) => [name, process.env[name]]));
+  const cases = [['GIT_DIR'], ['GIT_DIR', 'GIT_WORK_TREE'], ['GIT_INDEX_FILE'], ['GIT_OBJECT_DIRECTORY'], Object.keys(location)];
+  try {
+    for (const names of cases) {
+      for (const name of Object.keys(location)) delete process.env[name];
+      for (const name of names) process.env[name] = location[name];
+      const f = gateFixture();
+      assert.deepEqual(snapshot(), before, `${names}: the decoy is unchanged`);
+      f.state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'test');
+      assert.equal(f.gate().data.status, 'FAIL', `${names}: the gate reads the fixture`);
+      const inherited = spawnSync(process.execPath, ['-p', 'JSON.stringify(Object.keys(process.env))'], { encoding: 'utf8' });
+      assert.deepEqual(JSON.parse(inherited.stdout).filter((name) => Object.hasOwn(location, name)), []);
+      assert.deepEqual(snapshot(), before, `${names}: the decoy is unchanged`);
+    }
+  } finally {
+    for (const [name, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
 
 test('fixture runtime isolation keeps structured commands under the test home', () => {
   const home = freshDir('isolated-home');
@@ -1624,6 +1680,62 @@ test('gate treats an empty RCSTACK_HOME as unset outside the target repository',
   assert.deepEqual(gate(['--rcstack-home', other, '--runtime-dir', runtime], conflict), expected);
 });
 
+test('gate reports a runtime directory it cannot inspect as an error, never as an idle repository', () => {
+  const { home, runtime, state, gate } = gateFixture();
+  const at = (dir, ...extra) => gate(['--runtime-dir', dir, ...extra]);
+  const refused = (dir, label) => {
+    for (const extra of [[], ['--require-state']]) {
+      const result = at(dir, ...extra);
+      assert.equal(result.exit, 1, `${label}: ${JSON.stringify(result.data)}`);
+      assert.equal(result.data.status, 'ERROR', label);
+      assert.ok(result.data.error.includes(dir), `${label}: ${result.data.error}`);
+    }
+  };
+  // Controls: a missing runtime and one that only holds telemetry have no active task.
+  const telemetryOnly = path.join(home, 'telemetry-only');
+  fs.mkdirSync(telemetryOnly);
+  fs.writeFileSync(path.join(telemetryOnly, 'telemetry.jsonl'), '');
+  const linkedIdle = path.join(home, 'linked-idle');
+  fs.symlinkSync(telemetryOnly, linkedIdle);
+  for (const dir of [path.join(home, 'absent'), telemetryOnly, linkedIdle]) {
+    const idle = at(dir);
+    assert.equal(idle.exit, 0, JSON.stringify(idle.data));
+    assert.equal(idle.data.status, 'PASS');
+    const required = at(dir, '--require-state');
+    assert.equal(required.exit, 1);
+    assert.equal(required.data.status, 'FAIL');
+  }
+
+  state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'test');
+  const failing = at(runtime);
+  assert.equal(failing.exit, 1);
+  assert.equal(failing.data.status, 'FAIL');
+  const linked = path.join(home, 'linked-runtime');
+  fs.symlinkSync(runtime, linked);
+  assert.deepEqual(at(linked), failing, 'a linked runtime reads the same task');
+
+  const file = path.join(home, 'regular-file');
+  fs.writeFileSync(file, '');
+  refused(file, 'regular file');
+  refused(path.join(file, 'runtime'), 'path below a regular file');
+  const loop = path.join(home, 'loop');
+  fs.symlinkSync(loop, loop);
+  refused(loop, 'link loop');
+  // Permission bits do not restrict root.
+  if (process.getuid?.() !== 0) {
+    for (const [target, mode] of [[runtime, 0o000], [runtime, 0o600], [path.dirname(runtime), 0o000]]) {
+      const before = fs.statSync(target).mode & 0o777;
+      fs.chmodSync(target, mode);
+      try {
+        refused(runtime, `${path.basename(target)} mode ${mode.toString(8)}`);
+      } finally {
+        fs.chmodSync(target, before);
+      }
+    }
+  }
+  assert.deepEqual(at(runtime), failing);
+});
+
 // These fixtures schedule a real Git change after a child takes a snapshot. They
 // leave the child's result untouched and check that the scheduling point ran.
 function gateAfterChange(f, script, change, args = []) {
@@ -1769,6 +1881,81 @@ test('gate receipt snapshot keeps stdin receipts and rejects an untracked file o
   assert.equal(f.gate(['--receipt', receipt, ...proof]).exit, 1, 'file input agrees');
 });
 
+test('gate receipt stdin waits for a slow producer and reads past the pipe buffer', () => {
+  const f = gateFixture();
+  const { receipt, proof } = gateEvidence(f);
+  const large = path.join(f.home, 'large-receipt.json');
+  const padded = { ...JSON.parse(fs.readFileSync(receipt, 'utf8')), assumptions: ['x'.repeat(400 * 1024)] };
+  fs.writeFileSync(large, JSON.stringify(padded));
+  const tmp = path.join(f.home, 'tmp');
+  fs.mkdirSync(tmp);
+  const viaShell = (producer, file, TMPDIR = tmp) => {
+    const res = spawnSync('bash', ['-c', `${producer} | "\${@:2}"`, 'fixture', file, process.execPath,
+      path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', f.repo, '--receipt', '-', ...proof,
+      '--min-assurance', 'A2', '--json'], {
+      encoding: 'utf8', cwd: f.cwd, env: { ...gitEnv(), HOME: f.home, TMPDIR }, timeout: 60000,
+    });
+    assert.ok(res.stdout, res.stderr);
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  for (const file of [receipt, large]) {
+    const expected = f.gate(['--receipt', file, ...proof, '--min-assurance', 'A2']);
+    assert.equal(expected.exit, 0, JSON.stringify(expected.data));
+    assert.deepEqual(viaShell('cat "$1"', file), expected);
+    assert.deepEqual(viaShell('{ sleep 2; head -c 100 "$1"; sleep 1; tail -c +101 "$1"; }', file), expected);
+  }
+  assert.deepEqual(fs.readdirSync(tmp), [], 'no receipt copy is left behind');
+  // A temporary directory inside the target must not make the measured tree dirty.
+  assert.equal(viaShell('cat "$1"', large, f.repo).exit, 0);
+  assert.equal(f.git('status', '--porcelain'), '');
+  assert.equal(viaShell('true', receipt).data.status, 'FAIL', 'empty input is still refused');
+});
+
+test('gate admits a receipt whose admission output exceeds 1 MiB and reports truncated output as an error', () => {
+  const f = gateFixture();
+  const base = f.git('rev-parse', 'HEAD');
+  // Long paths reach the size of a very large change with few files.
+  const deep = Array.from({ length: 12 }, () => 'd'.repeat(200)).join('/');
+  const files = Array.from({ length: 600 }, (_, i) => `${deep}/file-${i}`);
+  fs.mkdirSync(path.join(f.repo, deep), { recursive: true });
+  for (const name of files) fs.writeFileSync(path.join(f.repo, name), 'x');
+  f.git('add', '-A');
+  f.git('commit', '-qm', 'large change');
+  const receipt = path.join(f.home, 'receipt.json');
+  fs.writeFileSync(receipt, JSON.stringify({
+    base_sha: base, head_sha: f.git('rev-parse', 'HEAD'), audit_blockers: null, audit_majors: null,
+    slice: 'large change', files_touched: files, verify_cmd: 'true', verify_exit_code: 0,
+    checks_passed: ['mechanical'], assumptions: [], review_hotspot: [`${files[0]}:1`],
+  }));
+  const direct = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-receipt.mjs'), '--receipt', receipt, '--repo', f.repo], {
+    encoding: 'utf8', env: { ...gitEnv(), HOME: f.home }, maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.ok(direct.stdout.length > 1024 * 1024);
+  const large = f.gate(['--receipt', receipt]);
+  assert.equal(large.exit, 0, JSON.stringify(large.data).slice(0, 300));
+  assert.equal(large.data.status, 'PASS');
+  assert.equal(large.data.achieved_assurance, 'A1');
+
+  // Past any cap, a complete JSON prefix must not be judged as if the child had finished.
+  fs.writeFileSync(path.join(f.cwd, 'flood.cjs'), `
+    const fs = require('node:fs');
+    if (require('node:path').basename(process.argv[1]) === 'rc-receipt.mjs') {
+      process.on('exit', () => {
+        const chunk = Buffer.alloc(1024 * 1024, ' ');
+        for (let left = 65 * chunk.length; left > 0;) {
+          try { left -= fs.writeSync(1, chunk); } catch (err) { if (err.code !== 'EAGAIN') throw err; }
+        }
+      });
+    }
+  `);
+  const flooded = f.gate(['--receipt', receipt], { NODE_OPTIONS: '--require ./flood.cjs' });
+  assert.equal(flooded.exit, 1);
+  assert.equal(flooded.data.status, 'ERROR', JSON.stringify(flooded.data).slice(0, 300));
+  assert.match(flooded.data.error, /rc-receipt\.mjs did not finish/);
+  assert.ok(flooded.data.error.length < 1000);
+});
+
 function projectionFixture() {
   const home = freshDir('projection-home');
   const rc = path.join(home, '.rcstack');
@@ -1885,6 +2072,45 @@ test('reviewer lookup preserves exact catalog names even when effort normalizati
     const denied = run('who-reviews', name);
     assert.equal(denied.exit, 1);
     assert.match(denied.data.error, /exclusive/);
+  }
+});
+
+test('route lists the reviewer of a model named like an inherited object property', () => {
+  const { home, profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  const control = run('route', 'feature-build');
+  assert.equal(control.exit, 0, JSON.stringify(control.data));
+  const builder = control.data.capabilities.primary_builder.primary;
+  for (const name of ['__proto__', 'constructor', 'toString']) {
+    fs.writeFileSync(profile, original.replace(`"${builder}"`, `"${name}"`));
+    const renamed = run('route', 'feature-build');
+    assert.equal(renamed.exit, 0, JSON.stringify(renamed.data));
+    assert.equal(renamed.data.capabilities.primary_builder.primary, name);
+    assert.deepEqual(Object.keys(renamed.data.reviewers),
+      Object.keys(control.data.reviewers).map((model) => (model === builder ? name : model)));
+    const row = Object.entries(renamed.data.reviewers).find(([model]) => model === name)[1];
+    assert.deepEqual(row, { ...control.data.reviewers[builder], builder: name });
+    const text = runCli(process.execPath, home, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'route', 'feature-build']);
+    assert.ok(text.stdout.includes(`    - ${name} -> primary: ${row.primary}`), text.stdout);
+  }
+});
+
+test('route ignores a required capability named like an inherited object property', () => {
+  const { home, playbooks, run } = projectionFixture();
+  const cli = path.join(ROOT, 'scripts/rc-cli.mjs');
+  const text = () => runCli(process.execPath, home, [cli, 'route', 'feature-build']).stdout;
+  const file = path.join(playbooks, 'engineering/feature-build.md');
+  const original = fs.readFileSync(file, 'utf8');
+  const control = run('route', 'feature-build');
+  const plain = text();
+  assert.equal(control.exit, 0, JSON.stringify(control.data));
+  // An unbound ordinary name has always been left out; inherited names must act the same.
+  for (const name of ['unbound_capability', 'toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const changed = original.replace('\nrequired_capabilities:\n', `\nrequired_capabilities:\n  - ${name}\n`);
+    assert.notEqual(changed, original);
+    fs.writeFileSync(file, changed);
+    assert.deepEqual(run('route', 'feature-build'), control, name);
+    assert.equal(text(), plain, name);
   }
 });
 
@@ -2055,6 +2281,7 @@ test('stats rejects malformed rows before changing totals and continues at the n
     event({ audit_accepted: { 'Reader 2': 'three' } }), event({ verify_attempts: -1 }), event({ builders: [] }),
     event({ risk_tier: 8 }), event({ achieved_assurance: 'invalid' }), event({ ts: '2026-02-30T00:00:00Z' }),
     event({ degraded_single_harness: 'no' }), event({ overridden: null }), null,
+    event({ branch: 'topic\u001b[2K' }), event({ builders: ['Writer\u202e 1'] }),
   ];
   write([event(), ...malformed, event({ verify_attempts: 4 })]);
   const before = fs.readFileSync(file);
@@ -2113,6 +2340,81 @@ test('stats rejects malformed rows under additional constraints without ignoring
   assert.equal(stats.malformed_rows, 2);
   assert.equal(stats.reviewers['Reader 2'].runs, 1);
   assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('stats skips rows whose own counts are not safe integers and keeps their neighbors', () => {
+  const { file, event, write, run } = statsFixture();
+  const max = Number.MAX_SAFE_INTEGER;
+  const summary = (rows, skipped) => {
+    write(rows);
+    const before = fs.readFileSync(file);
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    const warned = [...result.stderr.matchAll(/^rcstack stats: warning: line (\d+) is not a well-formed telemetry event \(.*count.*\)$/gm)];
+    assert.deepEqual(warned.map((match) => Number(match[1])), skipped, result.stderr);
+    assert.deepEqual(fs.readFileSync(file), before);
+    const stats = JSON.parse(result.stdout);
+    assert.equal(stats.malformed_rows, skipped.length);
+    assert.equal(stats.total_runs, rows.length - skipped.length);
+    return stats;
+  };
+  const degraded = event({ degraded_single_harness: true, audit_accepted: { 'Reader 2': 1e308 } });
+  const stats = summary([
+    event(), event({ verify_attempts: 1.2e308 }), event({ verify_attempts: 1.1e308 }),
+    event({ audit_accepted: { 'Reader 2': 2 ** 53 } }), event({ audit_dismissed: { 'Reader 2': 1e308 } }), degraded, event(),
+  ], [2, 3, 4, 5, 6]);
+  assert.equal(stats.verify_attempts_total, 4);
+  assert.equal(stats.verify_attempts_avg, 2);
+  assert.deepEqual(stats.reviewers, { 'Reader 2': { runs: 2, accepted: 6, dismissed: 2 } });
+});
+
+test('stats saturates each overflowing total on its own, counts every valid row and ignores row order', () => {
+  const { event, write, run } = statsFixture();
+  const max = Number.MAX_SAFE_INTEGER;
+  const both = (extra) => event({ reviewers: ['Reader 2', 'Judge 3'], audit_accepted: {}, audit_dismissed: {}, verify_attempts: 0, ...extra });
+  const summary = (rows) => {
+    write(rows);
+    const { status, stdout, stderr } = run();
+    assert.equal(status, 0, stderr);
+    const data = JSON.parse(stdout);
+    assert.equal(data.malformed_rows, 0, stderr);
+    assert.equal(data.total_runs, rows.length);
+    assert.equal(data.by_tier.T2, rows.length);
+    assert.equal(data.builders['Writer 1'], rows.length);
+    return { data, stdout, stderr };
+  };
+  const warning = (counter) => `rcstack stats: warning: ${counter} exceeds ${max} and is reported as that maximum\n`;
+
+  // Large, but every total is exact: in one row, and across rows.
+  const half = 5e15;
+  const exact = summary([
+    both({ audit_accepted: { 'Reader 2': half }, audit_dismissed: { 'Judge 3': half } }),
+    both({ audit_accepted: { 'Judge 3': half }, audit_dismissed: { 'Reader 2': half }, verify_attempts: max }),
+  ]);
+  assert.equal(exact.stderr, '');
+  assert.equal(exact.data.verify_attempts_total, max);
+  assert.deepEqual(exact.data.reviewers, {
+    'Reader 2': { runs: 2, accepted: half, dismissed: half }, 'Judge 3': { runs: 2, accepted: half, dismissed: half },
+  });
+
+  // Two totals overflow, one of them inside a single row that spells its reviewer in two ways.
+  const rows = [
+    both({ verify_attempts: 1, audit_accepted: { 'Judge 3': 4 } }),
+    both({ verify_attempts: max }),
+    both({ verify_attempts: 3, audit_accepted: { 'Reader 2': max, 'reader-2': 1 }, audit_dismissed: { 'Reader 2': 6 } }),
+    both({ verify_attempts: 2, audit_accepted: { 'Reader 2': 1 }, audit_dismissed: { 'Judge 3': 5 } }),
+  ];
+  const first = summary(rows);
+  assert.equal(first.data.verify_attempts_total, max);
+  assert.deepEqual(first.data.reviewers, {
+    'Reader 2': { runs: 4, accepted: max, dismissed: 6 }, 'Judge 3': { runs: 4, accepted: 4, dismissed: 5 },
+  });
+  assert.equal(first.stderr, warning('accepted total of reviewer Reader 2') + warning('verify_attempts_total'));
+  for (const order of [[1, 0, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1]]) {
+    const other = summary(order.map((i) => rows[i]));
+    assert.equal(other.stdout, first.stdout, String(order));
+    assert.equal(other.stderr, first.stderr, String(order));
+  }
 });
 
 test('structured output reaches a pipe in full before exit', () => {
@@ -2467,4 +2769,314 @@ test('statistics plain profiles match the filtered JSON breakdown', () => {
     else assert.match(line, /rcstack-engineering=2/);
     assert.match(human.stdout, /by tier:/);
   }
+});
+
+test('reviewer lookup refuses profile aliases and partial names instead of offering self-review', () => {
+  const { profile, run } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  const models = Object.entries(parseYaml(original).models);
+  assert.ok(models.some(([alias]) => alias === 'carbon') && models.length >= 8);
+  const refused = (name, model, domain = 'engineering') => {
+    const result = run('who-reviews', name, '--domain', domain);
+    assert.equal(result.exit, 1, `${domain} ${name}: ${JSON.stringify(result.data)}`);
+    assert.match(result.data.error, /full model name/);
+    assert.ok(result.data.error.includes(`"${model}"`), result.data.error);
+  };
+  for (const [alias, { model }] of models) {
+    for (const domain of ['engineering', 'study', 'research']) refused(alias, model, domain);
+    refused(`${alias.toUpperCase()} high`, model);
+    refused(model.replace(/[\d.]+ ?/g, '').trim(), model);
+    // Control: the full name still resolves to another model, or is refused as exclusive.
+    const full = run('who-reviews', model);
+    if (alias === 'hydrogen') {
+      assert.equal(full.exit, 1);
+      assert.match(full.data.error, /exclusive capability/);
+    } else {
+      assert.equal(full.exit, 0, JSON.stringify(full.data));
+      assert.equal(full.data.builder, model);
+      for (const slot of ['active_primary', 'fallback']) assert.notEqual(full.data[slot], model);
+    }
+  }
+  // Ordinary unlisted names keep the default fallback, with or without a version.
+  for (const name of ['Unlisted 8', 'Unlisted']) {
+    const unlisted = run('who-reviews', name);
+    assert.equal(unlisted.exit, 0, JSON.stringify(unlisted.data));
+    assert.equal(unlisted.data.active_primary, 'GPT 6.2 Sol');
+  }
+  // An alias need not resemble the model it names.
+  fs.writeFileSync(profile, original.replace('\ninvariants:',
+    '\n  lead:\n    driver_kind: "codex"\n    model: "GPT 6.2 Sol"\ninvariants:'));
+  refused('lead', 'GPT 6.2 Sol');
+});
+
+test('reviewer lookup accepts only full catalog names and builders unrelated to the profile', async (t) => {
+  const { home, profile } = projectionFixture();
+  const original = fs.readFileSync(profile, 'utf8');
+  const { main } = await import('../scripts/rc-cli.mjs');
+  const captured = { log: [], error: [] };
+  for (const stream of ['log', 'error']) t.mock.method(console, stream, (line) => captured[stream].push(line));
+  const lookup = (name, ...extra) => {
+    captured.log.length = 0;
+    captured.error.length = 0;
+    const exit = main(['who-reviews', name, '--home', home, '--rcstack-home', path.join(home, '.rcstack'), ...extra]);
+    return { exit, out: captured.log.join('\n'), err: captured.error.join('\n') };
+  };
+  const refused = (name, reason) => {
+    const plain = lookup(name);
+    assert.equal(plain.exit, 1, `"${name}": ${plain.out}`);
+    assert.equal(plain.out, '', 'no reviewer line');
+    assert.match(plain.err, reason);
+    const json = lookup(name, '--json');
+    assert.equal(json.exit, 1);
+    assert.deepEqual(Object.keys(JSON.parse(json.out)), ['status', 'error']);
+  };
+  const accepted = (name) => {
+    const result = lookup(name, '--json');
+    assert.equal(result.exit, 0, `"${name}": ${result.out}`);
+    const data = JSON.parse(result.out);
+    for (const slot of ['active_primary', 'primary', 'tier1_primary', 'fallback']) {
+      if (data[slot]) assert.equal(contributorConflict(data[slot], name), false, `"${name}" is offered "${data[slot]}"`);
+    }
+    return data;
+  };
+
+  const related = [
+    // Provider words before an alias or codename.
+    'OpenAI Sol', 'Codex Sol', 'OpenAI Sol high', 'Google Hydrogen', 'Google Hydrogen high', 'Anthropic Opus',
+    'Google Neon', 'Google Carbon', 'Codex Hydrogen 4', 'Sol GPT 6.2', 'sol62',
+    // Partial names with some or all of the version, and bare codenames.
+    'Hydrogen 4', '4 Hydrogen', 'Gemini 4', 'Neon 4', '4 Neon', 'Carbon 4', 'Opus 5', '5.5 Opus',
+    'Gemini 4 Hydrogen preview', 'Sol', 'Hydrogen',
+  ];
+  const nameless = ['', '   ', '...', '-'.padStart(3), 'high', 'max', 'high 4', 'preview', 'thinking', '4', '6.2'];
+  const versionless = original.replace(/^(    model: "[A-Za-z]+) [\d.]+ /gm, '$1 ')
+    .replace(/^(    model: "Claude \w+) [\d.]+"/gm, '$1"');
+  // The same versionless models under alias keys that do not repeat the codename.
+  const rekeyed = Object.keys(parseYaml(original).models)
+    .reduce((text, key, i) => text.replaceAll(`"${key}"`, `"slot_${i}"`).replaceAll(`  ${key}:`, `  slot_${i}:`), versionless);
+  assert.match(rekeyed, /slot_1:\n    driver_kind: "codex"\n    model: "GPT Sol"/);
+  for (const text of [original, versionless, rekeyed]) {
+    fs.writeFileSync(profile, text);
+    for (const name of related) refused(name, /full model name/);
+    for (const name of nameless) refused(name, /model name/);
+    const { models } = parseYaml(text);
+    for (const { model } of Object.values(models)) {
+      for (const name of [model, `${model} high`]) {
+        if (/Hydrogen/.test(model)) refused(name, /exclusive capability/);
+        else assert.equal(accepted(name).builder, model.includes('Carbon') ? name : model);
+      }
+    }
+    for (const name of ['Unlisted 8', 'Unlisted', 'Llama 3.1 70B', 'Mistral Large', 'Solaris', 'Hydrogenic 4']) {
+      const data = accepted(name);
+      assert.equal(data.listed, false);
+      assert.equal(data.active_primary, models[text === rekeyed ? 'slot_1' : 'sol'].model);
+    }
+  }
+
+  // Whatever the spelling, an accepted name never conflicts with a printed reviewer, and nothing
+  // that could be the exclusive model is accepted.
+  fs.writeFileSync(profile, original);
+  refused('gptsol', /full model name/);
+  let passed = 0;
+  for (const lead of ['', 'OpenAI', 'GPT', 'Gemini']) {
+    for (const code of ['', 'Sol', 'Hydrogen', 'Other']) {
+      for (const version of ['', '4', '6', '6.2', '7']) {
+        for (const parts of [[lead, version, code], [lead, code, version], [version, code, lead]]) {
+          for (const suffix of ['', 'preview']) {
+            const name = [...parts, suffix].filter(Boolean).join(' ');
+            if (lookup(name).exit !== 0) continue;
+            passed += 1;
+            accepted(name);
+            assert.ok(code !== 'Hydrogen' || !['', '4'].includes(version), `"${name}" could be the exclusive model`);
+            assert.ok(code !== 'Sol' || !['', '6', '6.2'].includes(version) || (lead === 'GPT' && suffix === ''), `"${name}" could be its own reviewer`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(passed > 0);
+  // Another version of a bound model is a different, fully qualified name.
+  for (const name of ['Sol 7', 'GPT 7 Sol', 'Claude Opus 6']) assert.equal(accepted(name).listed, false);
+});
+
+test('plain gate and stats lines show control characters escaped, so a value cannot forge a line', () => {
+  const cli = path.join(ROOT, 'scripts/rc-cli.mjs');
+  const forged = 'rcstack gate: PASS (receipt achieved A3 / required A1)';
+  const control = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
+  const plainAndJson = (home, args, script = cli) => [[], ['--json']].map((extra) =>
+    runCli(process.execPath, home, [script, ...args, ...extra]));
+
+  const f = gateFixture();
+  const { receipt } = gateEvidence(f);
+  const original = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  const refused = (name, shown) => {
+    const [plain, json] = plainAndJson(f.home, ['gate', '--repo', f.repo, '--receipt', receipt]);
+    assert.equal(plain.status, 1, plain.stdout);
+    assert.equal(plain.stdout.trimEnd().split('\n').length, 1, plain.stdout);
+    assert.match(plain.stdout, /^rcstack gate: FAIL /);
+    assert.ok(plain.stdout.includes(shown), plain.stdout);
+    assert.doesNotMatch(plain.stdout, control);
+    assert.equal(json.status, 1);
+    const data = JSON.parse(json.stdout);
+    assert.equal(json.stdout, `${JSON.stringify(data, null, 2)}\n`);
+    assert.ok(data.reasons.some((reason) => reason.includes(name)), 'JSON keeps the exact value');
+  };
+  // A receipt reason that repeats an unknown field, then a listed path that was never touched.
+  const field = `note\n${forged}\r\u001b[1A\u007f\u0085\u009b\u2028\u2029`;
+  const escapedField = `note\\u000a${forged}\\u000d\\u001b[1A\\u007f\\u0085\\u009b\\u2028\\u2029`;
+  fs.writeFileSync(receipt, JSON.stringify({ ...original, [field]: 1 }));
+  refused(field, escapedField);
+  fs.writeFileSync(receipt, JSON.stringify({ ...original, files_touched: ['note', `x\n${forged}`] }));
+  refused(`x\n${forged}`, `x\\u000a${forged}`);
+  // The same through an error, whose path is untrusted too.
+  const notDirectory = path.join(f.home, `runtime\n${forged}`.replaceAll('/', '-'));
+  fs.writeFileSync(notDirectory, '');
+  const [error, errorJson] = plainAndJson(f.home, ['gate', '--repo', f.repo, '--runtime-dir', notDirectory]);
+  assert.equal(error.status, 1);
+  assert.equal(error.stdout, '');
+  assert.equal(error.stderr.trimEnd().split('\n').length, 1, error.stderr);
+  assert.match(error.stderr, /^rcstack: error: .*runtime\\u000arcstack gate: PASS/);
+  assert.ok(JSON.parse(errorJson.stdout).error.includes(notDirectory));
+
+  // The reader must not rely on the contract to refuse such a name, so loosen it in a copy.
+  const { home, file, runtime, event, write } = statsFixture();
+  const dist = path.join(home, 'dist');
+  const schemaName = 'contracts/telemetry-event.schema.json';
+  fs.mkdirSync(path.join(dist, 'contracts'), { recursive: true });
+  fs.cpSync(path.join(ROOT, 'scripts'), path.join(dist, 'scripts'), { recursive: true });
+  const contract = JSON.parse(fs.readFileSync(path.join(ROOT, schemaName), 'utf8'));
+  delete contract.$defs.model_name.pattern;
+  fs.writeFileSync(path.join(dist, schemaName), JSON.stringify(contract));
+  const fakeRow = '    - Rival 9: runs=99, accepted=99, dismissed=0';
+  const reviewer = `Reader 2\u001b[1A\u001b[2K\n${fakeRow}`;
+  const builder = `Writer 1\u001b[8m\n${forged}`;
+  write([event({ builders: [builder], reviewers: [reviewer], audit_accepted: { [reviewer]: 3 }, audit_dismissed: {} })]);
+  fs.appendFileSync(file, '\u001b[2K\r oops\n');
+  const [text, json] = plainAndJson(home, ['stats', '--runtime-dir', runtime], path.join(dist, 'scripts/rc-cli.mjs'));
+  assert.equal(text.status, 0, text.stderr);
+  for (const output of [text.stdout, text.stderr]) assert.doesNotMatch(output, control);
+  const lines = text.stdout.split('\n');
+  assert.ok(!lines.includes(fakeRow) && !lines.some((line) => line.startsWith(forged)), text.stdout);
+  assert.ok(lines.includes(`  builders:        "Writer 1\\u001b[8m\\u000a${forged}"=1`), text.stdout);
+  assert.ok(lines.includes(`    - "Reader 2\\u001b[1A\\u001b[2K\\u000a${fakeRow}": runs=1, accepted=3, dismissed=0`), text.stdout);
+  assert.match(text.stderr, /^rcstack stats: warning: line 2 is invalid JSON \(.*\\u001b.*\)\n$/);
+  const data = JSON.parse(json.stdout);
+  assert.equal(json.stdout, `${JSON.stringify(data, null, 2)}\n`);
+  assert.deepEqual(data.builders, { [builder]: 1 });
+  assert.deepEqual(data.reviewers, { [reviewer]: { runs: 1, accepted: 3, dismissed: 0 } });
+});
+
+test('statistics repository filter counts only the named repository in JSON and plain output', () => {
+  const { event, write, home, runtime, run } = statsFixture();
+  write([
+    event({ repo: 'wanted', builders: ['Writer 1'], verify_attempts: 2 }),
+    event({ repo: 'other', builders: ['Stranger 7'], reviewers: ['Judge 8'], verify_attempts: 5,
+      audit_accepted: { 'Judge 8': 9 }, audit_dismissed: {} }),
+    event({ repo: 'wanted', builders: ['Writer 1'], verify_attempts: 1 }),
+    event({ repo: 'wanted-too', builders: ['Stranger 7'], verify_attempts: 5 }),
+  ]);
+  const json = (...args) => {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(json().total_runs, 4, 'control: no filter');
+  const wanted = json('--repo', 'wanted');
+  assert.equal(wanted.total_runs, 2);
+  assert.equal(wanted.verify_attempts_total, 3);
+  assert.deepEqual(wanted.builders, { 'Writer 1': 2 });
+  assert.deepEqual(wanted.reviewers, { 'Reader 2': { runs: 2, accepted: 6, dismissed: 2 } });
+  assert.equal(json('--repo', 'absent').total_runs, 0);
+  const plain = runCli(process.execPath, home, [
+    path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', runtime, '--repo', 'wanted',
+  ]);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^ {2}runs: +2 \(/m);
+  assert.match(plain.stdout, /^ {2}verify attempts: total 3, avg 1\.5$/m);
+  assert.match(plain.stdout, /^ {2}builders: +Writer 1=2$/m);
+  assert.doesNotMatch(plain.stdout, /Stranger 7|Judge 8/);
+});
+
+test('plain output escapes backslashes, so literal text never looks like an escaped control character', () => {
+  const { event, write, home, runtime, run } = statsFixture();
+  const literal = 'Writer\\u000a 1\\';
+  write([event({ builders: [literal] })]);
+  const text = runCli(process.execPath, home, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--runtime-dir', runtime]);
+  assert.equal(text.status, 0, text.stderr);
+  assert.ok(!text.stdout.includes('Writer\\u000a 1'), text.stdout);
+  assert.ok(text.stdout.includes('  builders:        Writer\\\\u000a 1\\\\=1\n'), text.stdout);
+  assert.deepEqual(JSON.parse(run().stdout).builders, { [literal]: 1 });
+
+  const f = gateFixture();
+  const { receipt } = gateEvidence(f);
+  const original = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  const gate = (field) => {
+    fs.writeFileSync(receipt, JSON.stringify({ ...original, [field]: 1 }));
+    return runCli(process.execPath, f.home, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', f.repo, '--receipt', receipt]).stdout;
+  };
+  assert.ok(gate('k\nv').includes('"k\\u000av"'));
+  assert.ok(gate('k\\u000av').includes('"k\\\\u000av"'));
+});
+
+test('plain gate and stats output escapes bidirectional controls', () => {
+  const cli = path.join(ROOT, 'scripts/rc-cli.mjs');
+  const controls = ['\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'];
+  const raw = `a${controls.join('b')}c\u009bd`;
+  const shown = raw.replace(/[^a-d]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const bidi = /[\u009b\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+  // A state blocker, a receipt field, and a telemetry warning on stderr.
+  const f = gateFixture();
+  const { receipt } = gateEvidence(f);
+  const original = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  fs.writeFileSync(receipt, JSON.stringify({ ...original, [raw]: 1 }));
+  const started = f.state('init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'test');
+  f.state('transition', '--to', 'BLOCKED', '--blocker', raw, '--expected-rev', String(started.rev));
+  for (const args of [[], ['--receipt', receipt]]) {
+    const plain = runCli(process.execPath, f.home, [cli, 'gate', '--repo', f.repo, ...args]);
+    assert.equal(plain.status, 1);
+    assert.ok(plain.stdout.includes(shown), plain.stdout + plain.stderr);
+    assert.doesNotMatch(plain.stdout, bidi);
+    assert.equal(plain.stdout.trimEnd().split('\n').length, 1);
+    assert.ok(f.gate(args).data.reasons.some((reason) => reason.includes(raw)), 'JSON keeps the exact value');
+  }
+  const { event, write, run } = statsFixture();
+  write([event({ audit_accepted: { [`Reader 2${raw}`]: 1 } }), event()]);
+  const stats = run();
+  assert.equal(JSON.parse(stats.stdout).malformed_rows, 1);
+  assert.ok(stats.stderr.includes(shown), stats.stderr);
+  assert.doesNotMatch(stats.stderr, bidi);
+});
+
+test('plain lines quote names that hold a delimiter, so one name cannot look like several entries', () => {
+  const { event, write, home, runtime, run } = statsFixture();
+  const cli = path.join(ROOT, 'scripts/rc-cli.mjs');
+  const builders = ['Writer 1=41, Phantom 9', 'Pair, 3', 'Sum=4', 'Say "5"', 'Ordinary 6 (high)', 'acme/model-7:free'];
+  const reviewer = 'Reader 2: runs=99, accepted=99, dismissed=0\\';
+  write([event({ builders, reviewers: [reviewer], audit_accepted: {}, audit_dismissed: {} })]);
+  const text = runCli(process.execPath, home, [cli, 'stats', '--runtime-dir', runtime]);
+  assert.equal(text.status, 0, text.stderr);
+  assert.ok(!text.stdout.includes('  Writer 1=41, Phantom 9=1'), text.stdout);
+  assert.ok(text.stdout.includes('  builders:        "Writer 1=41, Phantom 9"=1, "Pair, 3"=1, "Sum=4"=1, "Say \\"5\\""=1, ' +
+    'Ordinary 6 (high)=1, acme/model-7:free=1\n'), text.stdout);
+  assert.ok(!text.stdout.includes('    - Reader 2: runs=99'), text.stdout);
+  assert.ok(text.stdout.includes('    - "Reader 2: runs=99, accepted=99, dismissed=0\\\\": runs=1, accepted=0, dismissed=0\n'), text.stdout);
+  const json = run();
+  const data = JSON.parse(json.stdout);
+  assert.equal(json.stdout, `${JSON.stringify(data, null, 2)}\n`);
+  assert.deepEqual(Object.keys(data.builders), builders);
+  assert.deepEqual(Object.keys(data.reviewers), [reviewer]);
+
+  // The route joins names with other delimiters.
+  const projection = projectionFixture();
+  const builder = projection.run('route', 'feature-build').data.capabilities.primary_builder.primary;
+  const forged = 'Maker 7 | fb: Phantom 9 -> primary: Phantom 8, fallback: Phantom 9';
+  fs.writeFileSync(projection.profile, fs.readFileSync(projection.profile, 'utf8').replace(`"${builder}"`, `"${forged}"`));
+  const route = projection.run('route', 'feature-build');
+  assert.equal(route.exit, 0, JSON.stringify(route.data));
+  assert.equal(route.data.capabilities.primary_builder.primary, forged);
+  const lines = runCli(process.execPath, projection.home, [cli, 'route', 'feature-build']).stdout.split('\n');
+  assert.ok(lines.some((line) => line.startsWith(`    - primary_builder: "${forged}"`)), lines.join('\n'));
+  assert.ok(lines.some((line) => line.startsWith(`    - "${forged}" -> primary: `)), lines.join('\n'));
+  assert.ok(!lines.some((line) => line.replaceAll(`"${forged}"`, '').includes('Phantom')), lines.join('\n'));
 });

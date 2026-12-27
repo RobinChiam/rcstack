@@ -1252,3 +1252,19 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** Print nonempty per-profile counts in the text statistics summary alongside the tier counts.
 - **Rejected Alternative:** Without the breakdown a user must reconstruct profile counts manually.
 - **Guardrail:** Compare plain and JSON summaries for two profiles and a filtered result.
+
+## DEC-101 — Playbooks defer admission and shipping mechanics to the router
+
+- **Date:** 2026-12-27
+- **Status:** Proposed
+- **Decision:** A Tier 2 or 3 playbook names whose work is admitted at a phase and defers to the router's Receipt admission step for the command. Only `ship-and-babysit` keeps the full evidence flags, because it re-admits original evidence. Closing steps transition to `SHIPPED` before logging and closing. Exit gates state that an `ASSURANCE GAP` banner discloses a gap without permitting shipping, and leave the human to choose among the endings the scripts already provide. Admission and shipping policy are unchanged.
+- **Rejected Alternative:** Repeating the complete commands in every playbook. The earlier copies went stale when DEC-053 to DEC-055 changed the evidence and acceptance flags.
+- **Guardrail:** `tests/verify.test.mjs` checks every Tier 2 and 3 playbook for the deferral or the complete evidence flags, and checks the closing order and gap endings.
+
+## DEC-102 — Refuse control and bidirectional formatting characters in telemetry names
+
+- **Date:** 2026-12-27
+- **Status:** Proposed
+- **Decision:** The telemetry contract rejects control characters (Unicode category Cc) and the bidirectional embedding, override and isolate characters with their terminators (U+202A to U+202E, U+2066 to U+2069) in `repo`, `branch`, `builders`, `reviewers` and the model keys of `audit_accepted` and `audit_dismissed`. `rcstack stats` validates stored rows with the same contract, so a row already on disk with such a character is from now on counted as malformed with a warning and left out of the totals. The log itself is not changed. Direction marks (U+061C, U+200E, U+200F) and joiners stay valid, because real names need them.
+- **Rejected Alternative:** Rejecting every format character (Cf) also refuses legitimate names, such as a branch with a joined emoji or a word with a zero-width non-joiner. Escaping only at print time leaves the characters in the log for every other reader.
+- **Guardrail:** Test an escape, a line feed, a NUL and each bidirectional embedding, override and isolate in each position. Keep every shipped profile model name, a non-Latin name and a branch with a joined emoji valid.

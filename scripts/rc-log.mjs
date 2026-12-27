@@ -95,9 +95,16 @@ function independentlyReviewed(event, compare = sameModel) {
   return event.reviewers.length > 0 && event.builders.every((b) => event.reviewers.some((r) => !compare(r, b)));
 }
 
+/** Counts past the safe integer range are already altered when parsed. Call only on a schema-valid event. */
+export function countErrors(event) {
+  return ['verify_attempts', 'audit_accepted', 'audit_dismissed']
+    .filter((field) => !(isPlainObject(event[field]) ? Object.values(event[field]) : [event[field]]).every(Number.isSafeInteger))
+    .map((field) => `${field} count is too large to store exactly (maximum ${Number.MAX_SAFE_INTEGER})`);
+}
+
 /** Cross-field rules. Call only on a schema-valid event. */
 export function semanticErrors(event) {
-  const errors = [];
+  const errors = countErrors(event);
   const compare = modelComparator(event.playbook);
   for (const field of ['builders', 'reviewers']) {
     const list = event[field];
@@ -262,6 +269,30 @@ function reject(errors) {
   return 1;
 }
 
+/**
+ * Read all of stdin. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
+ * readFileSync(0) fails with EAGAIN whenever the producer is behind; wait for it instead.
+ */
+export function readStdin() {
+  const idle = new Int32Array(new SharedArrayBuffer(4));
+  const chunk = Buffer.alloc(64 * 1024);
+  const chunks = [];
+  for (;;) {
+    let size = 0;
+    try {
+      size = fs.readSync(0, chunk, 0, chunk.length, null);
+    } catch (err) {
+      if (err.code === 'EAGAIN') {
+        Atomics.wait(idle, 0, 0, 20);
+        continue;
+      }
+      if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
+    }
+    if (size === 0) return Buffer.concat(chunks).toString('utf8');
+    chunks.push(Buffer.from(chunk.subarray(0, size)));
+  }
+}
+
 export function main(argv) {
   const opts = { json: null, runtimeDir: null, file: null, schema: DEFAULT_SCHEMA, dryRun: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -315,7 +346,7 @@ export function main(argv) {
 
   let event;
   try {
-    event = JSON.parse(opts.json ?? fs.readFileSync(0, 'utf8'));
+    event = JSON.parse(opts.json ?? readStdin());
   } catch (err) {
     return reject([`payload is not valid JSON: ${err.message}`]);
   }

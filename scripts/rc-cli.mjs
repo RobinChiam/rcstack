@@ -20,13 +20,14 @@ import {
   parseYaml,
   checkProfileDocument,
   checkProfileText,
+  profileModelNames,
   sameModel,
   isGateExempt,
   validateSchema,
   ANY_OF_MISMATCH,
 } from './verify.mjs';
 import { sameContributor, contributorConflict } from './rc-receipt.mjs';
-import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, modelComparator } from './rc-log.mjs';
+import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator, readStdin } from './rc-log.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSURANCE_RANK = Object.freeze({ A0: 0, A1: 1, A2: 2, A3: 3 });
@@ -41,11 +42,26 @@ const USAGE = `Usage: node scripts/rc-cli.mjs <route|who-reviews|stats|gate> [op
   stats                  [--since <Nd|Nh|YYYY-MM-DD>] [--repo <name>] [--profile <id>] [--runtime-dir <dir>] [--home <dir>] [--rcstack-home <dir>] [--json]
   gate                   [--repo <dir>] [--runtime-dir <dir>] [--receipt <file|-> [--audit <file>] [--contributor <identity> ...]] [--min-assurance <A0-A3>] [--require-state] [--home <dir>] [--rcstack-home <dir>] [--json]`;
 
+// Receipts, file names and telemetry rows can hold any text. In plain output each control character,
+// line separator and bidirectional control is shown as \uXXXX, so one value can never end a line,
+// forge another, reorder it or drive the terminal. A backslash is doubled to keep that reversible.
+function plain(line) {
+  return line.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    (c) => (c === '\\' ? '\\\\' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+}
+
+// One name on a line that holds several: quoted when it contains a delimiter of such a line, a quote
+// or an outer space, so it cannot look like more entries. Already escaped; do not pass it to plain().
+function plainName(name) {
+  const text = plain(String(name));
+  return /[,=|"]|: |->|^\s|\s$/.test(name) ? `"${text.replaceAll('"', '\\"')}"` : text;
+}
+
 function fail(message, asJson = false) {
   if (asJson) {
     console.log(JSON.stringify({ status: 'ERROR', error: message }, null, 2));
   } else {
-    console.error(`rcstack: error: ${message}`);
+    console.error(plain(`rcstack: error: ${String(message).replace(/\r?\n$/, '')}`));
   }
   return 1;
 }
@@ -114,11 +130,11 @@ function loadEffectiveProfile(rcHome, distDir, domain) {
   const text = readRegularFile(sourcePath, 'routing profile');
   const docRes = checkProfileDocument(text, schema);
   if (docRes.errors.length === 0 && docRes.profiles[`rcstack-${domain}`]) {
-    return { profile: docRes.profiles[`rcstack-${domain}`], sourcePath, sourceKind };
+    return { profile: docRes.profiles[`rcstack-${domain}`], aliases: parseYaml(text).models ?? {}, sourcePath, sourceKind };
   }
   const legacyRes = checkProfileText(text, schema);
   if (legacyRes.errors.length === 0 && legacyRes.profile?.domain === domain) {
-    return { profile: legacyRes.profile, sourcePath, sourceKind };
+    return { profile: legacyRes.profile, aliases: {}, sourcePath, sourceKind };
   }
   const errs = docRes.errors.length > 0 ? docRes.errors : legacyRes.errors;
   throw new Error(`profile ${sourcePath} failed validation: ${errs.join('; ')}`);
@@ -133,7 +149,7 @@ function parseFrontmatter(markdown) {
 // DEC-064: static lookups compare identities after removing recognized effort labels, require a
 // unique matrix row and reject every reviewer option (primary, tier1_primary, effective or
 // default fallback) that conflicts with the supplied builder or its matched row.
-function resolveReviewerFor(profile, builderModel, tier) {
+function resolveReviewerFor(profile, builderModel, tier, aliases = {}) {
   // Retain exact catalog matches even when a label contains only numbers or effort words.
   // DEC-095: also compare each recognized trailing effort variant of the supplied name with the
   // complete catalog label, so an extra suffix cannot detach a numeric or effort-only label.
@@ -146,6 +162,38 @@ function resolveReviewerFor(profile, builderModel, tier) {
     return false;
   };
   const matchesModel = (a, b) => sameModel(a, b) || sameContributor(a, b) || effortMatch(a, b);
+  // DEC-056: a name that is not a full catalog identity is an ordinary unlisted builder only when it
+  // is unrelated to the whole profile. A plausible alias, codename or partial spelling of a profile
+  // model could otherwise be offered itself or pass as unrelated to an exclusive role.
+  const wordsOf = (name) => String(name).toLowerCase().match(/[a-z]+/g) ?? [];
+  const versionOf = (name) => String(name).match(/\d+/g) ?? [];
+  const isMarker = (word) => EFFORT_MARKERS.has(word) || word === 'preview' || word === 'thinking';
+  const nameless = { error: `"${builderModel}" does not name a model; pass the full model name` };
+  if (!/[\p{L}\p{N}]/u.test(builderModel)) return nameless;
+  const known = [...new Set([...profileModelNames(profile), ...Object.values(aliases).map(({ model }) => model)])];
+  if (!known.some((model) => matchesModel(model, builderModel))) {
+    const words = wordsOf(builderModel);
+    const version = versionOf(builderModel);
+    if (words.every(isMarker)) return nameless;
+    // The receipt gate's conflict rule needs a version on both sides, so a missing one (or the same
+    // digits split differently) counts as equal and leaves the words to decide.
+    const overlaps = (label, labelVersion) => {
+      const equal = !version.length || !labelVersion.length || version.join('') === labelVersion.join('');
+      const other = wordsOf(label);
+      return contributorConflict([...(equal ? ['0'] : version), ...words].join(' '),
+        [...(equal ? ['0'] : labelVersion), ...other].join(' ')) || (equal && words.join('') === other.join(''));
+    };
+    // A model also answers to its codename (the last word) and to each of its alias keys.
+    const related = known.filter((model) => {
+      const codename = wordsOf(model).at(-1);
+      const keys = Object.keys(aliases).filter((key) => aliases[key].model === model);
+      return [model, ...(codename && !isMarker(codename) ? [codename] : []), ...keys].some((label) => overlaps(label, versionOf(model))) ||
+        keys.some((key) => versionOf(key).length > 0 && overlaps(key, versionOf(key)));
+    });
+    if (related.length > 0) {
+      return { error: `"${builderModel}" conflicts with ${related.map((m) => `"${m}"`).join(', ')} as a possible alias or partial name; pass the full model name` };
+    }
+  }
   const exclusive = Object.entries(profile.capabilities ?? {}).filter(([, binding]) => binding?.exclusive === true);
   const exclusiveRole = (model) => exclusive.find(([, binding]) => matchesModel(binding.model, model))?.[0];
   const role = exclusiveRole(builderModel);
@@ -309,12 +357,12 @@ function cmdRoute(argv) {
         ? tierPolicy.required_assurance
         : fm.required_assurance;
 
-    const capabilityChains = {};
+    const capabilityChains = Object.create(null);
     const builderModels = new Set();
     for (const cap of fm.required_capabilities ?? []) {
       if (cap === 'independent_reviewer') continue;
+      if (!Object.hasOwn(profile.capabilities, cap)) continue;
       const binding = profile.capabilities[cap];
-      if (!binding) continue;
       const chain = {
         primary: binding.model,
         driver_kind: binding.driver_kind,
@@ -330,7 +378,7 @@ function cmdRoute(argv) {
       }
     }
 
-    const reviewers = {};
+    const reviewers = Object.create(null);
     for (const model of builderModels) {
       const rev = resolveReviewerFor(profile, model, tier);
       if (rev.error) return fail(rev.error, opts.json);
@@ -365,25 +413,25 @@ function cmdRoute(argv) {
     }
 
     console.log(`rcstack route (${result.notice})`);
-    console.log(`  profile:     ${result.profile} [${result.profile_source}]`);
-    console.log(`  playbook:    ${result.playbook}`);
+    console.log(plain(`  profile:     ${result.profile} [${result.profile_source}]`));
+    console.log(plain(`  playbook:    ${result.playbook}`));
     console.log(`  tier/floor:  T${tier} (${requiredAssurance})`);
     console.log(`  gates:       ${Object.entries(gates).filter(([, v]) => v).map(([k]) => k).join(', ') || 'none'}`);
     console.log('  capabilities:');
     for (const [cap, c] of Object.entries(capabilityChains)) {
-      const parts = [c.primary];
-      if (c.secondary) parts.push(`sec: ${c.secondary}`);
-      if (c.fallback) parts.push(`fb: ${c.fallback}`);
-      if (c.paired) parts.push(`paired: ${c.paired}`);
-      if (c.companion) parts.push(`companion: ${c.companion}`);
+      const parts = [plainName(c.primary)];
+      if (c.secondary) parts.push(`sec: ${plainName(c.secondary)}`);
+      if (c.fallback) parts.push(`fb: ${plainName(c.fallback)}`);
+      if (c.paired) parts.push(`paired: ${plainName(c.paired)}`);
+      if (c.companion) parts.push(`companion: ${plainName(c.companion)}`);
       if (c.exclusive) parts.push('exclusive');
-      console.log(`    - ${cap}: ${parts.join(' | ')}`);
+      console.log(`    - ${plainName(cap)}: ${parts.join(' | ')}`);
     }
     if (Object.keys(reviewers).length > 0) {
       console.log('  reviewers:');
       for (const [builder, rev] of Object.entries(reviewers)) {
-        const t1 = rev.tier1_primary ? ` (T1: ${rev.tier1_primary})` : '';
-        console.log(`    - ${builder} -> primary: ${rev.primary}${t1}, fallback: ${rev.fallback}`);
+        const t1 = rev.tier1_primary ? ` (T1: ${plainName(rev.tier1_primary)})` : '';
+        console.log(`    - ${plainName(builder)} -> primary: ${plainName(rev.primary)}${t1}, fallback: ${plainName(rev.fallback)}`);
       }
     }
     return 0;
@@ -416,8 +464,8 @@ function cmdWhoReviews(argv) {
       tier = Number(opts.tier);
     }
     const { rcHome, distDir } = resolvePaths(opts);
-    const { profile, sourcePath, sourceKind } = loadEffectiveProfile(rcHome, distDir, domain);
-    const rev = resolveReviewerFor(profile, builder, tier);
+    const { profile, aliases, sourcePath, sourceKind } = loadEffectiveProfile(rcHome, distDir, domain);
+    const rev = resolveReviewerFor(profile, builder, tier, aliases);
     if (rev.error) return fail(rev.error, opts.json);
 
     const out = {
@@ -431,12 +479,12 @@ function cmdWhoReviews(argv) {
       return 0;
     }
     console.log('rcstack who-reviews');
-    console.log(`  profile:         ${out.profile} [${out.profile_source}]`);
-    console.log(`  builder:         ${out.builder}${out.listed ? '' : ' (unlisted in review_matrix)'}`);
-    console.log(`  active primary:  ${out.active_primary} (T${tier})`);
-    if (out.primary) console.log(`  primary:         ${out.primary}`);
-    if (out.tier1_primary) console.log(`  tier1_primary:   ${out.tier1_primary}`);
-    console.log(`  fallback:        ${out.fallback}`);
+    console.log(plain(`  profile:         ${out.profile} [${out.profile_source}]`));
+    console.log(plain(`  builder:         ${out.builder}${out.listed ? '' : ' (unlisted in review_matrix)'}`));
+    console.log(plain(`  active primary:  ${out.active_primary} (T${tier})`));
+    if (out.primary) console.log(plain(`  primary:         ${out.primary}`));
+    if (out.tier1_primary) console.log(plain(`  tier1_primary:   ${out.tier1_primary}`));
+    console.log(plain(`  fallback:        ${out.fallback}`));
     return 0;
   } catch (err) {
     return fail(err.message, opts.json);
@@ -479,6 +527,8 @@ function telemetryRowErrors(row, schema) {
     };
     if (validateSchema(uncredited, schema).length) return errors;
   }
+  const unsafe = countErrors(row);
+  if (unsafe.length) return unsafe;
   // The pattern admits impossible dates (February 30), so round-trip it as rc-log.mjs does.
   const parsed = new Date(row.ts);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 19) !== row.ts.slice(0, 19)) {
@@ -557,6 +607,14 @@ function cmdStats(argv) {
       // DEC-093: the statistics schema uses the same bounded regular-file read.
       const rowSchema = JSON.parse(readRegularFile(TELEMETRY_SCHEMA, 'telemetry schema'));
       const lines = text.split(/\r?\n/);
+      // Each count is exact, but a sum may not be: a total that would pass the exact range stays at its
+      // maximum and is named in a warning. The row still counts, so row order never matters.
+      const saturated = new Set();
+      const addTo = (totals, field, count, label) => {
+        const sum = totals[field] + count;
+        if (sum > Number.MAX_SAFE_INTEGER) saturated.add(label);
+        totals[field] = Math.min(sum, Number.MAX_SAFE_INTEGER);
+      };
       lines.forEach((line, idx) => {
         if (line.trim() === '') return;
         let row;
@@ -564,7 +622,7 @@ function cmdStats(argv) {
           row = JSON.parse(line);
         } catch (err) {
           summary.malformed_rows += 1;
-          console.error(`rcstack stats: warning: line ${idx + 1} is invalid JSON (${err.message})`);
+          console.error(plain(`rcstack stats: warning: line ${idx + 1} is invalid JSON (${err.message})`));
           return;
         }
         const problems = telemetryRowErrors(row, rowSchema);
@@ -572,7 +630,7 @@ function cmdStats(argv) {
         if (attribution?.error) problems.push(attribution.error);
         if (problems.length > 0) {
           summary.malformed_rows += 1;
-          console.error(`rcstack stats: warning: line ${idx + 1} is not a well-formed telemetry event (${problems[0]})`);
+          console.error(plain(`rcstack stats: warning: line ${idx + 1} is not a well-formed telemetry event (${problems[0]})`));
           return;
         }
         if (cutoff !== null) {
@@ -595,7 +653,7 @@ function cmdStats(argv) {
         if (row.degraded_single_harness === true) summary.degraded_runs += 1;
         if (row.overridden === true) summary.overridden_runs += 1;
         if (row.escalated_from_tier !== null && row.escalated_from_tier !== undefined) summary.escalated_runs += 1;
-        summary.verify_attempts_total += Number(row.verify_attempts ?? 0);
+        addTo(summary, 'verify_attempts_total', row.verify_attempts, 'verify_attempts_total');
 
         for (const b of row.builders) {
           summary.builders[b] = (summary.builders[b] ?? 0) + 1;
@@ -607,14 +665,17 @@ function cmdStats(argv) {
             if (!summary.reviewers[r]) summary.reviewers[r] = { runs: 0, accepted: 0, dismissed: 0 };
             summary.reviewers[r].runs += 1;
           }
-          for (const [m, count] of Object.entries(row.audit_accepted)) {
-            summary.reviewers[attribution.owners.get(m)].accepted += Number(count);
-          }
-          for (const [m, count] of Object.entries(row.audit_dismissed)) {
-            summary.reviewers[attribution.owners.get(m)].dismissed += Number(count);
+          for (const field of ['accepted', 'dismissed']) {
+            for (const [m, count] of Object.entries(row[`audit_${field}`])) {
+              const owner = attribution.owners.get(m);
+              addTo(summary.reviewers[owner], field, count, `${field} total of reviewer ${plainName(owner)}`);
+            }
           }
         }
       });
+      for (const label of [...saturated].sort()) {
+        console.error(`rcstack stats: warning: ${label} exceeds ${Number.MAX_SAFE_INTEGER} and is reported as that maximum`);
+      }
     }
 
     if (summary.total_runs > 0) {
@@ -627,23 +688,23 @@ function cmdStats(argv) {
     }
 
     console.log('rcstack stats');
-    console.log(`  telemetry:       ${summary.file}`);
+    console.log(plain(`  telemetry:       ${summary.file}`));
     console.log(`  runs:            ${summary.total_runs} (floor met: ${summary.floor_met}, assurance gaps: ${summary.assurance_gaps}, degraded: ${summary.degraded_runs}, overrides: ${summary.overridden_runs}, escalations: ${summary.escalated_runs})`);
     console.log(`  verify attempts: total ${summary.verify_attempts_total}, avg ${summary.verify_attempts_avg}`);
     if (summary.malformed_rows > 0) console.log(`  malformed rows:  ${summary.malformed_rows}`);
     if (Object.keys(summary.by_profile).length > 0) {
-      console.log(`  by profile:      ${Object.entries(summary.by_profile).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+      console.log(`  by profile:      ${Object.entries(summary.by_profile).map(([k, v]) => `${plainName(k)}=${v}`).join(', ')}`);
     }
     if (Object.keys(summary.by_tier).length > 0) {
       console.log(`  by tier:         ${Object.entries(summary.by_tier).map(([k, v]) => `${k}=${v}`).join(', ')}`);
     }
     if (Object.keys(summary.builders).length > 0) {
-      console.log(`  builders:        ${Object.entries(summary.builders).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+      console.log(`  builders:        ${Object.entries(summary.builders).map(([k, v]) => `${plainName(k)}=${v}`).join(', ')}`);
     }
     if (Object.keys(summary.reviewers).length > 0) {
       console.log('  reviewers (independent only, DEC-017):');
       for (const [m, r] of Object.entries(summary.reviewers)) {
-        console.log(`    - ${m}: runs=${r.runs}, accepted=${r.accepted}, dismissed=${r.dismissed}`);
+        console.log(`    - ${plainName(m)}: runs=${r.runs}, accepted=${r.accepted}, dismissed=${r.dismissed}`);
       }
     }
     return 0;
@@ -653,6 +714,30 @@ function cmdStats(argv) {
 }
 
 // ---------------------------------------------------------------------------- gate
+// Hold the text in an unlinked private file and return its descriptor. A child reads a regular file
+// on stdin in full, while a pipe can fail with EAGAIN; nothing stays on disk or in a target tree.
+function openPrivateCopy(text) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-gate-'));
+  try {
+    const file = path.join(dir, 'receipt');
+    fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
+    return fs.openSync(file, 'r');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// rc-state reports no task for a runtime it cannot inspect. Only a missing runtime directory, or one
+// without a shadow repository, is really idle; links are followed as rc-state follows them.
+function assertIdleRuntime(runtimeDir) {
+  try {
+    if (!fs.statSync(runtimeDir).isDirectory()) throw new Error('not a directory');
+    fs.statSync(path.join(runtimeDir, '.git'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error(`cannot read runtime directory ${runtimeDir}: ${err.message}`);
+  }
+}
+
 function cmdGate(argv) {
   let opts;
   try {
@@ -684,14 +769,22 @@ function cmdGate(argv) {
         return fail('--receipt and --require-state cannot be combined', opts.json);
       }
       const receiptScript = path.join(HERE, 'rc-receipt.mjs');
-      const spawnOpts = { encoding: 'utf8' };
-      if (opts.receipt === '-') {
-        spawnOpts.input = fs.readFileSync(0, 'utf8');
-      }
+      const stdinCopy = opts.receipt === '-' ? openPrivateCopy(readStdin()) : null;
       const args = [receiptScript, '--receipt', opts.receipt, '--repo', repoDir];
       if (opts.audit) args.push('--audit', opts.audit);
       for (const author of opts.contributors ?? []) args.push('--contributor', author);
-      const res = spawnSync(process.execPath, args, spawnOpts);
+      let res;
+      try {
+        res = spawnSync(process.execPath, args, {
+          encoding: 'utf8', stdio: [stdinCopy ?? 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
+        });
+      } finally {
+        if (stdinCopy !== null) fs.closeSync(stdinCopy);
+      }
+      // Truncated output can still hold a complete admission record; never judge it.
+      if (res.error || res.status === null) {
+        return fail(`rc-receipt.mjs did not finish: ${res.error?.message ?? `stopped by ${res.signal}`}`, opts.json);
+      }
       let parsed;
       try {
         parsed = JSON.parse(res.stdout);
@@ -730,7 +823,7 @@ function cmdGate(argv) {
         reasons: metFloor ? [] : (parsed.reasons?.length ? parsed.reasons : [`achieved ${parsed.assurance ?? 'none'} is below required floor ${floor}`]),
       };
       if (opts.json) console.log(JSON.stringify(out, null, 2));
-      else console.log(`rcstack gate: ${out.status} (receipt achieved ${out.achieved_assurance ?? 'none'} / required ${out.required_assurance})${out.reasons.length ? ` — ${out.reasons.join('; ')}` : ''}`);
+      else console.log(plain(`rcstack gate: ${out.status} (receipt achieved ${out.achieved_assurance ?? 'none'} / required ${out.required_assurance})${out.reasons.length ? ` — ${out.reasons.join('; ')}` : ''}`));
       return metFloor ? 0 : 1;
     }
 
@@ -746,6 +839,7 @@ function cmdGate(argv) {
     const recData = reconcile();
 
     if (!recData.state) {
+      assertIdleRuntime(runtimeDir);
       if (opts.requireState) {
         const out = { mode: 'state', status: 'FAIL', reasons: ['no active rcstack task state (--require-state is set)'] };
         if (opts.json) console.log(JSON.stringify(out, null, 2));
@@ -813,7 +907,7 @@ function cmdGate(argv) {
       reasons,
     };
     if (opts.json) console.log(JSON.stringify(out, null, 2));
-    else console.log(`rcstack gate: ${out.status} (${state.phase}, achieved ${state.achieved_assurance} / floor ${floor})${reasons.length ? ` — ${reasons.join('; ')}` : ''}`);
+    else console.log(plain(`rcstack gate: ${out.status} (${state.phase}, achieved ${state.achieved_assurance} / floor ${floor})${reasons.length ? ` — ${reasons.join('; ')}` : ''}`));
     return passed ? 0 : 1;
   } catch (err) {
     return fail(err.message, opts.json);

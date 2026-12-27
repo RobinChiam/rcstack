@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { appendLine, semanticErrors, validateEvent, DEFAULT_SCHEMA } from '../scripts/rc-log.mjs';
-import { TELEMETRY_REQUIRED_FIELDS, validateSchema } from '../scripts/verify.mjs';
+import { parseYaml, TELEMETRY_REQUIRED_FIELDS, validateSchema } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-log.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-log-'));
@@ -86,6 +86,26 @@ describe('append', () => {
     const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(rows.map((r) => r.verify_attempts), [1, 5]);
     assert.deepEqual(Object.keys(rows[0]), [...TELEMETRY_REQUIRED_FIELDS]);
+  });
+
+  test('waits for a slow stdin producer and reads a payload larger than the pipe buffer', () => {
+    const small = event();
+    // Insignificant whitespace makes an ordinary event exceed the 64 KiB pipe buffer.
+    const payloads = [JSON.stringify(small), `${' '.repeat(400 * 1024)}${JSON.stringify(small)}`];
+    for (const payload of payloads) {
+      const source = tmpFile();
+      fs.mkdirSync(path.dirname(source), { recursive: true });
+      fs.writeFileSync(source, payload);
+      for (const producer of ['cat "$1"', '{ sleep 2; head -c 100 "$1"; sleep 1; tail -c +101 "$1"; }']) {
+        const file = tmpFile();
+        const res = spawnSync('bash', ['-c', `${producer} | "\${@:2}"`, 'fixture', source, process.execPath, SCRIPT, '--file', file], {
+          encoding: 'utf8', env: ENV, timeout: 60000,
+        });
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), small);
+      }
+    }
+    assert.equal(cli(['--file', tmpFile()], '').status, 1, 'empty input is still rejected');
   });
 
   test('writes to <runtime-dir>/telemetry.jsonl, and by default under HOME/.rcstack/runtime', () => {
@@ -184,6 +204,73 @@ describe('schema rejection', () => {
   for (const [label, [overrides, pattern]] of Object.entries(malformed)) {
     test(`rejects ${label}`, () => assert.match(errorsOf(overrides), pattern));
   }
+
+  test('rejects control characters and bidirectional embeddings, overrides and isolates in repo, branch and model names only', () => {
+    const file = tmpFile();
+    const log = (overrides) => cli(['--file', file, '--json', JSON.stringify(event(overrides))]);
+    const positions = {
+      repo: (text) => ({ repo: text }),
+      branch: (text) => ({ branch: text }),
+      builders: (text) => ({ builders: [text] }),
+      reviewers: (text) => ({ reviewers: [text], audit_accepted: {}, audit_dismissed: {} }),
+      audit_accepted: (text) => ({ reviewers: ['Reviewer One', text], audit_accepted: { [text]: 1 } }),
+      audit_dismissed: (text) => ({ reviewers: ['Reviewer One', text], audit_dismissed: { [text]: 1 } }),
+    };
+    for (const [field, at] of Object.entries(positions)) {
+      for (const char of ['\u001b', '\n', '\u0000', '\u202e', '\t', '\u007f', '\u009b',
+        '\u202a', '\u202b', '\u202c', '\u202d', '\u2066', '\u2067', '\u2068', '\u2069']) {
+        const label = `${field} U+${char.codePointAt(0).toString(16)}`;
+        const errors = validateEvent(event(at(`One${char}2`)), SCHEMA);
+        assert.ok(errors.some((error) => error.startsWith(`$.${field}`) && error.includes('must match')), `${label}: ${errors}`);
+      }
+      assert.equal(log(at('One\u001b[2K2')).status, 1, field);
+    }
+    assert.equal(fs.existsSync(file), false, 'nothing is written');
+
+    // Controls: ordinary names stay valid, also those that need a joiner or a direction mark.
+    const profile = path.resolve(path.dirname(SCRIPT), '../profiles/rcstack-main.yaml');
+    const bound = Object.values(parseYaml(fs.readFileSync(profile, 'utf8')).models).map(({ model }) => model);
+    assert.ok(bound.length >= 8);
+    const names = [...bound, 'acme/Model-7.1 (preview, x86)', 'Acme: Model_7 [beta]', '\u901a\u4e49\u5343\u95ee 3',
+      '\u0645\u062f\u0644\u200c\u0647\u0627 4', '\u05de\u05d5\u05d3\u05dc\u200f 5'];
+    for (const name of names) {
+      for (const field of ['builders', 'reviewers', 'audit_accepted', 'audit_dismissed']) {
+        const other = field === 'builders' ? {} : { builders: ['Unrelated 99'] };
+        assert.deepEqual(validateEvent(event({ ...other, ...positions[field](name) }), SCHEMA), [], `${field} ${name}`);
+      }
+    }
+    const joined = 'fix/\u{1f469}\u200d\u{1f4bb}-login';
+    for (const branch of [joined, 'topic/\u6d4b\u8bd5', 'release/2.4_(rc-1)']) assert.equal(errorsOf({ branch }), '', branch);
+    assert.equal(errorsOf({ repo: 'widgets-2.0_\u6d4b\u8bd5' }), '');
+    assert.equal(log({ branch: joined }).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).branch, joined);
+  });
+
+  test('rejects verify attempts and audit counts that are not safe integers, writing nothing', () => {
+    const file = tmpFile();
+    const max = Number.MAX_SAFE_INTEGER;
+    const fields = {
+      verify_attempts: (count) => `"verify_attempts":${count}`,
+      audit_accepted: (count) => `"audit_accepted":{"Reviewer One":${count}}`,
+      audit_dismissed: (count) => `"audit_dismissed":{"Reviewer One":${count}}`,
+    };
+    for (const [field, text] of Object.entries(fields)) {
+      // Send the digits as text: a JavaScript literal would already be rounded.
+      const log = (count) => cli(['--file', file, '--json', JSON.stringify({ ...event(), [field]: 0 }).replace(`"${field}":0`, () => text(count))]);
+      for (const count of ['9007199254740992', '9007199254740993', '1e308']) {
+        const refused = log(count);
+        assert.equal(refused.status, 1, `${field} ${count}`);
+        assert.deepEqual(refused.json.errors, [`${field} count is too large to store exactly (maximum ${max})`]);
+      }
+      assert.equal(fs.existsSync(file), false);
+      const exact = log(max);
+      assert.equal(exact.status, 0, exact.stdout);
+      assert.ok(fs.readFileSync(file, 'utf8').includes(text(max)));
+      fs.unlinkSync(file);
+    }
+    const degraded = event({ degraded_single_harness: true, reviewers: [], audit_accepted: {}, audit_dismissed: {}, achieved_assurance: 'A1', verify_attempts: 2 ** 53 });
+    assert.match(validateEvent(degraded, SCHEMA).join('\n'), /^verify_attempts count is too large/);
+  });
 
   test('rejects non-object and non-JSON payloads through the CLI, writing nothing', () => {
     const file = tmpFile();

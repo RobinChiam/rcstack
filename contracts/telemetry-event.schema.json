@@ -36,13 +36,13 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "pattern": "^[^\\s/\\\\]+$"
+      "pattern": "^[^\\s/\\\\\\p{Cc}\\u202A-\\u202E\\u2066-\\u2069]+$"
     },
     "branch": {
       "type": "string",
       "minLength": 1,
       "maxLength": 250,
-      "pattern": "^\\S+$"
+      "pattern": "^[^\\s\\p{Cc}\\u202A-\\u202E\\u2066-\\u2069]+$"
     },
     "profile": { "enum": ["rcstack-engineering", "rcstack-study", "rcstack-research"] },
     "playbook": {
@@ -127,7 +127,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 100,
-      "pattern": "^\\S(?:.*\\S)?$"
+      "pattern": "^(?!.*[\\p{Cc}\\u202A-\\u202E\\u2066-\\u2069])\\S(?:.*\\S)?$"
     },
     "model_counts": {
       "description": "Reviewer model -> number of findings.",

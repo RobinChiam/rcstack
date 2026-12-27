@@ -7,8 +7,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync as rawSpawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
+// A git hook or `git rebase --exec` exports these; they would redirect fixture git commands to a
+// real repository. Drop them before anything can spawn; gitEnv() drops them again per call.
+const GIT_LOCATION_VARS = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX',
+];
+for (const name of GIT_LOCATION_VARS) delete process.env[name];
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-install-'));
@@ -44,9 +52,13 @@ function freshHome() {
   return freshDir('home');
 }
 
+const cleanEnvs = new WeakSet();
+
+/** The only way to build a child environment: spawnSync below refuses any other object. */
 function gitEnv(extra = {}) {
   const { RCSTACK_HOME: _inherited, ...inherited } = process.env;
-  return {
+  for (const name of GIT_LOCATION_VARS) delete inherited[name];
+  const env = {
     ...inherited,
     GIT_CONFIG_GLOBAL: os.devNull,
     GIT_CONFIG_NOSYSTEM: '1',
@@ -56,6 +68,14 @@ function gitEnv(extra = {}) {
     GIT_COMMITTER_EMAIL: 'test@example.invalid',
     ...extra,
   };
+  cleanEnvs.add(env);
+  return env;
+}
+
+/** Every subprocess goes through here; a missing or hand-made environment (even a copy) throws. */
+function spawnSync(command, args, options) {
+  assert.ok(cleanEnvs.has(options?.env), `spawning ${command} needs env: gitEnv(...)`);
+  return rawSpawnSync(command, args, options);
 }
 
 /** Run an installer. HOME is always the sandbox home too, so a bug cannot reach the real one. */
@@ -284,7 +304,7 @@ describe('--from-local promote', () => {
 
     assert.ok(fs.statSync(path.join(rc, 'runtime', '.git')).isDirectory(), 'runtime is a git repository');
     assert.ok(fs.statSync(path.join(rc, 'runtime', 'state')).isDirectory());
-    const remotes = spawnSync('git', ['-C', path.join(rc, 'runtime'), 'remote'], { encoding: 'utf8' });
+    const remotes = spawnSync('git', ['-C', path.join(rc, 'runtime'), 'remote'], { encoding: 'utf8', env: gitEnv() });
     assert.equal(remotes.stdout.trim(), '', 'the shadow repository has no remote');
 
     assertLinks(home);
@@ -873,7 +893,7 @@ describe('refusals', () => {
       'moved back to the root': (source) => fs.renameSync(path.join(source, system), path.join(source, 'SPEC.md')),
       'a named pipe': (source) => {
         fs.rmSync(path.join(source, system));
-        return spawnSync('mkfifo', [path.join(source, system)]).status === 0;
+        return spawnSync('mkfifo', [path.join(source, system)], { env: gitEnv() }).status === 0;
       },
     };
     for (const [label, breakIt] of Object.entries(breakers)) {
@@ -900,7 +920,7 @@ describe('refusals', () => {
 
   test('installs with a git-ignored custom directory, but refuses an ignored file in a directory it copies', () => {
     const source = copySource();
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    const env = gitEnv();
     assert.equal(spawnSync('git', ['-C', source, 'init', '-q'], { env }).status, 0);
     fs.writeFileSync(path.join(source, '.gitignore'), '.archive/\n*.local.md\n');
     fs.mkdirSync(path.join(source, '.archive/playbooks'), { recursive: true });
@@ -1502,7 +1522,7 @@ describe('source-only root /tools/ exclusion in install and release packaging (D
     assert.equal(buildRes.status, 0, `${buildRes.stdout}\n${buildRes.stderr}`);
     const archive = path.join(outDir, `rcstack-${VERSION}.tar.gz`);
     assert.equal(fs.existsSync(archive), true);
-    const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+    const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8', env: gitEnv() });
     assert.equal(listing.status, 0, listing.stderr);
     assert.doesNotMatch(listing.stdout, /\/tools\//, 'release archive excludes root tools/');
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/tool-iterate\.md/);
@@ -1560,7 +1580,7 @@ describe('custom root artifacts/ exclusion in install and release packaging (DEC
     assert.equal(buildRes.status, 0, `${buildRes.stdout}\n${buildRes.stderr}`);
     const archive = path.join(outDir, `rcstack-${VERSION}.tar.gz`);
     assert.equal(fs.existsSync(archive), true);
-    const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+    const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8', env: gitEnv() });
     assert.equal(listing.status, 0, listing.stderr);
     assert.doesNotMatch(listing.stdout, /(?:^|\/)artifacts\//, 'release archive excludes custom root artifacts/');
     assert.match(listing.stdout, /skills\/rc-router\/playbooks\/engineering\/artifact-build\.md/);
@@ -1673,7 +1693,7 @@ test('installation metadata distinguishes a missing file from a directory or pip
   assert.match(run(['version']).stdout, /not installed/);
   for (const kind of ['directory', 'fifo']) {
     if (kind === 'directory') fs.mkdirSync(file);
-    else assert.equal(spawnSync('mkfifo', [file]).status, 0);
+    else assert.equal(spawnSync('mkfifo', [file], { env: gitEnv() }).status, 0);
     for (const result of [run(['version']), update('--check'), update('--dry-run')]) {
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stderr, /invalid install metadata/);
@@ -2137,4 +2157,333 @@ test('structured wrapper preserves usage errors and honors explicit roots under 
   });
   assert.equal(viaHome.status, 0, viaHome.stderr);
   assert.equal(JSON.parse(viaHome.stdout).file, path.join(selected, 'runtime/telemetry.jsonl'));
+});
+
+test('path options never swallow a following option in uninstall, rollback and update', () => {
+  const { home, rc, run } = shellFixture();
+  const directory = path.join(rc, 'profiles');
+  const main = path.join(directory, MAIN_PROFILE);
+  const backup = path.join(directory, '.' + MAIN_PROFILE + '.bak-20261226T010000Z');
+  fs.copyFileSync(main, backup);
+  fs.appendFileSync(backup, '\n# distinct backup\n');
+  const url = 'https://github.com/RobinChiam/rcstack/releases/download/v10.0.0/install.sh';
+  const scratch = freshDir('swallowed-option');
+  const release = path.join(scratch, 'release.json');
+  fs.writeFileSync(release, JSON.stringify({ tag_name: 'v10.0.0', assets: [{ name: 'install.sh', browser_download_url: url }] }));
+  const ran = path.join(scratch, 'installer-ran');
+  const stub = path.join(scratch, 'stub-install.sh');
+  fs.writeFileSync(stub, `printf '%s\\n' "$*" > ${JSON.stringify(ran)}\n`);
+  const bin = createMockCurl({ expectedUrl: url, serveFile: stub });
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const state = () => ({ home: snapshot(home), rc: snapshot(rc), profile: fs.readFileSync(main, 'utf8') });
+  const before = state();
+
+  const commands = [['uninstall', '--purge-profiles', '--purge-runtime'], ['rollback', '--latest'], ['update', '--release-json', release]];
+  for (const command of commands) {
+    for (const [flag, otherFlag, other] of [['--home', '--rcstack-home', rc], ['--rcstack-home', '--home', home]]) {
+      for (const bad of [[flag, '--dry-run'], [flag + '=--dry-run'], [flag, '', '--dry-run'], [flag + '=', '--dry-run'], [flag, '-h'], ['--dry-run', flag]]) {
+        const result = run([...command, otherFlag, other, ...bad], env);
+        const label = JSON.stringify([...command, otherFlag, other, ...bad]);
+        assert.equal(result.status, 1, `${label}\n${result.stdout}\n${result.stderr}`);
+        assert.ok(result.stderr.includes(flag + ' needs a value'), `${label}\n${result.stderr}`);
+        assert.equal(result.stdout, '', label);
+        assert.deepEqual(state(), before, `${label}: the installation is untouched`);
+        assert.equal(fs.existsSync(ran), false, `${label}: no installer ran`);
+      }
+    }
+    const control = run([...command, '--rcstack-home', rc, '--home', home, '--dry-run'], env);
+    assert.equal(control.status, 0, control.stderr);
+    assert.match(control.stdout, /dry run complete/);
+    assert.deepEqual(state(), before);
+    assert.equal(fs.existsSync(ran), false);
+  }
+});
+
+test('path options need a value in every other shell command', () => {
+  const { home, rc, run } = shellFixture();
+  const cases = [
+    ...['--home', '--rcstack-home'].flatMap(flag => [['version'], ['status'], ['doctor'], ['profile', 'list']].map(command => [command, flag])),
+    [['status'], '--repo'], [['status'], '--release-json'], [['update', '--check'], '--release-json'],
+  ];
+  for (const [command, flag] of cases) {
+    for (const bad of [[flag, '--home', home], [flag, ''], [flag + '='], [flag + '=--home'], [flag]]) {
+      const result = run([...command, ...bad]);
+      assert.equal(result.status, 1, JSON.stringify([...command, ...bad]) + result.stdout);
+      assert.ok(result.stderr.includes(flag + ' needs a value'), JSON.stringify([...command, ...bad]) + result.stderr);
+      assert.equal(result.stdout, '');
+    }
+  }
+  for (const args of [['version'], ['status'], ['doctor'], ['profile', 'list']]) {
+    const control = run([...args, '--home', home, '--rcstack-home=' + rc]);
+    assert.equal(control.status, 0, control.stdout + control.stderr);
+  }
+});
+
+test('version and uninstall name a missing node instead of blaming the installation', () => {
+  const { home, rc, run } = shellFixture();
+  const bin = freshDir('no-node-bin');
+  for (const tool of ['bash', 'env', 'readlink', 'rm', 'chmod', 'cat', 'uname']) {
+    const found = process.env.PATH.split(path.delimiter).map(dir => path.join(dir, tool)).find(file => fs.existsSync(file));
+    assert.ok(found, `${tool} is available`);
+    fs.symlinkSync(found, path.join(bin, tool));
+  }
+  const before = { home: snapshot(home), rc: snapshot(rc) };
+  const args = ['--home', home, '--rcstack-home', rc];
+  for (const command of [['version'], ['uninstall', '--dry-run'], ['uninstall']]) {
+    const result = run([...command, ...args], { PATH: bin });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stderr, 'rcstack: error: required command not found: node\n');
+    assert.equal(result.stdout, '');
+    assert.deepEqual({ home: snapshot(home), rc: snapshot(rc) }, before, 'nothing was removed');
+  }
+  // The same PATH with node added works, so only node was missing.
+  fs.symlinkSync(process.execPath, path.join(bin, 'node'));
+  for (const command of [['version'], ['uninstall', '--dry-run']]) {
+    const control = run([...command, ...args], { PATH: bin });
+    assert.equal(control.status, 0, control.stderr);
+  }
+  assert.deepEqual({ home: snapshot(home), rc: snapshot(rc) }, before);
+});
+
+test('update fails unless the installer leaves the target version installed', () => {
+  const { home, rc, run } = shellFixture();
+  const url = 'https://github.com/RobinChiam/rcstack/releases/download/v10.0.0/install.sh';
+  const scratch = freshDir('installer-outcome');
+  const release = path.join(scratch, 'release.json');
+  fs.writeFileSync(release, JSON.stringify({ tag_name: 'v10.0.0', assets: [{ name: 'install.sh', browser_download_url: url }] }));
+  const metaFile = path.join(rc, 'install-meta.json');
+  const metaWith = version => JSON.stringify({ version, source: 'release', commit_sha: 'b'.repeat(40), dirty: false });
+  const record = version => `printf '%s' '${metaWith(version)}' > ${JSON.stringify(metaFile)}\n`;
+  const stub = path.join(scratch, 'stub-install.sh');
+  const bin = createMockCurl({ expectedUrl: url, serveFile: stub });
+  const update = body => {
+    fs.writeFileSync(metaFile, metaWith('9.8.7'));
+    fs.writeFileSync(stub, body);
+    return run(['update', '--home', home, '--rcstack-home', rc, '--release-json', release], { PATH: `${bin}:${process.env.PATH}` });
+  };
+
+  const cases = [
+    ['empty body', '', 1, /records version 9\.8\.7, expected 10\.0\.0/],
+    ['no-op body', 'true\n', 1, /records version 9\.8\.7, expected 10\.0\.0/],
+    ['another version', record('9.9.9'), 1, /records version 9\.9\.9, expected 10\.0\.0/],
+    ['metadata removed', `rm -f ${JSON.stringify(metaFile)}\n`, 1, /records version none, expected 10\.0\.0/],
+    ['malformed metadata', `printf '{' > ${JSON.stringify(metaFile)}\n`, 1, /records version invalid, expected 10\.0\.0/],
+    ['installer failure', 'exit 7\n', 7, /release installer failed with exit status 7/],
+    ['failure after recording the version', `${record('10.0.0')}exit 7\n`, 7, /release installer failed with exit status 7/],
+  ];
+  for (const [label, body, status, message] of cases) {
+    const result = update(body);
+    assert.equal(result.status, status, `${label}\n${result.stdout}\n${result.stderr}`);
+    assert.match(result.stderr, message, label);
+  }
+  const control = update(record('10.0.0'));
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(control.stderr, '');
+});
+
+test('fixture git commands never reach a repository named by an inherited GIT_DIR', () => {
+  const decoy = freshDir('decoy');
+  for (const args of [['init', '-q', '-b', 'main'], ['commit', '-q', '--allow-empty', '-m', 'decoy']]) {
+    assert.equal(spawnSync('git', ['-C', decoy, ...args], { env: gitEnv() }).status, 0);
+  }
+  const state = () => ({
+    entries: snapshot(decoy),
+    config: fs.readFileSync(path.join(decoy, '.git/config'), 'utf8'),
+    head: fs.readFileSync(path.join(decoy, '.git/refs/heads/main'), 'utf8'),
+  });
+  const before = state();
+  const names = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX'];
+  assert.deepEqual(names.filter(name => Object.hasOwn(process.env, name)), [], 'dropped when this file loads');
+  const old = names.map(name => [name, process.env[name]]);
+  try {
+    process.env.GIT_DIR = path.join(decoy, '.git');
+    const { repo } = createTaggedRepo();
+    assert.deepEqual(state(), before, 'the decoy repository is untouched');
+    assert.ok(fs.existsSync(path.join(repo, '.git/refs/tags', TAG)), 'the fixture repository holds its own tag');
+    for (const name of names) process.env[name] = path.join(decoy, '.git');
+    const env = gitEnv();
+    assert.deepEqual(names.filter(name => Object.hasOwn(env, name)), []);
+  } finally {
+    for (const [name, value] of old) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('every subprocess in this file gets an environment built by gitEnv', () => {
+  for (const options of [undefined, {}, { env: process.env }, { env: { ...process.env } }, { env: { ...gitEnv() } }]) {
+    assert.throws(() => spawnSync(process.execPath, ['-e', ''], options), /needs env: gitEnv/);
+  }
+  assert.equal(spawnSync(process.execPath, ['-e', ''], { env: gitEnv() }).status, 0);
+
+  // Nothing may go around the wrapper. The names are split so that this test does not match itself.
+  const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').map(line => line.trim());
+  const using = name => lines.filter(line => line.includes(name));
+  assert.deepEqual(using('child' + '_process'), [
+    // Allowed: the one import, under a name that only the wrapper uses.
+    "import { spawnSync as raw" + "SpawnSync } from 'node:child" + "_process';",
+    // Allowed: text of the rc-state.mjs stand-in, which runs inside a child started with gitEnv().
+    "fs.writeFileSync(path.join(scripts, 'rc-state.mjs'), `import { spawnSync } from 'node:child" + "_process';",
+  ]);
+  assert.deepEqual(using('raw' + 'SpawnSync'), [
+    "import { spawnSync as raw" + "SpawnSync } from 'node:child" + "_process';",
+    'return raw' + 'SpawnSync(command, args, options);',
+  ]);
+});
+
+test('update refuses untrusted release metadata without printing it raw', () => {
+  const { home, rc, run } = shellFixture();
+  const body = path.join(freshDir('hostile-release'), 'release.json');
+  const bin = createMockCurl({ expectedUrl: 'https://api.github.com/repos/RobinChiam/rcstack/releases/latest', serveFile: body });
+  const url = 'https://github.com/RobinChiam/rcstack/releases/download/v10.0.0/install.sh';
+  const release = (tag, assetUrl = url) => JSON.stringify({ tag_name: tag, assets: [{ name: 'install.sh', browser_download_url: assetUrl }] });
+  const forged = '\u001b[2K\r\u009b1A\u007f\n  status:        up to date (9.8.7)';
+  const update = mode => run(['update', ...mode, '--home', home, '--rcstack-home', rc], { PATH: `${bin}:${process.env.PATH}` });
+  const before = snapshot(rc);
+
+  const cases = [
+    ['tag', release('v10.0.0' + forged), /invalid or missing tag_name: "v10\.0\.0\\u001b\[2K/],
+    ['asset URL', release('v10.0.0', url + forged), /unexpected installer asset URL: "https:.*install\.sh\\u001b\[2K/],
+    ['long tag', release('x'.repeat(100000)), /invalid or missing tag_name: "x+"\.\.\./],
+    ['long numeric tag', release(`v1.0.${'9'.repeat(100000)}`), /invalid or missing tag_name: "v1\.0\.9+"\.\.\./],
+    ['long asset URL', release('v10.0.0', url + 'x'.repeat(100000)), /unexpected installer asset URL: /],
+    ['not JSON', forged, /unexpected release response/],
+    ['truncated JSON', '{"tag_name": "v1' + forged, /unexpected release response/],
+    ...['null', '[]', '7', '"text"', ''].map(text => [`body ${text}`, text, /unexpected release response/]),
+  ];
+  for (const [label, text, message] of cases) {
+    fs.writeFileSync(body, text);
+    for (const mode of [['--check'], ['--dry-run'], []]) {
+      const result = update(mode);
+      const out = `${label} ${mode}: ${JSON.stringify(result.stdout + result.stderr).slice(0, 2000)}`;
+      assert.equal(result.status, 1, out);
+      assert.equal(result.stdout, '', out);
+      assert.match(result.stderr, message, out);
+      assert.doesNotMatch(result.stderr, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/, out);
+      assert.equal(result.stderr.trimEnd().split('\n').length, 1, `${out}: one line, no stack trace or forged line`);
+      assert.ok(result.stderr.length < 1000, `${out}: bounded`);
+    }
+  }
+  fs.writeFileSync(body, release('v10.0.0'));
+  const control = update(['--check']);
+  assert.equal(control.status, 0, control.stderr);
+  assert.match(control.stdout, /update available \(9\.8\.7 -> 10\.0\.0\)/);
+  assert.deepEqual(snapshot(rc), before);
+});
+
+test('status reads task state while node writes warnings to stderr', () => {
+  const { home, rc, run } = shellFixture();
+  const repo = freshDir('noisy-status-target');
+  for (const args of [['init', '-q', '-b', 'topic'], ['commit', '--allow-empty', '-qm', 'base']]) {
+    const git = spawnSync('git', ['-C', repo, ...args], { env: gitEnv({ HOME: home }), encoding: 'utf8' });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  const bin = freshDir('noisy-node');
+  const warning = '(node:1) ExperimentalWarning: fixture notice';
+  fs.writeFileSync(path.join(bin, 'node'),
+    `#!/usr/bin/env bash\nprintf '%s\\n' ${JSON.stringify(warning)} >&2\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
+  const noisy = { PATH: `${bin}:${process.env.PATH}` };
+  const idle = run(['status', '--repo', repo], noisy);
+  assert.equal(idle.status, 0, idle.stdout + idle.stderr);
+  assert.match(idle.stdout, /task state:\s+none/);
+  assert.ok(!idle.stdout.includes(warning), idle.stdout);
+
+  const start = run(['state', 'init', '--repo', repo, '--runtime-dir', path.join(rc, 'runtime'),
+    '--profile', 'rcstack-research', '--playbook', 'research-report', '--tier', '2',
+    '--required-assurance', 'A3', '--goal', 'private fixture goal']);
+  assert.equal(start.status, 0, start.stderr);
+  for (const drift of [false, true]) {
+    if (drift) fs.writeFileSync(path.join(repo, 'pending'), 'pending');
+    const active = run(['status', '--repo', repo], noisy);
+    assert.equal(active.status, 0, active.stdout + active.stderr);
+    assert.match(active.stdout, /task state:\s+TRIAGE \(rcstack-research\/research-report, T2,/);
+    assert.match(active.stdout, drift ? /DRIFT/ : /in_sync/);
+  }
+
+  const broken = run(['status', '--repo', freshDir('not-a-repository')], noisy);
+  assert.equal(broken.status, 1, broken.stdout);
+  assert.match(broken.stderr, /rc-state: \w+: /, 'the reason given by rc-state is shown');
+  assert.match(broken.stderr, /rcstack: error: rc-state reconcile failed for .*not-a-repository/);
+});
+
+test('rollback preview names every file the real run creates or changes', () => {
+  // Every file with its mode and content, so that a permission change counts too.
+  const files = root => Object.fromEntries(fs.readdirSync(root, { recursive: true }).sort()
+    .map(name => [name, fs.lstatSync(path.join(root, name))]).filter(([, st]) => st.isFile())
+    .map(([name, st]) => [name, `${(st.mode & 0o777).toString(8)} ${sha256File(path.join(root, name))}`]));
+  const saved = `.${MAIN_PROFILE}.bak-20261226T010000Z`;
+  for (const current of ['edited', 'identical', 'missing']) {
+    const [preview, real] = [shellFixture(), shellFixture()];
+    for (const { rc } of [preview, real]) {
+      const main = path.join(rc, 'profiles', MAIN_PROFILE);
+      fs.copyFileSync(main, path.join(rc, 'profiles', saved));
+      if (current === 'edited') fs.appendFileSync(main, '\n# local edit\n');
+      fs.chmodSync(main, 0o644);
+      if (current === 'missing') fs.unlinkSync(main);
+    }
+    const before = files(preview.rc);
+    assert.deepEqual(files(real.rc), before, 'the two copies start identical');
+
+    const plan = preview.run(['rollback', '--latest', '--dry-run']);
+    assert.equal(plan.status, 0, plan.stderr);
+    assert.deepEqual(files(preview.rc), before, `${current}: the preview changes nothing`);
+
+    const result = real.run(['rollback', '--latest']);
+    assert.equal(result.status, 0, result.stderr);
+    const after = files(real.rc);
+    assert.deepEqual(Object.keys(before).filter(name => !Object.hasOwn(after, name)), []);
+    const touched = Object.keys(after).filter(name => after[name] !== before[name]);
+    // The new backup carries the time and process id of the real run.
+    const generic = name => name.replace(/\.bak-\d{8}T\d{6}Z-\d+$/, '.bak-<timestamp>-<pid>');
+    const expected = [`profiles/${MAIN_PROFILE}`];
+    if (current === 'edited') expected.unshift(`profiles/.${MAIN_PROFILE}.bak-<timestamp>-<pid>`);
+    assert.deepEqual(touched.map(generic), expected, current);
+    const steps = plan.stdout.split('\n').filter(line => line.startsWith('[dry-run] '));
+    for (const name of expected) {
+      assert.ok(steps.some(line => line.includes(` to ${path.join(preview.rc, name)}`)), `${current}: ${name}\n${plan.stdout}`);
+    }
+    assert.equal(steps.some(line => line.includes('would back up')), current === 'edited', plan.stdout);
+    const mode = after[`profiles/${MAIN_PROFILE}`].split(' ')[0];
+    assert.ok(steps.at(-1).endsWith(`${MAIN_PROFILE} with mode 0${mode}`), `${mode}\n${plan.stdout}`);
+  }
+});
+
+test('version and the structured commands refuse an empty home like the other commands', () => {
+  const { home, rc, run } = shellFixture();
+  const local = path.join(home, '.rcstack');
+  const message = 'no home directory: set $HOME or pass --home <dir>';
+  const empty = { HOME: '', RCSTACK_HOME: '' };
+  const structured = [['route', 'quick-fix'], ['who-reviews', 'nobody'], ['stats'], ['gate']];
+  for (const args of [['status'], ['version'], ...structured]) {
+    const refused = run(args, empty);
+    assert.equal(refused.status, 1, args.join(' ') + refused.stdout);
+    assert.equal(refused.stderr, `rcstack: error: ${message}\n`, args.join(' '));
+    assert.equal(refused.stdout, '');
+  }
+  for (const args of structured) {
+    const refused = run([...args, '--json'], empty);
+    assert.equal(refused.status, 1, args.join(' ') + refused.stdout);
+    assert.equal(refused.stderr, '');
+    assert.deepEqual(JSON.parse(refused.stdout), { status: 'ERROR', error: message });
+  }
+  // Every explicit selector gives the same result as a normal home does.
+  fs.symlinkSync(rc, local);
+  for (const args of [['version'], ...structured]) {
+    const expected = run(args);
+    assert.doesNotMatch(expected.stderr, /no home directory|not installed/);
+    if (args[0] === 'version') assert.match(expected.stdout, /rcstack 9\.8\.7/);
+    for (const [flags, env] of [
+      [['--home', home], empty], [['--home=' + home], empty], [['--rcstack-home', rc], empty],
+      [['--rcstack-home=' + rc], empty], [[], { HOME: '', RCSTACK_HOME: rc }],
+    ]) {
+      const selected = run([...args, ...flags], env);
+      const label = JSON.stringify([...args, ...flags]);
+      assert.equal(selected.status, expected.status, label + selected.stdout + selected.stderr);
+      const plain = text => text.replaceAll(local, rc);
+      assert.equal(plain(selected.stdout), plain(expected.stdout), label);
+      assert.equal(plain(selected.stderr), plain(expected.stderr), label);
+    }
+  }
 });

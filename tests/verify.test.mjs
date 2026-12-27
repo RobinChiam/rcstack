@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -35,12 +36,30 @@ import {
   splitFrontmatter,
 } from '../scripts/verify.mjs';
 
+// Git exports these to hooks and rebase --exec; inherited, they aim a fixture command at the developer's own checkout.
+const GIT_LOCATION_ENV = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX',
+];
+// Gone for the whole process, so children that scripts/verify.mjs starts in-process never see them either.
+for (const key of GIT_LOCATION_ENV) delete process.env[key];
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmpDirs = [];
 
 after(() => {
   for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
+
+/**
+ * The only way this file starts a child process: spawnSync without the git location variables, which
+ * a test may have set in process.env for its duration.
+ */
+function spawnChild(command, args, options = {}) {
+  const env = { ...(options.env ?? process.env) };
+  for (const key of GIT_LOCATION_ENV) delete env[key];
+  return spawnSync(command, args, { ...options, env });
+}
 
 function copyTree(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -86,7 +105,7 @@ function expectFailure(mutate, pattern, slice = 3) {
 }
 
 function cli(root, args = []) {
-  return spawnSync(process.execPath, [path.join(root, 'scripts/verify.mjs'), ...args], { encoding: 'utf8' });
+  return spawnChild(process.execPath, [path.join(root, 'scripts/verify.mjs'), ...args], { encoding: 'utf8' });
 }
 
 const PLAYBOOK = 'skills/rc-router/playbooks/engineering/feature-build.md';
@@ -938,7 +957,7 @@ describe('feature-local specs', () => {
     assert.deepEqual(checkSpecsTree(dir), ['specs/b/spec.md is not a regular file'], 'a directory named spec.md is reported once');
 
     const pipes = specsTree({ 'a/spec.md': SPEC, 'c/planning.md': 'x' });
-    const made = ['a/companion-pipe', 'top-level-pipe', 'c/spec.md'].map((rel) => spawnSync('mkfifo', [path.join(pipes, rel)]).status === 0);
+    const made = ['a/companion-pipe', 'top-level-pipe', 'c/spec.md'].map((rel) => spawnChild('mkfifo', [path.join(pipes, rel)]).status === 0);
     if (!made.every(Boolean)) return t.skip('mkfifo is not available');
     assert.deepEqual(checkSpecsTree(pipes), [
       'specs/a/companion-pipe is not a regular file',
@@ -946,7 +965,7 @@ describe('feature-local specs', () => {
       'specs/top-level-pipe is not a regular file',
     ]);
     const root = copyRepo();
-    assert.equal(spawnSync('mkfifo', [path.join(root, 'specs/feature-local-specs/pipe')]).status, 0);
+    assert.equal(spawnChild('mkfifo', [path.join(root, 'specs/feature-local-specs/pipe')]).status, 0);
     assert.match(failures(root, 1), /specs\/feature-local-specs\/pipe is not a regular file/);
   });
 
@@ -1051,8 +1070,8 @@ describe('feature-local specs', () => {
     // A named pipe: the full check fails at once instead of blocking on it.
     const piped = copyRepo();
     fs.rmSync(system(piped));
-    if (spawnSync('mkfifo', [system(piped)]).status !== 0) return t.skip('mkfifo is not available');
-    const res = spawnSync(process.execPath, [path.join(piped, 'scripts/verify.mjs'), '--quiet'], { encoding: 'utf8', timeout: 30000 });
+    if (spawnChild('mkfifo', [system(piped)]).status !== 0) return t.skip('mkfifo is not available');
+    const res = spawnChild(process.execPath, [path.join(piped, 'scripts/verify.mjs'), '--quiet'], { encoding: 'utf8', timeout: 30000 });
     assert.equal(res.signal, null, 'verify did not hang on the pipe');
     assert.equal(res.status, 1);
     assert.match(res.stdout, /\[FAIL\] S1 required file specs\/initialization-build\/spec\.md/);
@@ -1074,8 +1093,8 @@ describe('feature-local specs', () => {
     for (const rel of ['README.md', 'docs/decisions.md', 'skills/rc-retro/SKILL.md', 'profiles/rcstack-main.yaml', 'contracts/spec.md']) {
       const piped = copyRepo();
       fs.rmSync(path.join(piped, rel));
-      if (spawnSync('mkfifo', [path.join(piped, rel)]).status !== 0) return t.skip('mkfifo is not available');
-      const res = spawnSync(process.execPath, [path.join(piped, 'scripts/verify.mjs'), '--quiet'], { encoding: 'utf8', timeout: 30000 });
+      if (spawnChild('mkfifo', [path.join(piped, rel)]).status !== 0) return t.skip('mkfifo is not available');
+      const res = spawnChild(process.execPath, [path.join(piped, 'scripts/verify.mjs'), '--quiet'], { encoding: 'utf8', timeout: 30000 });
       assert.equal(res.signal, null, `verify did not hang on a pipe at ${rel}`);
       assert.equal(res.status, 1, rel);
     }
@@ -1220,7 +1239,7 @@ describe('custom top-level paths and git-ignored paths (DEC-015)', () => {
     }
   });
   const git = (root, ...args) => {
-    const res = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    const res = spawnChild('git', ['-C', root, ...args], { encoding: 'utf8' });
     assert.equal(res.status, 0, `git ${args.join(' ')}: ${res.stderr}`);
     return res.stdout;
   };
@@ -1457,6 +1476,69 @@ describe('custom top-level paths and git-ignored paths (DEC-015)', () => {
     }
   });
 
+  test('fixture commands never write into a repository named by inherited git location variables', () => {
+    // Git exports GIT_DIR to hooks and to rebase --exec in a linked worktree; a suite started there inherits it.
+    const decoy = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-decoy-'));
+    tmpDirs.push(decoy);
+    git(decoy, 'init', '-q');
+    write(decoy, 'marker.txt', 'decoy\n');
+    git(decoy, 'add', '-A');
+    const snapshot = () =>
+      fs.readdirSync(decoy, { recursive: true, withFileTypes: true })
+        .map((ent) => path.join(ent.parentPath ?? ent.path, ent.name))
+        .sort()
+        .map((file) => [path.relative(decoy, file), fs.statSync(file).isFile() ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : 'directory']);
+    const untouched = snapshot();
+    const gitDir = path.join(decoy, '.git');
+    const inherited = {
+      GIT_DIR: gitDir,
+      GIT_WORK_TREE: decoy,
+      GIT_COMMON_DIR: gitDir,
+      GIT_INDEX_FILE: path.join(gitDir, 'index'),
+      GIT_OBJECT_DIRECTORY: path.join(gitDir, 'objects'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(gitDir, 'objects'),
+      GIT_NAMESPACE: 'decoy',
+      GIT_CEILING_DIRECTORIES: decoy,
+      GIT_PREFIX: 'decoy/',
+    };
+    assert.deepEqual(Object.keys(inherited).filter((key) => key in process.env), [], 'removed from this process when the file loads');
+    const saved = Object.fromEntries(Object.keys(inherited).map((key) => [key, process.env[key]]));
+    let tracked;
+    let childKeys;
+    let error;
+    Object.assign(process.env, inherited);
+    try {
+      const root = gitRepo();
+      git(root, 'config', 'core.fsmonitor', 'false');
+      tracked = git(root, 'ls-files');
+      childKeys = JSON.parse(spawnChild(process.execPath, ['-p', 'JSON.stringify(Object.keys(process.env))']).stdout);
+    } catch (err) {
+      error = err;
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    assert.deepEqual(snapshot(), untouched, 'the decoy repository is byte-for-byte unchanged');
+    assert.ifError(error);
+    assert.match(tracked, /^AGENTS\.md$/m, 'the fixture repository got the files instead');
+    assert.deepEqual(childKeys.filter((key) => key in inherited), [], 'no child process sees a git location variable');
+
+    // A direct call would bypass all of the above. The one allowed location is the body of spawnChild().
+    const source = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').replace(/^[ \t]*(?:\/\/.*|\* .*|\/\*\*.*\*\/)$/gm, '');
+    const start = source.indexOf('\nfunction spawnChild(');
+    const end = source.indexOf('\n}\n', start);
+    assert.ok(start !== -1 && end !== -1, 'spawnChild() is where this check expects it');
+    // `.exec(` is RegExp's method here: the import check below leaves no child_process object to call it on.
+    const direct = [...source.matchAll(/\b(?:spawnSync|spawn|execSync|execFileSync|execFile|fork)\s*\(|(?<!\.)\bexec\s*\(/g)]
+      .filter(({ index }) => index < start || index > end)
+      .map(({ index }) => `line ${source.slice(0, index).split('\n').length}: ${source.slice(index).split('\n', 1)[0]}`);
+    assert.deepEqual(direct, [], 'child processes start only inside spawnChild()');
+    assert.match(source, /^import \{ spawnSync \} from 'node:child[_]process';$/m);
+    assert.equal(source.match(/['"`](?:node:)?child_process['"`]/g).length, 1, 'child_process is imported once, for spawnSync alone');
+  });
+
   test('--specs skips ignored entries of a target repository unless asked not to', () => {
     const target = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-target-'));
     tmpDirs.push(target);
@@ -1676,7 +1758,7 @@ describe('v0.3.5 playbooks, telemetry alignment, and root-anchored /tools/ bound
     const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
     const root = copyRepo();
     const runGit = (...args) => {
-      const res = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env });
+      const res = spawnChild('git', ['-C', root, ...args], { encoding: 'utf8', env });
       return res;
     };
     assert.equal(runGit('init', '-q').status, 0);
@@ -1785,7 +1867,7 @@ describe('v0.3.6 playbooks, telemetry alignment, and custom root artifacts/ boun
 
     const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
     const root = copyRepo();
-    const runGit = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env });
+    const runGit = (...args) => spawnChild('git', ['-C', root, ...args], { encoding: 'utf8', env });
     assert.equal(runGit('init', '-q').status, 0);
     assert.equal(runGit('add', '-A').status, 0);
 
@@ -2052,6 +2134,19 @@ describe('routing reliability (DEC-043 through DEC-047)', () => {
     assert.match(router, /AWAITING_REVIEW.*not permission to ship.*SHIPPED.*explicit human acceptance.*exact revision.*overridden: true/);
     assert.match(router, /Never raise the recorded level, bypass blockers or waive a mandatory playbook condition/);
     assert.match(read('contracts/review-map.md'), /different head requires a new decision/);
+    for (const { domain, name } of PLAYBOOKS.filter((p) => p.tier >= 2 && p.name !== 'ship-and-babysit')) {
+      const [flow, gate] = playbook(`${domain}/${name}`).split('## Exit Gate');
+      const closing = flow.slice(flow.indexOf('**SHIPPED**'));
+      assert.match(closing, /^(?:(?!rc-log\.mjs).)*transition to `SHIPPED`(?:(?!rc-log\.mjs).)*Only once that succeeds.*rc-log\.mjs.*rc-state\.mjs close/, name);
+      assert.doesNotMatch(closing, /degraded/, name);
+      assert.match(gate, /does not permit shipping.*rc-state\.mjs close --abandon/, name);
+      if (['security-critical', 'consensus', 'artifact-build'].includes(name)) {
+        assert.match(gate, /no gap can be accepted/i, name);
+        assert.doesNotMatch(flow + gate, /accept(?:s|ing|ance)?(?: of)? (?:a|the|any|this)\b[^.]*\bgap|--accept-gap-for/i, name);
+      } else {
+        assert.match(gate, /explicit acceptance of a permitted gap on the exact revision.*Acceptance never replaces independent review/, name);
+      }
+    }
   });
 
   test('follow-ups, prerequisites and reclassification preserve single-writer ownership', () => {
@@ -2157,5 +2252,20 @@ describe('deterministic enforcement guidance', () => {
     assert.doesNotMatch(router, /--ack-assurance-gap` for `SHIPPED/);
     assert.match(read('skills/rc-router/playbooks/engineering/ship-and-babysit.md'), /--audit <file>.*--contributor/);
     assert.match(read('README.md'), /Older installations cannot read version 2/);
+  });
+  test('a playbook defers receipt admission to the router or shows the complete evidence flags', () => {
+    assert.match(read('skills/rc-router/SKILL.md'), /\*\*Receipt admission:\*\*.*\*\*Assurance shipping invariant:\*\*.*\*\*Close out\.\*\*/);
+    for (const { domain, name } of PLAYBOOKS.filter((p) => p.tier >= 2)) {
+      const text = read(`skills/rc-router/playbooks/${domain}/${name}.md`);
+      if (name === 'ship-and-babysit') {
+        assert.match(text, /--admit-receipt.*--audit <file>.*--contributor/, name);
+        continue;
+      }
+      const verifying = text.slice(text.indexOf('**VERIFYING**'), text.indexOf('**AUDITING**'));
+      const auditing = text.slice(text.indexOf('**AUDITING**'), text.indexOf('**AWAITING_REVIEW**'));
+      assert.doesNotMatch(text, /--admit-receipt/, name);
+      assert.match(verifying, /router's \*\*Receipt admission\*\* step/, name);
+      assert.match(auditing, /integrated receipt[^.]*\*\*Receipt admission\*\*[^.]*JSON summary[^.]*every author in the range/, name);
+    }
   });
 });

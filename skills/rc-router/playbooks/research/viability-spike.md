@@ -50,16 +50,18 @@ Answers "could this approach work?" with prior art, a time-boxed throwaway proto
    The builder commits and returns `contracts/work-receipt.md`.
 5. **VERIFYING** — run the prototype's verify command: it builds, its measurement runs, and the
    result reproduces from a clean checkout. Label measurements real or simulated, state limits
-   and never claim a simulation proves real integration. Admit the receipt through `rc-receipt.mjs`
-   (`rc-state.mjs transition --admit-receipt`).
+   and never claim a simulation proves real integration. Admit the `primary_builder`'s receipt
+   through the router's **Receipt admission** step (`rc-receipt.mjs`).
 6. **AUDITING** — the `independent_reviewer` challenges the evidence in a fresh context: does the
    prototype answer the question, are the measurements sound, which failure modes were never
    exercised? It returns `contracts/audit-findings.md`; a `Blocker` returns to `EXECUTING`. Then
-   admit the integrated receipt with the open finding counts.
+   admit the integrated receipt through **Receipt admission** with the open finding counts, the
+   reviewer's JSON summary and every author in the range.
 7. **AWAITING_REVIEW** — write the report into `contracts/review-map.md`: the verdict (viable, not
    viable, viable with conditions, or inconclusive when the evidence cannot decide), strengths, weaknesses, failure modes, and the cost to
    build it for real. Stop for the human.
-8. **SHIPPED** — after approval, append the telemetry row with `rc-log.mjs` and close the state.
+8. **SHIPPED** — after approval, transition to `SHIPPED` under the router's **Close out** step. Only once
+   that succeeds, append the telemetry row with `rc-log.mjs` and close with `rc-state.mjs close`.
    The prototype is discarded or archived; promotion requires a new delivery task.
    Apply the router's promotion rule to all retained commits or rebuild cleanly.
 
@@ -69,6 +71,10 @@ Answers "could this approach work?" with prior art, a time-boxed throwaway proto
 - The verify command exits `0` and the measurements reproduce; the receipt was `ADMITTED` by
   `rc-receipt.mjs`.
 - A reviewer that is not the builder audited in a fresh context; `0` open `Blocker`s.
-- Achieved assurance is at least `A2`, or the report carries an `ASSURANCE GAP` banner.
+- Shipping requires achieved assurance of at least `A2`, or the human's explicit acceptance of a
+  permitted gap on the exact revision under the router's **Assurance shipping invariant**.
+  Acceptance never replaces independent review, and an `ASSURANCE GAP` banner alone does not
+  permit shipping. Otherwise the human chooses between supplying the missing evidence with a
+  current independent audit and abandoning the task with `rc-state.mjs close --abandon`.
 - The report lists strengths, weaknesses, and failure modes, including ones not tested.
 - No prototype code reached a production path, and the telemetry row was appended by `rc-log.mjs`.

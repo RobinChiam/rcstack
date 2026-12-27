@@ -64,6 +64,13 @@ die() {
   exit 1
 }
 
+# An empty value or a following option is never a path (DEC-098).
+need_value() {
+  case "$2" in
+    "" | -h | --*) die "$1 needs a value" ;;
+  esac
+}
+
 check_no_newlines() {
   case "$*" in
     *$'\n'*) die "paths must not contain a newline" ;;
@@ -131,16 +138,26 @@ parse_release_json() {
   node - "$json_file" "$github_repo" <<'NODE'
 const fs = require('node:fs');
 const [jsonFile, repo] = process.argv.slice(2);
-let data;
+// The response is untrusted: quote, escape and shorten its values before printing them.
+const show = (v) => JSON.stringify(v.slice(0, 120)).replace(/[^\x20-\x7e]/g,
+  (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) + (v.length > 120 ? '...' : '');
+let data = null;
 try {
   data = JSON.parse(fs.readFileSync(jsonFile, 'utf8'));
 } catch (err) {
-  console.error(`failed to parse GitHub release JSON: ${err.message}`);
+  // A syntax error is reported below, because its message would quote the response.
+  if (!(err instanceof SyntaxError)) {
+    console.error(`failed to read GitHub release JSON: ${err.message}`);
+    process.exit(1);
+  }
+}
+if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+  console.error('unexpected release response: the body is not a JSON object');
   process.exit(1);
 }
 const tag = typeof data.tag_name === 'string' ? data.tag_name.trim() : '';
-if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag)) {
-  console.error(`latest release has invalid or missing tag_name: ${tag || '(empty)'}`);
+if (tag.length > 120 || !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag)) {
+  console.error(`latest release has invalid or missing tag_name: ${tag ? show(tag) : '(empty)'}`);
   process.exit(1);
 }
 const version = tag.slice(1);
@@ -153,7 +170,7 @@ if (!installer) {
 const expectedUrl = `https://github.com/${repo}/releases/download/${tag}/install.sh`;
 const url = installer.browser_download_url.trim();
 if (url !== expectedUrl) {
-  console.error(`refusing unexpected installer asset URL: ${url} (expected ${expectedUrl})`);
+  console.error(`refusing unexpected installer asset URL: ${show(url)} (expected ${expectedUrl})`);
   process.exit(1);
 }
 process.stdout.write(`${version}\t${tag}\t${url}\n`);
@@ -233,13 +250,19 @@ cmd_rc_cli() {
     fi
   done
   [ -n "$missing" ] || missing="$prev"
+  local problem=""
   if [ -n "$missing" ]; then
+    problem="$missing needs a value"
+  elif [ -z "$home_dir" ] && [ -z "$rc_home" ]; then
+    problem="no home directory: set \$HOME or pass --home <dir>"
+  fi
+  if [ -n "$problem" ]; then
     # Same usage-error contract as rc-cli.mjs, reported before dispatch.
     if [ "$as_json" -eq 1 ]; then
-      printf '{\n  "status": "ERROR",\n  "error": "%s needs a value"\n}\n' "$missing"
+      printf '{\n  "status": "ERROR",\n  "error": "%s"\n}\n' "$problem"
       exit 1
     fi
-    die "$missing needs a value"
+    die "$problem"
   fi
   [ -n "$rc_home" ] || rc_home="${home_dir}/.rcstack"
   check_no_newlines "$rc_home"
@@ -258,17 +281,23 @@ cmd_version() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -277,8 +306,10 @@ cmd_version() {
     esac
     shift
   done
+  [ -n "$home_dir" ] || [ -n "$rc_home" ] || die "no home directory: set \$HOME or pass --home <dir>"
   check_no_newlines "$home_dir" "$rc_home"
   [ -n "$rc_home" ] || rc_home="${home_dir}/.rcstack"
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
   local installed_ver installed_commit installed_source installed_dirty
   IFS=$'\t' read -r installed_ver installed_commit installed_source installed_dirty < <(read_installed_meta "$rc_home/install-meta.json")
   if [ "$installed_ver" = "none" ]; then
@@ -347,30 +378,42 @@ cmd_status() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --repo)
-        [ "$#" -ge 2 ] || die "--repo needs a directory"
+        need_value "$1" "${2-}"
         repo_dir="$2"
         shift
         ;;
-      --repo=*) repo_dir="${1#*=}" ;;
+      --repo=*)
+        need_value --repo "${1#*=}"
+        repo_dir="${1#*=}"
+        ;;
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       --check-update) check_update=1 ;;
       --release-json)
-        [ "$#" -ge 2 ] || die "--release-json needs a file path"
+        need_value "$1" "${2-}"
         release_json="$2"
         shift
         ;;
-      --release-json=*) release_json="${1#*=}" ;;
+      --release-json=*)
+        need_value --release-json "${1#*=}"
+        release_json="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -411,11 +454,12 @@ cmd_status() {
     [ -f "$state_script" ] && [ ! -L "$state_script" ] || die "installed script missing: $state_script"
     local reconcile_out="" reconcile_rc=0
     set +e
-    reconcile_out="$(node "$state_script" reconcile --repo "$repo_dir" --runtime-dir "$rc_home/runtime" 2>&1)"
+    # Stdout is parsed as JSON; stderr goes to the operator, since node may add warnings to it.
+    reconcile_out="$(node "$state_script" reconcile --repo "$repo_dir" --runtime-dir "$rc_home/runtime")"
     reconcile_rc=$?
     set -e
     if [ "$reconcile_rc" -ne 0 ] && [ "$reconcile_rc" -ne 2 ]; then
-      die "rc-state reconcile failed for $repo_dir: $reconcile_out"
+      die "rc-state reconcile failed for $repo_dir (exit $reconcile_rc)"
     fi
     # The summary lacks the route, so an active task also needs the read-only full view
     # (DEC-080). It carries the private goal, so it travels only through fd 3, never argv.
@@ -479,17 +523,23 @@ cmd_doctor() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -686,17 +736,23 @@ cmd_profile() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -828,23 +884,32 @@ cmd_update() {
         ;;
       --repo=*) github_repo="${1#*=}" ;;
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       --release-json)
-        [ "$#" -ge 2 ] || die "--release-json needs a file path"
+        need_value "$1" "${2-}"
         release_json="$2"
         shift
         ;;
-      --release-json=*) release_json="${1#*=}" ;;
+      --release-json=*)
+        need_value --release-json "${1#*=}"
+        release_json="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -985,7 +1050,16 @@ cmd_update() {
   bash -n "$installer_path" || die "downloaded release installer failed syntax check; nothing was changed"
 
   say "rcstack update: installing $latest_tag (overwriting shipped profiles, preserving custom profiles)"
-  bash "$installer_path" --sync-shipped-profiles --home "$home_dir" --rcstack-home "$rc_home"
+  local installer_rc=0
+  bash "$installer_path" --sync-shipped-profiles --home "$home_dir" --rcstack-home "$rc_home" || installer_rc=$?
+  if [ "$installer_rc" -ne 0 ]; then
+    printf 'rcstack: error: release installer failed with exit status %s; %s was not confirmed\n' "$installer_rc" "$latest_tag" >&2
+    exit "$installer_rc"
+  fi
+  # An empty or foreign installer can exit 0 without installing anything.
+  IFS=$'\t' read -r installed_ver installed_commit installed_source installed_dirty < <(read_installed_meta "$rc_home/install-meta.json")
+  [ "$installed_ver" = "$latest_ver" ] ||
+    die "release installer finished, but $rc_home/install-meta.json records version $installed_ver, expected $latest_ver"
 }
 
 # ---------------------------------------------------------------------------- rollback
@@ -1008,17 +1082,23 @@ cmd_rollback() {
         named=1
         ;;
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -1101,7 +1181,10 @@ cmd_rollback() {
     say "rcstack rollback (DRY RUN)"
     say "  backup:  $backup_path"
     say "  target:  $target_path"
-    say "[dry-run] would validate $backup_name (PASS) and atomically restore it to $target_path"
+    if [ -f "$target_path" ] && ! cmp -s "$backup_path" "$target_path"; then
+      say "[dry-run] would back up current $target_name to $profiles_dir/.${target_name}.bak-<timestamp>-<pid>"
+    fi
+    say "[dry-run] would validate $backup_name (PASS) and atomically restore it to $target_path with mode 0600"
     say "rcstack rollback: dry run complete; nothing changed"
     return 0
   fi
@@ -1144,17 +1227,23 @@ cmd_uninstall() {
       --purge-profiles) purge_profiles=1 ;;
       --purge-runtime) purge_runtime=1 ;;
       --home)
-        [ "$#" -ge 2 ] || die "--home needs a directory"
+        need_value "$1" "${2-}"
         home_dir="$2"
         shift
         ;;
-      --home=*) home_dir="${1#*=}" ;;
+      --home=*)
+        need_value --home "${1#*=}"
+        home_dir="${1#*=}"
+        ;;
       --rcstack-home)
-        [ "$#" -ge 2 ] || die "--rcstack-home needs a directory"
+        need_value "$1" "${2-}"
         rc_home="$2"
         shift
         ;;
-      --rcstack-home=*) rc_home="${1#*=}" ;;
+      --rcstack-home=*)
+        need_value --rcstack-home "${1#*=}"
+        rc_home="${1#*=}"
+        ;;
       -h | --help)
         usage
         exit 0
@@ -1171,6 +1260,7 @@ cmd_uninstall() {
 
   local dist="$rc_home/dist"
   local meta_file="$rc_home/install-meta.json"
+  command -v node >/dev/null 2>&1 || die "required command not found: node"
   local m_ver m_commit m_source m_dirty
   IFS=$'\t' read -r m_ver m_commit m_source m_dirty < <(read_installed_meta "$meta_file")
   if [ "$m_ver" = "none" ] || [ "$m_ver" = "symlink" ] || [ "$m_ver" = "invalid" ] || [ "$m_ver" = "unknown" ]; then

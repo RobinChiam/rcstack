@@ -45,16 +45,18 @@ Keeps a repository healthy: diagnose with `rc-doctor`, apply approved atomic cur
    A mistake seen more than once becomes a deterministic check (a test, a lint rule, or a line in
    the repo's verify command) in its own slice.
 5. **VERIFYING** — run the repo's canonical verify command after every cure. Compare against the recorded baseline.
-   Revert a regressive cure. If pre-existing failures remain, stop without claiming a passing receipt. Admit each receipt through `rc-receipt.mjs`
-   (`rc-state.mjs transition --admit-receipt`).
+   Revert a regressive cure. If pre-existing failures remain, stop without claiming a passing receipt. Admit each
+   `primary_builder` receipt through the router's **Receipt admission** step (`rc-receipt.mjs`).
 6. **AUDITING** — the `independent_reviewer` checks in a fresh context that each cure is
    behavior-neutral and that every new check really fails on the mistake it targets. It returns
    `contracts/audit-findings.md`; a `Blocker` returns to `EXECUTING`. Then admit the integrated
-   receipt with the open finding counts.
+   receipt through **Receipt admission** with the open finding counts, the reviewer's JSON
+   summary and every author in the range.
 7. **AWAITING_REVIEW** — synthesize `contracts/review-map.md` listing each cure and stop for the
    human.
-8. **SHIPPED** — after human approval, append one delivery row with `rc-log.mjs` and
-   close with `rc-state.mjs close`. For later publication retain the approved range, Review Map,
+8. **SHIPPED** — after human approval, transition to `SHIPPED` under the router's **Close out** step.
+   Only once that succeeds, append one delivery row with `rc-log.mjs` and close with
+   `rc-state.mjs close`. For later publication retain the approved range, Review Map,
    audit and integrated receipt outside the repository. Route separately authorized publication
    to `ship-and-babysit` only after closeout.
 
@@ -66,5 +68,9 @@ Keeps a repository healthy: diagnose with `rc-doctor`, apply approved atomic cur
 - No `docs/decisions.md` entry was deleted; pruned ones are marked superseded.
 - Each promoted check was shown to fail on the mistake it guards against.
 - A reviewer that is not the builder audited in a fresh context; `0` open `Blocker`s.
-- Achieved assurance is at least `A2`, or the Review Map carries an acknowledged `ASSURANCE GAP`.
+- Shipping requires achieved assurance of at least `A2`, or the human's explicit acceptance of a
+  permitted gap on the exact revision under the router's **Assurance shipping invariant**.
+  Acceptance never replaces independent review, and an `ASSURANCE GAP` banner alone does not
+  permit shipping. Otherwise the human chooses between supplying the missing evidence with a
+  current independent audit and abandoning the task with `rc-state.mjs close --abandon`.
 - The telemetry row was appended by `rc-log.mjs`.

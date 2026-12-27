@@ -237,6 +237,18 @@ describe('init', () => {
     assert.deepEqual(shadowLog(f), ['state(widgets/feature/export-v2): NONE -> TRIAGE (rev 1, A0)']);
   });
 
+  test('--repo-name files the task under the slug of that name, and the same name finds it again', () => {
+    const f = fixture();
+    const name = 'Team Widgets';
+    init(f, '--repo-name', name);
+    assert.deepEqual(fs.readdirSync(path.join(f.runtime, 'state')), [slugify(name)], 'nothing is filed under the folder name');
+    const file = path.join(f.runtime, stateRelPath(name, f.branch));
+    assert.equal(parseState(fs.readFileSync(file, 'utf8')).meta.repo, name);
+    assert.equal(ok(f, 'show', '--json', '--repo-name', name).rev, 1);
+    assert.equal(move(f, 'RESEARCHING', 1, '--repo-name', name).rev, 2);
+    assert.equal(parseState(fs.readFileSync(file, 'utf8')).meta.rev, 2);
+  });
+
   test('refuses a runtime directory inside the target repository', () => {
     const f = fixture();
     f.runtime = path.join(f.repo, '.rcstack-runtime');
@@ -885,6 +897,26 @@ describe('locking', () => {
     const old = new Date(Date.now() - 120000);
     fs.utimesSync(lockOf(f), old, old);
     assert.equal(move(f, 'RESEARCHING', 1, '--stale-lock-ms', '1000', '--lock-timeout-ms', '2000').rev, 2);
+    assert.deepEqual(leftovers(f), []);
+  });
+
+  test('--stale-lock-ms sets the age at which a lock counts as stale, above and below the default', () => {
+    const f = fixture();
+    init(f);
+    // 120 s is past the 30 s default and 5 s is short of it, so each half fails if the flag is ignored.
+    const holdAged = (token, ms) => {
+      holdLock(f, { token, pid: process.pid, host: 'another-host', acquired_at: new Date(Date.now() - ms).toISOString() });
+      const then = new Date(Date.now() - ms);
+      fs.utimesSync(lockOf(f), then, then);
+    };
+    holdAged('younger', 120000);
+    const refused = run(f, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1', '--stale-lock-ms', '3600000', '--lock-timeout-ms', '150');
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /LOCK_TIMEOUT/);
+    assert.equal(JSON.parse(fs.readFileSync(lockOf(f), 'utf8')).token, 'younger', 'a lock younger than the interval is left alone');
+
+    holdAged('older', 5000);
+    assert.equal(move(f, 'RESEARCHING', 1, '--stale-lock-ms', '1000', '--lock-timeout-ms', '2000').rev, 2, 'a lock older than the interval is taken');
     assert.deepEqual(leftovers(f), []);
   });
 

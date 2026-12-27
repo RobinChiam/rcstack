@@ -51,16 +51,18 @@ Produces a cited decision report from a multi-source investigation, a structured
    returns `contracts/work-receipt.md`.
 5. **VERIFYING** — run the report repository's verify command. Mechanical: structure matches the
    outline, links and citation anchors resolve. Behavioral: every claim traces to a fact in the
-   brief and every cited source was opened. Admit the receipt through `rc-receipt.mjs`
-   (`rc-state.mjs transition --admit-receipt`).
+   brief and every cited source was opened. Admit the `architect_blueprint`'s receipt
+   through the router's **Receipt admission** step (`rc-receipt.mjs`).
 6. **AUDITING** — the `independent_reviewer` writes an adversarial devil's-advocate critique in a
    fresh context: argue the opposite conclusion, find the weakest evidence, the missing
    alternative, and every overclaim. It returns `contracts/audit-findings.md`. An unsupported
-   conclusion is a `Blocker` and returns to `EXECUTING`. Then admit the integrated receipt with
-   the open finding counts.
+   conclusion is a `Blocker` and returns to `EXECUTING`. Then admit the integrated receipt
+   through **Receipt admission** with the open finding counts, the reviewer's JSON summary and
+   every author in the range.
 7. **AWAITING_REVIEW** — deliver the cited decision report with `contracts/review-map.md`: the
    recommendation, the strength of the evidence behind it, and the conditions for revisiting it.
-8. **SHIPPED** — after approval, append the telemetry row with `rc-log.mjs` and close the state.
+8. **SHIPPED** — after approval, transition to `SHIPPED` under the router's **Close out** step. Only once
+   that succeeds, append the telemetry row with `rc-log.mjs` and close with `rc-state.mjs close`.
 
 ## Exit Gate & Definition of Done
 
@@ -68,6 +70,10 @@ Produces a cited decision report from a multi-source investigation, a structured
 - The verify command exits `0`; the receipt was `ADMITTED` by `rc-receipt.mjs`.
 - A reviewer that is not the author argued against the conclusion in a fresh context; `0` open
   `Blocker`s, and each critique point is answered or accepted in the ledger.
-- Achieved assurance is at least `A2`, or the Review Map carries an `ASSURANCE GAP` banner.
+- Shipping requires achieved assurance of at least `A2`, or the human's explicit acceptance of a
+  permitted gap on the exact revision under the router's **Assurance shipping invariant**.
+  Acceptance never replaces independent review, and an `ASSURANCE GAP` banner alone does not
+  permit shipping. Otherwise the human chooses between supplying the missing evidence with a
+  current independent audit and abandoning the task with `rc-state.mjs close --abandon`.
 - The report ends with a recommendation and the conditions under which it should be revisited.
 - The Review Map was delivered and the telemetry row was appended by `rc-log.mjs`.

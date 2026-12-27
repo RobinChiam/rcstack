@@ -47,19 +47,21 @@ Fixes a defect by reproducing it, proving its cause, removing that cause, and le
    the slice, and returns `contracts/work-receipt.md`. Deleting, weakening, or skipping the
    failing test is a rejection.
 5. **VERIFYING** — run the repo's canonical verify command; the reproduction test must fail on the
-   base commit and pass on the head. Admit the receipt through `rc-receipt.mjs`
-   (`rc-state.mjs transition --admit-receipt`).
+   base commit and pass on the head. Admit the `primary_builder`'s receipt through
+   the router's **Receipt admission** step (`rc-receipt.mjs`).
 6. **AUDITING** — the `independent_reviewer` audits in a fresh context and returns
    `contracts/audit-findings.md`: is this the root cause, does the same mistake exist elsewhere,
    does the fix change behavior it should not? A `Blocker` returns to `EXECUTING`.
 7. **Harden** — turn the lesson into a guardrail as its own slice: the regression test at minimum,
    and a type, assertion, or lint rule when the whole class of bug can be made impossible. It goes
    through `EXECUTING`, `VERIFYING`, and a re-audit of the delta like any other slice. Then admit
-   the integrated receipt with the open finding counts.
+   the integrated receipt through **Receipt admission** with the open finding counts, the
+   reviewer's JSON summary and every author in the range.
 8. **AWAITING_REVIEW** — synthesize `contracts/review-map.md` (root cause first) and stop for the
    human.
-9. **SHIPPED** — after human approval, append one delivery row with `rc-log.mjs` and
-   close with `rc-state.mjs close`. For later publication retain the approved range, Review Map,
+9. **SHIPPED** — after human approval, transition to `SHIPPED` under the router's **Close out** step.
+   Only once that succeeds, append one delivery row with `rc-log.mjs` and close with
+   `rc-state.mjs close`. For later publication retain the approved range, Review Map,
    audit and integrated receipt outside the repository. Route separately authorized publication
    to `ship-and-babysit` only after closeout.
 
@@ -69,5 +71,9 @@ Fixes a defect by reproducing it, proving its cause, removing that cause, and le
 - The root cause is stated with a `file:line` citation; the fix removes it, not its symptom.
 - The canonical verify command exits `0`; every receipt was `ADMITTED` by `rc-receipt.mjs`.
 - A reviewer that is not the builder audited in a fresh context; `0` open `Blocker`s.
-- Achieved assurance is at least `A2`, or the Review Map carries an acknowledged `ASSURANCE GAP`.
+- Shipping requires achieved assurance of at least `A2`, or the human's explicit acceptance of a
+  permitted gap on the exact revision under the router's **Assurance shipping invariant**.
+  Acceptance never replaces independent review, and an `ASSURANCE GAP` banner alone does not
+  permit shipping. Otherwise the human chooses between supplying the missing evidence with a
+  current independent audit and abandoning the task with `rc-state.mjs close --abandon`.
 - A guardrail now catches a recurrence, and the telemetry row was appended by `rc-log.mjs`.
