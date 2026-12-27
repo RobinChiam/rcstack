@@ -35,6 +35,8 @@ legacy record and is treated the same way while the repository has no task of it
 
 - Another clone shares a name, branch and commits. Distinct common directories yield distinct paths for all five commands.
 - A linked or aliased worktree names the same Git repository. Resolve the physical common directory before computing the key.
+- A symbolic link to the repository or to a subdirectory changes the name. Derive the name from the
+  physical common directory, and look for an old record under the link's name as well.
 - The repository changes while waiting for the lock. Revalidate the identity before any recovery, rename or write.
 - A pre-upgrade task has no unique owner. Preserve it, surface ambiguity and require deliberate selection. Do not infer ownership from ancestry.
 - A repository is moved or renamed. It starts with no task, and nothing reports the old one, because no

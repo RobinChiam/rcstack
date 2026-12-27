@@ -363,6 +363,60 @@ describe('init', () => {
     assert.equal(ok(f, 'show', '--json').goal, 'Add the widget exporter');
   });
 
+  test('a repository reached through a symlink has the same name and the same old record', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    // git answers relative to the physical directory: 40 levels up from a link is above the file system root.
+    const deep = path.join(f.repo, ...Array(40).fill('d'));
+    fs.mkdirSync(deep, { recursive: true });
+    const links = { root: f.repo, shallow: path.join(f.repo, 'd'), deep };
+    for (const [name, target] of Object.entries(links)) fs.symlinkSync(target, near(name));
+    const paths = [f.repo, ...Object.keys(links).map(near)].map((repo) => ({ ...f, repo }));
+    const legacy = (at, name) => {
+      const log = shadowLog(f);
+      for (const command of [['show'], ['reconcile'], ['init', ...START, 'new']]) {
+        const res = run(at, ...command);
+        assert.equal(res.status, 1, `${at.repo}: ${res.stdout}`);
+        assert.match(res.stderr, /^rc-state: LEGACY_STATE: /, `${at.repo}: ${command[0]}`);
+        assert.ok(res.stderr.includes(stateRelPath(name, f.branch)), res.stderr);
+      }
+      assert.equal(gateOf(at).status, 'ERROR', at.repo);
+      assert.deepEqual(shadowLog(f), log);
+    };
+    ok(f, 'init', ...START, 'old', '--repo-name', 'widgets');
+    ok(f, 'transition', '--expected-rev', '1', '--blocker', 'open audit', '--repo-name', 'widgets');
+    for (const at of paths) legacy(at, 'widgets');
+    ok(f, 'close', '--expected-rev', '2', '--abandon', '--repo-name', 'widgets');
+    // Older versions named a task started through a link after the link; from there it is still found.
+    ok(f, 'init', ...START, 'old', '--repo-name', 'root');
+    legacy({ ...f, repo: near('root') }, 'root');
+    ok(f, 'close', '--expected-rev', '1', '--abandon', '--repo-name', 'root');
+
+    for (const at of paths) {
+      assert.equal(init(at).repo, 'widgets', at.repo);
+      const expected = ok(f, 'show', '--json');
+      for (const other of paths) assert.deepEqual(ok(other, 'show', '--json'), expected, other.repo);
+      ok(at, 'close', '--expected-rev', '1', '--abandon');
+    }
+  });
+
+  test('the printed inspection command works for a name that looks like a flag, also as the gate prints it', () => {
+    const f = fixture("it's");
+    const name = "--it's";
+    const repo = path.join(path.dirname(f.repo), name);
+    fs.renameSync(f.repo, repo);
+    const at = { ...f, repo };
+    ok(at, 'init', ...START, 'private goal', `--repo-name=${name}`);
+    const gate = spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', repo, '--runtime-dir', f.runtime], { encoding: 'utf8', env: ENV });
+    assert.equal(gate.status, 1);
+    for (const text of [run(at, 'show').stderr, gate.stderr]) {
+      const hint = /To inspect it: (.*?)\. If it belongs/.exec(text)[1];
+      const shown = spawnSync('bash', ['-c', hint], { encoding: 'utf8', env: ENV });
+      assert.equal(shown.status, 0, `${hint}\n${shown.stderr}`);
+      assert.match(shown.stdout, /private goal/);
+    }
+  });
+
   test('refuses a runtime directory inside the target repository', () => {
     const f = fixture();
     f.runtime = path.join(f.repo, '.rcstack-runtime');

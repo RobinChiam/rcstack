@@ -236,9 +236,11 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   const topDir = printedPath(top, 'work tree', repo);
   // Worktrees share one identity: name the repository after its main checkout.
   const printed = printedPath(runGit(repo, ['rev-parse', '--git-common-dir']), 'git directory', repo);
-  const common = path.resolve(repo, printed);
   const commonDir = physicalCommonDir(repo, printed);
-  const name = nameOverride ?? (path.basename(common) === '.git' ? path.basename(path.dirname(common)) : path.basename(topDir));
+  const nameOf = (dir) => (path.basename(dir) === '.git' ? path.basename(path.dirname(dir)) : path.basename(topDir));
+  const name = nameOverride ?? nameOf(commonDir);
+  // Older versions read git's answer from the path as given, so a link could lend a task its name.
+  const linkName = nameOf(path.resolve(repo, printed));
   const head = runGit(topDir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (!head.ok) fail('NO_COMMITS', `${topDir} has no commits yet`);
   // The full ref, never git's --short form: that one changes when a tag or another ref shares the name.
@@ -253,7 +255,7 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   const status = runGit(topDir, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
   if (!status.ok) fail('GIT_FAILED', `git status failed in ${topDir}: ${status.stderr}`);
   const dirty = status.stdout.trim() === '' ? 0 : status.stdout.trim().split('\n').length;
-  return { top: topDir, commonDir, name, branch, liveBranch, head: head.stdout.trim(), dirty };
+  return { top: topDir, commonDir, name, linkName, branch, liveBranch, head: head.stdout.trim(), dirty };
 }
 
 function resolveCommit(repo, sha, label) {
@@ -799,15 +801,15 @@ function context(flags) {
   if (isInside(realpathOrSelf(runtimeDir), realpathOrSelf(id.top))) {
     fail('RUNTIME_IN_REPO', 'the runtime directory is inside the target repository; task state never enters a target repo');
   }
-  const named = stateRelPath(id.name, id.branch);
   const owned = flags['--repo-name'] === undefined;
-  const rel = owned ? ownedRelPath(id.commonDir, id.branch) : named;
+  const rel = owned ? ownedRelPath(id.commonDir, id.branch) : stateRelPath(id.name, id.branch);
+  const oldNames = [...new Set([id.name, id.linkName])].filter((name) => name !== '' && !CONTROL.test(name));
   return {
     runtimeDir,
     id,
     rel,
     // Where older versions filed this task, by name only. Checked when `rel` has no record.
-    legacyRel: owned ? named : null,
+    legacy: owned ? oldNames.map((name) => ({ name, rel: stateRelPath(name, id.branch) })) : null,
     file: path.join(runtimeDir, rel),
     locks: lockPaths(runtimeDir),
     lock: { timeoutMs: flags['--lock-timeout-ms'] ?? 10000, staleMs: flags['--stale-lock-ms'] ?? 30000 },
@@ -904,14 +906,14 @@ function withLock(ctx, flags, fn) {
 }
 
 function shellQuote(text) {
-  return `'${text.replaceAll("'", "'\\''")}'`;
+  return `'${text.replaceAll("'", `'"'"'`)}'`; // no backslash: rcstack gate doubles those when it prints
 }
 
 /** A record filed by name only may belong to any repository of that name: a human has to say which. */
-function refuseLegacy(ctx) {
-  const name = `--repo-name ${shellQuote(ctx.id.name)}`;
-  const show = `node ${shellQuote(fileURLToPath(import.meta.url))} show --repo ${shellQuote(ctx.id.top)} --runtime-dir ${shellQuote(ctx.runtimeDir)} ${name} --branch ${shellQuote(ctx.id.branch)}`;
-  fail('LEGACY_STATE', `${ctx.legacyRel} is a task recorded by name only, so it may belong to another repository of the same name; it was not used or changed. ` +
+function refuseLegacy(ctx, old) {
+  const name = `--repo-name=${shellQuote(old.name)}`;
+  const show = `node ${shellQuote(fileURLToPath(import.meta.url))} show --repo ${shellQuote(ctx.id.top)} --runtime-dir ${shellQuote(ctx.runtimeDir)} ${name} --branch=${shellQuote(ctx.id.branch)}`;
+  fail('LEGACY_STATE', `${old.rel} is a task recorded by name only, so it may belong to another repository of the same name; it was not used or changed. ` +
     `To inspect it: ${show}. If it belongs to this repository, add ${name} to every rc-state command until it is closed. ` +
     'If it does not, close it the same way from the repository it belongs to; until then, work here under a different --repo-name. `rcstack gate` and `rcstack status` refuse until it is closed');
 }
@@ -919,12 +921,13 @@ function refuseLegacy(ctx) {
 function loadState(ctx) {
   const committed = committedText(ctx);
   if (committed === null) {
-    if (ctx.legacyRel !== null && committedText(ctx, ctx.legacyRel) !== null) refuseLegacy(ctx);
+    const old = ctx.legacy?.find(({ rel }) => committedText(ctx, rel) !== null);
+    if (old) refuseLegacy(ctx, old);
     return null;
   }
   const state = parseState(committed);
   // An owned path proves the repository, whose worktrees may carry different folder names.
-  if ((ctx.legacyRel === null && state.meta.repo !== ctx.id.name) || state.meta.branch !== ctx.id.branch) {
+  if ((ctx.legacy === null && state.meta.repo !== ctx.id.name) || state.meta.branch !== ctx.id.branch) {
     fail('SLUG_COLLISION', `${ctx.rel} belongs to ${state.meta.repo}/${state.meta.branch}, not ${ctx.id.name}/${ctx.id.branch}`);
   }
   const migrated = migrate(state.meta);
