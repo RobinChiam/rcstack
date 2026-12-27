@@ -50,7 +50,8 @@ Find where a repository has drifted from its own rules, and fix only what the hu
      with unknown effects or one that would write, install or reach the network. Report it as
      skipped with the reason. Run the canonical verify command when it is safe and record its exit
      code and failures as the pre-existing baseline.
-   - Compare before and after Git status without refreshing the index. Report any drift.
+   - Compare Git status before and after with `git --no-optional-locks status --porcelain`, which
+     does not refresh the index. Report any drift.
    - For diagnosis only, include skipped checks and baseline failures in the report and stop after step 2.
    - Check each rule in `AGENTS.md` against the tree, and each `Guardrail` in the decisions log
      against the check it names: does that check exist, and does it run?

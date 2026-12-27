@@ -70,7 +70,9 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
    repository, and no reference to a machine-local path. Task state lives in
    `~/.rcstack/runtime/`; contracts stay in `~/.rcstack/dist/`. The only rcstack documents a
    repository holds are its feature specs under `specs/`.
-5. **Run the canonical verify command if present** and report its real exit code and output. Name only
+5. **Run the canonical verify command if present** and report its real exit code and output. First
+   read what it invokes (scripts, hooks, generators). Skip a command with unknown effects or one
+   that would write, install or reach the network, and report it as unrun with the reason. Name only
    commands that exist and ran. If unavailable, report verification as unrun and assurance as A0.
    For partial coverage list missing checks. Never cite a command that does not exist.
 6. **State the assurance the repository can now support.** With mechanical checks only, work tops
@@ -86,7 +88,7 @@ Give a target repository the minimum it needs for rcstack to work in it honestly
 - `AGENTS.md` (if chosen) is under 100 lines when newly created and names the actual verify command or states it is missing.
 - `docs/decisions.md` (if chosen) has at least one entry with all five fields.
 - `specs/` (if chosen and present) passes `verify.mjs --specs`.
-- The canonical verify command ran, and its real exit code was reported, or its absence or
-  partial coverage was stated; no named command is missing from the repository.
+- The canonical verify command ran, and its real exit code was reported, or its absence,
+  partial coverage or reason for being skipped was stated; no named command is missing from the repository.
 - CI (if installed) runs that same command and nothing else.
 - No rcstack runtime state, telemetry, or Work Receipt exists anywhere in the target repository.

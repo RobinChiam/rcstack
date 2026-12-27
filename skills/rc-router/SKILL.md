@@ -248,7 +248,8 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
        action through a different model or provider.
    - **Reviewer:** the builder of record is the model that actually produced the diff. The
      `independent_reviewer` is `review_matrix[<builder>].primary` (`tier1_primary` at Tier 1 when
-     present). If unreachable or ineligible, use that entry's `fallback`, else `default_fallback`.
+     present). If unreachable or ineligible, use that entry's `fallback`.
+     `default_fallback` stands in only when the entry has no `fallback` of its own.
      One audit has exactly one reviewer. Track actual authors of all committed content in the
      range, including specs, briefs, tests and fixes. Exclude every contributor from integrated
      review, even across aliases and effort settings. Read-only helpers remain eligible unless
