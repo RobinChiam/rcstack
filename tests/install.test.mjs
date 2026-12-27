@@ -1126,6 +1126,61 @@ describe('release packaging and standalone installer', () => {
     assert.deepEqual(snapshot(repo), before, 'nothing is written into the source');
   });
 
+  test('build-release.sh creates nothing in the source when a missing output component becomes a link', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const elsewhere = freshDir('swap-elsewhere');
+    const before = snapshot(repo);
+    // "planted" puts the link there just before the builder creates the component, "swapped" just after.
+    for (const target of [repo, path.join(repo, 'docs'), elsewhere]) {
+      for (const [when, body] of Object.entries({
+        planted: `ln -s '${target}' ./a`,
+        swapped: `mkdir ./a && rmdir ./a && ln -s '${target}' ./a; exit 0`,
+      })) {
+        const base = freshDir('swap-out');
+        const res = buildRelease(repo, path.join(base, 'a/b/c'), { PATH: toolShims({ mkdir: `if [ "$1" = ./a ]; then ${body}; fi` }) });
+        const label = `${when}: ${target}`;
+        assert.deepEqual(snapshot(repo), before, `${label}: nothing is created in the source`);
+        assert.deepEqual(snapshot(elsewhere), [], label);
+        assert.deepEqual(snapshot(base), [`a -> ${target}`], `${label}: the link was planted, and no asset is published`);
+        assert.notEqual(res.status, 0, label);
+        assert.match(res.stderr, /--out-dir .* changed during the build; no asset was written/, label);
+      }
+    }
+    const nested = path.join(freshDir('swap-control'), 'a/b/c');
+    const res = buildRelease(repo, nested);
+    assert.equal(res.status, 0, res.out);
+    assertPair(nested);
+  });
+
+  test('build-release.sh refuses / through a link and an output path that cannot be a directory, before packaging', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const base = freshDir('unusable');
+    fs.symlinkSync('/', path.join(base, 'root'));
+    fs.symlinkSync('root', path.join(base, 'root-again'));
+    fs.symlinkSync(path.join(base, 'missing'), path.join(base, 'dangling'));
+    fs.symlinkSync('loop', path.join(base, 'loop'));
+    fs.writeFileSync(path.join(base, 'file'), 'unrelated\n');
+    const cwd = freshDir('unusable-cwd');
+    const before = [snapshot(base), snapshot(repo)];
+    const cases = { root: null, 'root-again': null };
+    for (const name of ['dangling', 'loop', 'file']) Object.assign(cases, { [name]: name, [`${name}/sub/dir`]: name });
+    for (const [name, blocker] of Object.entries(cases)) {
+      const packaged = path.join(freshDir('unusable-log'), 'packaged');
+      const res = spawnSync('bash', [path.join(ROOT, 'adapters/build-release.sh'), '--tag', TAG, '--out-dir', path.join(base, name), '--source-repo', repo], {
+        cwd,
+        encoding: 'utf8',
+        env: gitEnv({ PATH: toolShims({ gzip: `: >'${packaged}'` }) }),
+      });
+      assert.notEqual(res.status, 0, name);
+      assert.equal(res.stderr, blocker
+        ? `build-release: error: ${path.join(base, blocker)} exists and is not a directory; choose another --out-dir\n`
+        : 'build-release: error: refusing to use / as --out-dir\n', name);
+      assert.equal(fs.existsSync(packaged), false, `${name}: refused before packaging`);
+      assert.deepEqual([snapshot(base), snapshot(repo)], before, name);
+      assert.deepEqual(snapshot(cwd), [], name);
+    }
+  });
+
 
   /**
    * Shims that run `body` once, when the builder moves an asset (by mv or by node) to a final name that
@@ -1309,6 +1364,7 @@ esac`;
     }
   });
 
+  // A smoke test without shims. The overlap test above is the one that pins the order of two publications.
   test('build-release.sh keeps pairs whole under truly parallel builds', () => {
     const [first, second] = twoReleases();
     const outDir = freshDir('parallel-out');

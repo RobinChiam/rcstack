@@ -128,11 +128,13 @@ physical_dir() {
 physical() {
   local p="$1" rest="" base
   while [ ! -d "$p" ]; do
+    if [ -L "$p" ] || [ -e "$p" ]; then die "$p exists and is not a directory; choose another --out-dir"; fi
     rest="/$(basename "$p")$rest"
     p="$(dirname "$p")"
   done
   base="$(physical_dir "$p")" || return 1
-  printf '%s%s\n' "${base%/}" "$rest"
+  base="${base%/}$rest"
+  printf '%s\n' "${base:-/}"
 }
 
 check_path "$SOURCE_REPO"
@@ -147,8 +149,8 @@ SOURCE_REPO="$(normalize "$SOURCE_REPO")"
 SOURCE_REPO="$(physical_dir "$SOURCE_REPO")"
 
 OUT_DIR="$(normalize "$OUT_DIR")"
-[ "$OUT_DIR" != "/" ] || die "refusing to use / as --out-dir"
 OUT_PHYSICAL="$(physical "$OUT_DIR")"
+[ "$OUT_PHYSICAL" != "/" ] || die "refusing to use / as --out-dir"
 case "$OUT_PHYSICAL/" in
   "$SOURCE_REPO"/*) die "--out-dir ($OUT_DIR) is inside the source repository ($SOURCE_REPO); choose an output directory outside it" ;;
 esac
@@ -211,7 +213,7 @@ out_dir_changed() { die "--out-dir ($OUT_DIR) changed during the build; no asset
 # time. A working directory stays the same directory when a path to it is renamed or linked elsewhere, so
 # everything after this uses relative names.
 enter_out_dir() {
-  local rest="${OUT_PHYSICAL#"${OUT_ANCHOR%/}"}" seg
+  local rest="${OUT_PHYSICAL#"${OUT_ANCHOR%/}"}" at="${OUT_ANCHOR%/}" seg
   local -a parts
   cd -P "$OUT_ANCHOR" 2>/dev/null || out_dir_changed
   [ "$(directory_identity .)" = "$OUT_ANCHOR_ID" ] || out_dir_changed
@@ -220,9 +222,15 @@ enter_out_dir() {
   IFS=/ read -r -a parts <<<"$rest"
   for seg in ${parts[@]+"${parts[@]}"}; do
     [ -n "$seg" ] || continue
-    [ ! -L "./$seg" ] || out_dir_changed
-    [ -d "./$seg" ] || mkdir "./$seg" || [ -d "./$seg" ] || die "cannot create --out-dir: $OUT_DIR"
-    cd -P "./$seg" || out_dir_changed
+    if ! mkdir "./$seg" 2>/dev/null; then
+      [ ! -L "./$seg" ] || out_dir_changed
+      [ -d "./$seg" ] || die "cannot create --out-dir: $OUT_DIR"
+    fi
+    cd -P "./$seg" 2>/dev/null || out_dir_changed
+    # The component may have become a link since. Find out before creating anything below it.
+    at="$at/$seg"
+    [ "$(pwd -P)" = "$at" ] || out_dir_changed
+    ! inside_source || out_dir_changed
   done
   check_out_dir
 }
@@ -437,7 +445,7 @@ if mkdir "$OUT_LOCK" 2>/dev/null; then out_locked=1; fi
 trap_signals
 if [ "$out_locked" != 1 ]; then
   present "$OUT_LOCK" || die "cannot write to --out-dir: $OUT_DIR"
-  die "another build is publishing to $OUT_DIR, or one was killed there. If none is running, recover any prior assets from $OUT_DIR/.rcstack-release.*/prior, then remove $OUT_DIR/${OUT_LOCK#./}"
+  die "another build is publishing to $OUT_DIR, or one was killed there. If none is running, recover any prior assets from $OUT_DIR/.rcstack-release.*/prior and remove that directory, then remove $OUT_DIR/${OUT_LOCK#./}"
 fi
 
 # A new private directory on the output filesystem: no name in it can already exist or be a link.
