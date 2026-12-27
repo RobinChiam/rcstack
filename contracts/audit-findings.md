@@ -89,9 +89,11 @@ the human findings. Include exactly these fields. Replace placeholders with actu
 }
 ```
 
-Cross-family means that the reviewer and the builder come from different model vendors, not merely
-different model names or versions. `cross_family` is a declaration the router submits, not something
-the gate verifies: the scripts accept any boolean and withhold A3 unless it is `true`.
+Cross-family means that the reviewer and every builder of the diff come from different model
+vendors, not merely different model names or versions. The reviewer records `cross_family` in this
+summary. The router passes the reviewer's record to the gate unchanged and never edits its counts,
+verdict or any other field. The gate does not verify the value: the scripts accept any boolean and
+withhold A3 unless it is `true`.
 Declare cross-family only with evidence. Use nonnegative integer open counts, the actual
 verdict and all committed authors. The router independently supplies that roster. Never
 credit overlap through aliases or effort suffixes. A missing record cannot earn A2 or A3.
