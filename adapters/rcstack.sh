@@ -634,13 +634,25 @@ cmd_doctor() {
         skill_errors="${skill_errors:+$skill_errors; }missing $skill/SKILL.md"
       fi
     done
-    if [ -d "$dist/skills" ]; then
-      # Every entry, hidden ones included, compared by whole filename (DEC-077).
+    if [ -L "$dist/skills" ]; then
+      skill_errors="${skill_errors:+$skill_errors; }$dist/skills is a symbolic link"
+    elif [ -d "$dist/skills" ]; then
+      # Every entry, hidden ones included, compared by whole filename (DEC-077). The installer copies
+      # no links, so one anywhere in the tree would load other content than the installed (DEC-234).
       if extra_names="$(node - "$dist/skills" $SKILLS <<'NODE'
 const fs = require('node:fs');
 const [directory, ...skills] = process.argv.slice(2);
 const extra = fs.readdirSync(directory).filter(name => !skills.includes(name)).sort();
-process.stdout.write(extra.map(name => 'unexpected skill ' + JSON.stringify(name)).join(', '));
+const links = [];
+const walk = (relative) => {
+  for (const item of fs.readdirSync(directory + '/' + relative, { withFileTypes: true })) {
+    if (item.isSymbolicLink()) links.push(relative + item.name);
+    else if (item.isDirectory()) walk(relative + item.name + '/');
+  }
+};
+walk('');
+process.stdout.write([...extra.map(name => 'unexpected skill ' + JSON.stringify(name)),
+  ...links.sort().map(name => 'symbolic link ' + JSON.stringify(name))].join(', '));
 NODE
       )"; then
         [ -z "$extra_names" ] || skill_errors="${skill_errors:+$skill_errors; }$extra_names"
@@ -674,6 +686,9 @@ NODE
           link_errors=$((link_errors + 1))
         elif [ ! -e "$dest" ]; then
           fail "harness link dangling: $dest -> $current (fix: re-run bash adapters/install.sh)"
+          link_errors=$((link_errors + 1))
+        elif [ -L "$target" ] || [ -L "$dist/skills" ]; then
+          fail "harness link leads through a symbolic link inside dist: $dest -> $current (fix: re-run bash adapters/install.sh)"
           link_errors=$((link_errors + 1))
         fi
       elif [ -e "$dest" ]; then

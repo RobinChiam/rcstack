@@ -2081,6 +2081,54 @@ test('doctor checks the exact visible and hidden skill names', () => {
   assert.equal(run(['doctor']).status, 0);
 });
 
+test('doctor rejects links inside the installed skills instead of following them', () => {
+  const { rc, dist, run } = shellFixture();
+  const outside = path.join(rc, 'outside');
+  copyTree(path.join(dist, 'skills'), outside); // Valid skills, so only the link itself is wrong.
+  const healthy = run(['doctor']);
+  assert.equal(healthy.status, 0, healthy.stdout);
+  const playbook = 'rc-router/playbooks/TEMPLATE.md';
+  for (const [name, target, throughLinks] of [
+    ['rc-doctor', path.join(outside, 'rc-doctor'), 5],
+    ['rc-setup', 'rc-doctor', 5], // Stays inside dist, but it is another skill.
+    ['rc-init/SKILL.md', path.join(outside, 'rc-init/SKILL.md'), 0],
+    [playbook, path.join(outside, playbook), 0],
+    ['rc-router/playbooks', path.join(outside, 'rc-router/playbooks'), 0],
+    ['.', outside, 25],
+  ]) {
+    const entry = path.join(dist, 'skills', name); // '.' is the whole directory.
+    fs.chmodSync(dist, 0o755);
+    fs.renameSync(entry, `${rc}/moved`);
+    fs.symlinkSync(target, entry);
+    fs.chmodSync(dist, 0o555);
+    const before = snapshot(rc);
+    const res = run(['doctor']);
+    assert.equal(res.status, 1, `${name}\n${res.stdout}`);
+    const reason = name === '.' ? `${dist}/skills is a symbolic link` : `symbolic link "${name}"`;
+    assert.ok(res.stdout.includes(`[FAIL] dist/skills invalid: ${reason} (fix: `), `${name}\n${res.stdout}`);
+    assert.equal((res.stdout.match(/\[FAIL\] harness link leads through a symbolic link inside dist: /g) ?? []).length, throughLinks, res.stdout);
+    assert.equal(res.stdout.includes('all 25 harness skill symlinks point cleanly'), throughLinks === 0, res.stdout);
+    assert.deepEqual(snapshot(rc), before, `${name}: doctor changes nothing`);
+    fs.chmodSync(dist, 0o755);
+    fs.unlinkSync(entry);
+    fs.renameSync(`${rc}/moved`, entry);
+    fs.chmodSync(dist, 0o555);
+  }
+  // A link with nothing behind it, and a link that loops back into the tree.
+  const loop = path.join(dist, 'skills/rc-retro/loop');
+  fs.symlinkSync('..', loop);
+  assert.match(run(['doctor']).stdout, /dist\/skills invalid: symbolic link "rc-retro\/loop" \(fix/);
+  fs.unlinkSync(loop);
+  const document = path.join(dist, 'skills/rc-retro/SKILL.md');
+  const text = fs.readFileSync(document);
+  fs.unlinkSync(document);
+  fs.symlinkSync('/nonexistent/SKILL.md', document);
+  assert.match(run(['doctor']).stdout, /dist\/skills invalid: missing rc-retro\/SKILL\.md; symbolic link "rc-retro\/SKILL\.md"/);
+  fs.unlinkSync(document);
+  fs.writeFileSync(document, text);
+  assert.equal(run(['doctor']).stdout, healthy.stdout);
+});
+
 test('profile diff returns failure on comparison errors but succeeds for ordinary changes', () => {
   const { rc, dist, run } = shellFixture();
   const shipped = path.join(dist, 'defaults/profiles', MAIN_PROFILE);
