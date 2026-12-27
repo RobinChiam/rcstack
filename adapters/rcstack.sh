@@ -783,36 +783,58 @@ NODE
 }
 
 # ---------------------------------------------------------------------------- profile
-# Runs the installed verifier $1 with schema $2 on profile $3, which must be a regular file and not a
-# link. It is opened once, without following a link or waiting on a pipe, and the verifier judges the
-# bytes read from that descriptor, so an entry swapped in later is never read (DEC-233).
+# Checks profile $3 against schema $2 with the functions that the installed verifier $1 exports, and
+# prints the report of verify.mjs --profile. The profile must be a regular file and not a link. It is
+# opened once, without following a link or waiting on a pipe, and only the bytes read from that
+# descriptor are judged, so an entry swapped in later is never read (DEC-233).
 check_profile_file() {
   node --input-type=module - "$@" <<'NODE'
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [verifier, schema, given] = process.argv.slice(2);
+const [verifier, schemaPath, given] = process.argv.slice(2);
+process.argv.length = 1; // The verifier must not take "-" for its own path.
+const { Report, checkProfileDocument, checkSchemaKeywords } = await import(pathToFileURL(verifier).href);
 const file = path.resolve(given);
-let text;
-let refusal = null;
-try {
+
+function readProfile() {
   const refuse = () => { throw new Error(`${file} is not a regular file`); };
-  if (!fs.lstatSync(file).isFile()) refuse();
+  const found = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (found && !found.isFile()) refuse();
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  if (!fs.fstatSync(fd).isFile()) refuse();
-  text = fs.readFileSync(fd, 'utf8');
-  fs.closeSync(fd);
-} catch (err) {
-  refusal = err;
+  try {
+    if (!fs.fstatSync(fd).isFile()) refuse();
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
-const { main } = await import(pathToFileURL(verifier).href);
-const read = fs.readFileSync;
-fs.readFileSync = (name, ...options) => {
-  if (name !== file) return read(name, ...options);
-  if (refusal) throw refusal;
-  return text;
+
+// The errors that a check returns, or the reason that it could not run.
+const errorsOf = (check) => {
+  try {
+    return check() ?? [];
+  } catch (err) {
+    return [err.message];
+  }
 };
-process.exitCode = main(['--profile', file, '--schema', schema]);
+const report = new Report();
+let schema;
+const usable = report.check(`schema ${path.resolve(schemaPath)} is usable`, errorsOf(() => {
+  schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+  checkSchemaKeywords(schema);
+}));
+if (usable) {
+  report.check(`profile ${file} parses (strict YAML), satisfies the schema, and keeps reviewer != builder`,
+    errorsOf(() => checkProfileDocument(readProfile(), schema).errors));
+}
+for (const { ok, name, errors } of report.results) {
+  console.log(`[${ok ? 'PASS' : 'FAIL'}] ${name}`);
+  for (const error of errors) console.log(`       - ${error.replace(/\n/g, '\n         ')}`);
+}
+const failed = report.failures.length;
+console.log(`verify --profile: ${report.results.length} checks, ${report.results.length - failed} passed, ${failed} failed -> ${report.ok ? 'PASS' : 'FAIL'}`);
+process.exitCode = report.ok ? 0 : 1;
 NODE
 }
 

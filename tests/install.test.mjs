@@ -2223,15 +2223,47 @@ test('profile validate refuses links and special files at once, named or discove
   // The report and status are exactly those of the installed verifier.
   const linkedParent = path.join(home, 'linked-profiles');
   fs.symlinkSync(profiles, linkedParent);
-  const broken = path.join(path.dirname(outside), 'broken.yaml');
-  fs.writeFileSync(broken, 'broken: [1, 2]\n');
-  for (const [file, status] of [[outside, 0], [path.join(linkedParent, MAIN_PROFILE), 0], [broken, 1], [`${outside}.missing`, 1]]) {
+  const invalid = (name, text) => {
+    const file = path.join(path.dirname(outside), name);
+    fs.writeFileSync(file, text);
+    return [file, 1];
+  };
+  const valid = fs.readFileSync(outside, 'utf8');
+  for (const [file, status] of [[outside, 0], [path.join(linkedParent, MAIN_PROFILE), 0], [`${outside}.missing`, 1],
+    invalid('syntax.yaml', 'broken: [1, 2]\n'), invalid('schema.yaml', valid.replace('require_verify: true', 'require_verify: "yes"')),
+    invalid('empty.yaml', ''), invalid('truncated.yaml', valid.slice(0, valid.length / 2))]) {
     const direct = spawnSync(process.execPath, [path.join(dist, 'scripts/verify.mjs'), '--profile', file, '--schema', path.join(dist, 'defaults/profiles/schema.json')], { encoding: 'utf8', env: gitEnv() });
     const res = run(['profile', 'validate', file]);
     assert.deepEqual([res.status, res.stderr], [status, ''], file);
     assert.equal(res.status, direct.status);
-    assert.equal(res.stdout.replace(/lstat|open/g, 'read'), direct.stdout.replace(/lstat|open/g, 'read'));
+    assert.equal(res.stdout, direct.stdout);
   }
+});
+
+test('profile validate refuses a link however the verifier reads files', () => {
+  const { rc, dist, home, run } = shellFixture();
+  const verifier = path.join(dist, 'scripts/verify.mjs');
+  const source = fs.readFileSync(verifier, 'utf8');
+  const changed = source.replace("import fs from 'node:fs';", "import fs, { readFileSync as readDirectly } from 'node:fs';")
+    .replace("checkProfileDocument(fs.readFileSync(profilePath, 'utf8')", "checkProfileDocument(readDirectly(profilePath, 'utf8')");
+  assert.equal(changed.split('readDirectly').length, 3, 'the verifier now reads the profile through its own binding');
+  fs.writeFileSync(verifier, changed);
+  const entry = path.join(rc, 'profiles/other.yaml');
+  fs.symlinkSync(path.join(ROOT, 'profiles', MAIN_PROFILE), entry);
+  const linked = run(['profile', 'validate', entry]);
+  assert.equal(linked.status, 1, linked.stdout);
+  assert.ok(linked.stdout.includes(`${entry} is not a regular file`), linked.stdout);
+
+  // A verifier without the expected functions is an error, never a pass.
+  fs.writeFileSync(verifier, source.replace('export function checkProfileDocument', 'function checkProfileDocument'));
+  const main = path.join(rc, 'profiles', MAIN_PROFILE);
+  assert.notEqual(run(['profile', 'validate', main]).status, 0);
+  fs.writeFileSync(verifier, source);
+
+  // An entry named "-" in the working directory does not make the verifier run its own command line.
+  fs.symlinkSync(verifier, path.join(home, '-'));
+  const named = run(['profile', 'validate', main]);
+  assert.deepEqual([named.status, named.stderr], [0, '']);
 });
 
 test('profile validate never reads an entry swapped in while it opens the profile', () => {
