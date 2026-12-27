@@ -322,6 +322,26 @@ describe('model-name detection', () => {
     }
     assert.deepEqual(findModelNames('a supernova nineteen times brighter than Vega', bound), []);
   });
+  test('flags a model name written with a typographic hyphen, split emphasis or a zero-width character', () => {
+    const spellings = [
+      'GPT\u20116.2', 'claude\u2011opus\u20115\u20115', 'gemini\u20104\u2010neon', 'Opus\u20135', 'grok\u20124.7', 'Claude\u2212Opus',
+      '**GPT** 6.2 Astra', '**Gemini** 4', '***Gemini*** 4 Carbon', '__Gemini__ 4', '_Claude_ Opus', 'Claude *Opus*', '`Claude` `Opus`', '**`GPT`** 6.2',
+      '**_Gemini_** 4', '~~Gemini~~ 4', '**G**PT 6.2', 'claude_**5**_opus', 'claude\u2011**opus**\u20115', 'GPT\u200b6.2', 'Ge\u00admini 4', 'Gem\u2060ini 4',
+    ];
+    for (const text of spellings) assert.equal(findModelNames(`first\nuse ${text} here`)[0]?.line, 2, `missed "${text}"`);
+    for (const text of ['**Nova** Nine', 'nova\u2011nine\u20113.1', '`Nova` `Nine`', 'No\u200bva Nine']) {
+      assert.equal(findModelNames(`use ${text} here`, ['Nova Nine 3.1']).length, 1, `missed bound "${text}"`);
+    }
+    // One spelling is one finding: the plain copy of a line never repeats what the line itself shows.
+    assert.equal(findModelNames('use **Gemini 4** here').length, 1);
+  });
+  test('markup and typographic punctuation around ordinary words name no model', () => {
+    const lines = [
+      '**Claude** Code, `Codex` CLI, _Cursor_ and ~~Antigravity~~', '`~/.gemini/skills` \u2013 4 links', '* opus * 5', 'gemini ~4 files', 'the o2 \u2013 mini sensor',
+      '**opus** magnum', 'primary\u2011builder and **independent**_reviewer', 'sol**o3** mini', '__proto__ and snake_case_name',
+    ];
+    for (const text of lines) assert.deepEqual(findModelNames(text, ['Nova Nine 3.1']), [], text);
+  });
   test('does not flag ordinary words that merely contain a family name', () => {
     assert.deepEqual(findModelNames('~/.gemini/profile, gemini-profile, a prosol solution, opus magnum, fable, haiku, the o2 sensor'), []);
     assert.deepEqual(findModelNames('Help the learner grok the architecture; they grokked it.'), []);
@@ -490,6 +510,7 @@ describe('repository validation', () => {
 
   test('fails on a model name in rules, contracts or AGENTS.md', () => {
     expectFailure((root) => edit(root, 'rules/study.md', (t) => `${t}\n- Prefer Gemini 4 Neon.\n`), /rules\/study\.md line \d+: hardcoded model name/, 2);
+    expectFailure((root) => edit(root, 'contracts/spec.md', (t) => `${t}\nBuilt by **Gemini** 4 and gpt\u20116.2.\n`), /contracts\/spec\.md line \d+: hardcoded model name/, 2);
   });
 
   test('fails when the ROUTER-ONLY rule is missing', () => {

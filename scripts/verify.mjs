@@ -798,6 +798,20 @@ export function parseSections(body) {
   return sections.map((s) => ({ heading: s.heading, content: s.lines.join('\n').trim() }));
 }
 
+/**
+ * A line as a reader sees it, for the model-name scan: typographic hyphens and dashes become "-",
+ * invisible characters go, and so do whole runs of emphasis, strikethrough and code-span markers.
+ * A dash between spaces is sentence punctuation, a "*" between spaces is a bullet or an operator,
+ * and a "_" inside a word belongs to the word, so those stay.
+ */
+function plainLine(line) {
+  return line
+    .replace(/(?<!\s)[\u2010-\u2015\u2212]|[\u2010-\u2015\u2212](?!\s)/g, '-')
+    .replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/`+|~~+|\*+/g, (run, at, all) => (run[0] === '*' && /^\s?$/.test(all[at - 1] ?? '') && /^\s?$/.test(all[at + run.length] ?? '') ? run : ''))
+    .replace(/_+/g, (run, at, all) => (/[a-z0-9]/i.test(all[at - 1] ?? '') && /[a-z0-9]/i.test(all[at + run.length] ?? '') ? run : ''));
+}
+
 /** Concrete model names found in `text`: `[{ line, match }]`. */
 export function findModelNames(text, extraNames = []) {
   const hits = [];
@@ -805,12 +819,13 @@ export function findModelNames(text, extraNames = []) {
     .filter((n) => typeof n === 'string' && n.trim() !== '')
     .map((name) => ({ name, matchers: nameMatchers(name) }));
   text.split('\n').forEach((line, i) => {
+    const plain = plainLine(line);
     for (const { re, label } of MODEL_NAME_PATTERNS) {
-      const m = re.exec(line);
+      const m = re.exec(line) ?? re.exec(plain);
       if (m) hits.push({ line: i + 1, match: `${m[0].trim()} (${label})` });
     }
     for (const { name, matchers } of extras) {
-      const m = matchers.map((re) => re.exec(line)).find(Boolean);
+      const m = matchers.map((re) => re.exec(line) ?? re.exec(plain)).find(Boolean);
       if (m) hits.push({ line: i + 1, match: `${m[0].trim()} (bound in profiles/ as "${name}")` });
     }
   });
