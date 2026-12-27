@@ -698,6 +698,67 @@ describe('repository validation', () => {
     assert.equal(failures(root, 2), '');
   });
 
+  test('rejects a reviewer that is the bound builder even when the matrix key is spelled a third way', () => {
+    // Both other spellings are "GPT 6.2 Astra", and yet they do not match each other.
+    const [key, reviewer] = ['gpt62astra', 'gpt-astra-6.2'];
+    assert.deepEqual([sameModel(key, 'GPT 6.2 Astra'), sameModel(reviewer, 'GPT 6.2 Astra'), sameModel(key, reviewer)], [true, true, false]);
+    const profile = 'profiles/rcstack-main.yaml';
+    const spell = (t) => t
+      .replace('\ninvariants:', `\n  key:\n    driver_kind: "codex"\n    model: "${key}"\n  twin:\n    driver_kind: "codex"\n    model: "${reviewer}"\ninvariants:`)
+      .replace('  astra:\n    primary: "opus"', '  key:\n    primary: "opus"');
+    const slots = {
+      primary: (t) => t.replace('  key:\n    primary: "opus"', '  key:\n    primary: "twin"'),
+      tier1_primary: (t) => t.replace('  key:\n    primary: "opus"', '  key:\n    primary: "opus"\n    tier1_primary: "twin"'),
+      fallback: (t) => t.replace('  key:\n    primary: "opus"', '  key:\n    primary: "opus"\n    fallback: "twin"'),
+      'fallback (default)': (t) => t.replace('default_fallback: "sol"', 'default_fallback: "twin"'),
+    };
+    const root = copyRepo();
+    edit(root, profile, spell);
+    assert.equal(cli(root, ['--profile', path.join(root, profile)]).status, 0, 'a key spelled another way, with independent reviewers, stays valid');
+    const control = fs.readFileSync(path.join(root, profile), 'utf8');
+    for (const [slot, mutate] of Object.entries(slots)) {
+      fs.writeFileSync(path.join(root, profile), control);
+      edit(root, profile, mutate);
+      const wanted = new RegExp(`reviewer == builder: review_matrix\\["gpt62astra"\\]\\.${slot.split(' ')[0]} is "gpt-astra-6\\.2", the builder bound at capabilities\\.`);
+      const res = cli(root, ['--profile', path.join(root, profile)]);
+      assert.equal(res.status, 1, slot);
+      assert.match(res.stdout, wanted, slot);
+      assert.match(failures(root, 2), wanted, slot);
+    }
+  });
+
+  test('checks every spelling a builder is bound under, and refuses a builder that matches two matrix keys', () => {
+    const shipped = checkProfileDocument(fs.readFileSync(path.join(ROOT, 'profiles/rcstack-main.yaml'), 'utf8'), JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles/schema.json'), 'utf8')));
+    assert.deepEqual(shipped.errors, []);
+    const variant = (change) => {
+      const profile = structuredClone(shipped.profiles['rcstack-engineering']);
+      change(profile.capabilities, profile.review_matrix);
+      return checkProfileInvariants(profile);
+    };
+    const rekey = (matrix, key, entry) => {
+      delete matrix['GPT 6.2 Astra'];
+      matrix[key] = entry;
+    };
+    assert.deepEqual(variant(() => {}), []);
+
+    // The first binding matches only the key; the second also matches the reviewer.
+    const second = variant((caps, matrix) => {
+      caps.primary_builder.fallback.model = 'gpt62astra';
+      rekey(matrix, 'gpt62astra', { primary: 'gpt-astra-6.2', fallback: 'GPT 6.2 Sol' });
+    });
+    assert.match(second.join('\n'), /review_matrix\["gpt62astra"\]\.primary is "gpt-astra-6\.2", the builder bound at capabilities\.security_builder\.fallback/);
+
+    const ambiguous = variant((caps, matrix) => {
+      rekey(matrix, 'gpt62astra', { primary: 'Claude Opus 5.5', fallback: 'GPT 6.2 Sol' });
+      matrix['gpt-astra-6.2'] = { primary: 'Gemini 4 Neon', fallback: 'GPT 6.2 Sol' };
+    });
+    assert.match(ambiguous.join('\n'), /builder model "GPT 6\.2 Astra" \(bound at capabilities\.security_builder\.fallback\) matches more than one review_matrix entry: "gpt62astra", "gpt-astra-6\.2"/);
+
+    // A builder may be the default fallback as long as its own entry names another one (DEC-024).
+    assert.deepEqual(variant((caps, matrix) => assert.equal(matrix.default_fallback, 'GPT 6.2 Sol')), []);
+    assert.match(variant((caps, matrix) => delete matrix['GPT 6.2 Sol'].fallback).join('\n'), /reviewer == builder: review_matrix\["GPT 6\.2 Sol"\]\.fallback/);
+  });
+
   test('fails when a builder model has no reviewer entry, or self-review is switched on', () => {
     const profile = 'profiles/rcstack-main.yaml';
     expectFailure((root) => edit(root, profile, (t) => t.replace('  sonnet:\n    primary: "neon"\n', '')), /no entry for builder model "Claude Sonnet 5.5"/, 2);

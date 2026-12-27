@@ -930,19 +930,29 @@ export function checkProfileInvariants(profile) {
   const builderModels = new Map();
   for (const cap of BUILDER_CAPABILITIES) {
     for (const { slot, model } of bindingModels(caps[cap], ['primary', 'secondary', 'fallback'])) {
-      if (![...builderModels.keys()].some((known) => sameModel(known, model))) builderModels.set(model, `capabilities.${cap}.${slot}`);
+      // Every spelling is kept: sameModel is not transitive, so one spelling cannot stand for another.
+      if (!builderModels.has(model)) builderModels.set(model, `capabilities.${cap}.${slot}`);
     }
   }
   entries.forEach(([builder], i) => {
     const twin = entries.slice(0, i).find(([other]) => sameModel(other, builder));
     if (twin) errors.push(`review_matrix lists the same builder model twice: "${twin[0]}" and "${builder}"`);
   });
+  const fallback = matrix.default_fallback;
   for (const [model, where] of builderModels) {
-    if (!entries.some(([builder]) => sameModel(builder, model))) {
-      errors.push(`review_matrix has no entry for builder model "${model}" (bound at ${where})`);
+    const matches = entries.filter(([builder]) => sameModel(builder, model));
+    if (matches.length === 0) errors.push(`review_matrix has no entry for builder model "${model}" (bound at ${where})`);
+    if (matches.length > 1) {
+      errors.push(`builder model "${model}" (bound at ${where}) matches more than one review_matrix entry: ${matches.map(([builder]) => `"${builder}"`).join(', ')}`);
+    }
+    // A reviewer that matches the key itself is reported once, by the loop over the entries below.
+    for (const [builder, entry] of matches) {
+      for (const [slot, reviewer] of Object.entries({ primary: entry.primary, tier1_primary: entry.tier1_primary, fallback: entry.fallback ?? fallback })) {
+        if (reviewer === undefined || sameModel(reviewer, builder) || !sameModel(reviewer, model)) continue;
+        errors.push(`reviewer == builder: review_matrix["${builder}"].${slot} is "${reviewer}", the builder bound at ${where}`);
+      }
     }
   }
-  const fallback = matrix.default_fallback;
   for (const [builder, entry] of entries) {
     const effectiveFallback = entry.fallback ?? fallback;
     if (sameModel(entry.primary, builder)) errors.push(`reviewer == builder: review_matrix["${builder}"].primary`);
