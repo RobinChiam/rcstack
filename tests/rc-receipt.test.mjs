@@ -986,6 +986,44 @@ describe('receipt formats and CLI', () => {
     assert.match(schemaErrors(parseReceipt(yaml)).join('\n'), /base_sha must be a double-quoted commit SHA/);
   });
 
+  test('a YAML receipt must double-quote its commit IDs, whatever characters they hold', () => {
+    const f = makeRepo();
+    const audited = { checks_passed: ['mechanical', 'behavioral', 'hardened'], audit_blockers: 0, audit_majors: 0 };
+    const data = receipt(f.base, f.head, audited);
+    const yaml = toYaml(data);
+    const flags = ['--repo', f.repo, '--audit', writeAudit(auditRecord(f.base, f.head)), '--contributor', 'Claude Opus 5.5'];
+    const run = (doc) => {
+      const res = cli(['--receipt', '-', ...flags], doc);
+      return { exit: res.status, ...JSON.parse(res.stdout) };
+    };
+    for (const doc of [yaml, JSON.stringify(data), yaml.replace('base_sha: ', '"base_sha":   '), yaml.replace(`"${f.head}"`, `"${f.head}"  # tip`)]) {
+      assert.equal(run(doc).assurance, 'A3', doc);
+    }
+    for (const [field, sha] of [['base_sha', f.base], ['head_sha', f.head]]) {
+      for (const bare of [sha, 'abcdefa', '1234567', `${sha} # "${sha}"`]) {
+        const unquoted = yaml.replace(`${field}: "${sha}"`, () => `${field}: ${bare}`);
+        for (const doc of [unquoted, `Done.\n\n\`\`\`yaml\n${unquoted}\`\`\`\n`, unquoted.replace(field, `"${field}"`)]) {
+          const result = run(doc);
+          assert.equal(result.exit, 1, `admitted at ${result.assurance}: ${doc}`);
+          assert.match(result.reasons.join('\n'), new RegExp(`schema_completeness: ${field} must be a double-quoted commit SHA`));
+          assert.equal(result.checks.git_boundary, 'skipped');
+        }
+      }
+      for (const bad of [`'${sha}'`, `"${sha}`, `${sha}"`, `"${sha}" x`, `\n  - "${sha}"`, `\n  id: "${sha}"`]) {
+        assert.equal(run(yaml.replace(`"${sha}"`, () => bad)).status, 'REJECTED', bad);
+      }
+    }
+    // A quoted decoy elsewhere does not stand in for the field itself.
+    const decoy = yaml.replace(`base_sha: "${f.base}"`, `base_sha: ${f.base}`).replace('assumptions: []', `assumptions:\n  - "base_sha: \\"${f.base}\\""`);
+    assert.match(run(decoy).reasons.join('\n'), /base_sha must be a double-quoted commit SHA/);
+  });
+
+  test('the receipt example in the contract parses with its commit IDs quoted', () => {
+    const contract = fs.readFileSync(path.resolve(path.dirname(SCRIPT), '../contracts/work-receipt.md'), 'utf8');
+    const example = /^```yaml\n[\s\S]*?\n```$/m.exec(contract)[0];
+    assert.deepEqual(schemaErrors(parseReceipt(example)), []);
+  });
+
   test('parseAllowedPaths rejects an empty or invalid list', () => {
     assert.deepEqual(parseAllowedPaths('src/**, tests/*.js'), ['src/**', 'tests/*.js']);
     assert.throws(() => parseAllowedPaths(' , '), /at least one glob/);

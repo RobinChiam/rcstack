@@ -416,6 +416,13 @@ export function parseReceipt(text) {
     assertExactJsonIntegers(source, 'receipt');
   }
   if (!isPlainObject(receipt)) throw new Error('receipt must be a mapping of fields');
+  // Parsing drops the quotes, and without them the characters decide: "1234567" is a number, "12e4567"
+  // an error and "abcdefa" text. A bare number still reaches schemaErrors, which refuses it alike (DEC-144).
+  for (const f of asJson ? [] : ['base_sha', 'head_sha']) {
+    if (typeof receipt[f] === 'string' && !new RegExp(`^(?:${f}|"${f}"): +"`, 'm').test(source)) {
+      throw new Error(`${f} must be a double-quoted commit SHA (7-64 lowercase hex characters)`);
+    }
+  }
   return receipt;
 }
 
