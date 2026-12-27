@@ -258,6 +258,69 @@ describe('validateSchema: fails closed', () => {
     assert.throws(() => checkSchemaKeywords({ properties: { a: { format: 'email' } } }), /unsupported JSON Schema keyword "format"/);
   });
 
+  test('throws on a constraint of the wrong type, which would otherwise be skipped', () => {
+    assert.throws(() => validateSchema(['m', 'm'], { uniqueItems: 'true' }), /#: "uniqueItems" must be a boolean/);
+    const wrong = {
+      uniqueItems: [1, null, 'false'],
+      minLength: ['3', -1, 1.5, null],
+      maxLength: ['3', -1],
+      minItems: [true, -1],
+      maxItems: ['0'],
+      minProperties: [[]],
+      maxProperties: [{}],
+      minimum: ['0', null, Infinity],
+      maximum: ['9', NaN],
+      pattern: [1, null, ['a']],
+      type: [[], null, 1, ['string', 'string'], ['string', null]],
+      required: ['name', [1], ['a', 'a']],
+      enum: ['a', null],
+    };
+    for (const [key, values] of Object.entries(wrong)) {
+      for (const value of values) {
+        assert.throws(() => checkSchemaKeywords({ properties: { a: { [key]: value } } }), /^Error: #\/properties\/a: /, `${key}: ${JSON.stringify(value)}`);
+      }
+    }
+    // The same mistake in a shipped schema fails the repository, and boundary values stay valid.
+    expectFailure(
+      (root) => edit(root, 'profiles/schema.json', (t) => t.replace('"uniqueItems": true', '"uniqueItems": "true"')),
+      /profiles\/schema\.json is valid[\s\S]*"uniqueItems" must be a boolean/,
+      2,
+    );
+    checkSchemaKeywords({
+      type: ['string', 'null'], enum: [], const: 'true', required: [], uniqueItems: false, minLength: 0, maxLength: 0, minItems: 0, maxItems: 0,
+      minProperties: 0, maxProperties: 0, minimum: -1.5, maximum: 0, pattern: '',
+    });
+  });
+
+  test('checks what a $ref reaches, wherever it is, and leaves other annotations alone', () => {
+    const hidden = { minLength: 2, unsupportedRule: true };
+    assert.throws(() => validateSchema('ok', { $ref: '#/default', default: hidden }), /^Error: #\/default: unsupported JSON Schema keyword "unsupportedRule"/);
+    // Behind a second reference, below the target, and in an annotation value that is no schema at all.
+    assert.throws(() => checkSchemaKeywords({ items: { $ref: '#/$defs/a' }, $defs: { a: { $ref: '#/default/x' } }, default: { x: hidden } }), /"unsupportedRule"/);
+    assert.throws(() => checkSchemaKeywords({ $ref: '#/default', default: { items: { uniqueItems: 'true' } } }), /#\/default\/items: "uniqueItems" must be a boolean/);
+    assert.throws(() => checkSchemaKeywords({ $ref: '#/title', title: 'Name' }), /#\/title: a schema must be an object or a boolean/);
+    assert.throws(() => checkSchemaKeywords({ $ref: '#/default/missing', default: {} }), /unresolvable \$ref/);
+
+    checkSchemaKeywords({ type: 'string', default: hidden, examples: [hidden], $comment: 'x', title: 'y' });
+    assert.deepEqual(validateSchema('ok', { $ref: '#/default', default: { minLength: 2 } }), []);
+    assert.match(validateSchema('o', { $ref: '#/default', default: { minLength: 2 } }).join('\n'), /at least 2 characters/);
+  });
+
+  test('refuses a $ref cycle that never leaves the value, and accepts a recursive schema', () => {
+    const cycles = [
+      { $ref: '#' },
+      { $defs: { a: { $ref: '#/$defs/b' }, b: { $ref: '#/$defs/a' } } },
+      { $defs: { a: { anyOf: [{ type: 'null' }, { not: { $ref: '#/$defs/a' } }] } } },
+      // The second node of the cycle is first met below "items", where the value has changed.
+      { $defs: { a: { items: { $ref: '#/$defs/b' }, $ref: '#/$defs/b' }, b: { $ref: '#/$defs/a' } } },
+    ];
+    for (const schema of cycles) assert.throws(() => checkSchemaKeywords(schema), /cycle/, JSON.stringify(schema));
+
+    const tree = { type: 'object', required: ['name'], additionalProperties: { $ref: '#' }, properties: { name: { type: 'string' }, children: { type: 'array', items: { $ref: '#' } } } };
+    assert.deepEqual(validateSchema({ name: 'a', children: [{ name: 'b', extra: { name: 'c' } }] }, tree), []);
+    assert.match(validateSchema({ name: 'a', children: [{ name: 'b', children: [{}] }] }, tree).join('\n'), /\$\.children\[0\]\.children\[0\]: missing required property "name"/);
+  });
+
   test('throws on an unresolvable or remote $ref', () => {
     assert.throws(() => validateSchema(1, { $ref: '#/$defs/missing' }), /unresolvable \$ref/);
     assert.throws(() => validateSchema(1, { $ref: 'https://example.invalid/schema.json' }), /unsupported \$ref/);

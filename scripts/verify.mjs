@@ -610,36 +610,72 @@ function resolveRef(root, ref) {
   return node;
 }
 
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+const isStringSet = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string') && new Set(v).size === v.length;
+/** The value each assertion needs; validateNode() would skip or misread any other. "const" takes anything and resolveRef() judges "$ref". */
+const SCHEMA_VALUES = Object.freeze({
+  type: ['a type name or a non-empty array of different ones', (v) => typeof v === 'string' || (isStringSet(v) && v.length > 0)],
+  enum: ['an array', Array.isArray],
+  required: ['an array of different property names', isStringSet],
+  uniqueItems: ['a boolean', (v) => typeof v === 'boolean'],
+  pattern: ['a string', (v) => typeof v === 'string'],
+  minimum: ['a finite number', Number.isFinite],
+  maximum: ['a finite number', Number.isFinite],
+  ...Object.fromEntries(['minProperties', 'maxProperties', 'minItems', 'maxItems', 'minLength', 'maxLength'].map((key) => [key, ['a non-negative integer', isCount]])),
+});
+
 /**
- * Throw if a schema uses a keyword this validator does not enforce. A schema must never promise
- * a constraint that silently does nothing.
+ * Throw if a schema uses a keyword this validator does not enforce, gives one a value of the wrong
+ * type, or refers to something that is not such a schema itself. A schema must never promise a
+ * constraint that silently does nothing. An annotation is inert unless a "$ref" leads into it.
  */
-export function checkSchemaKeywords(schema, root = schema, at = '#') {
+export function checkSchemaKeywords(schema) {
+  const checked = new Map();
+  checkSchemaNode(schema, schema, '#', checked);
+  // A "$ref" back to itself through keywords that judge the same value would never finish. One
+  // that passes through a property or an item is ordinary recursion and ends with the document.
+  const done = new Set();
+  const open = new Set();
+  const follow = (node) => {
+    if (!isPlainObject(node) || done.has(node)) return;
+    if (open.has(node)) throw new Error(`${checked.get(node)}: a "$ref" cycle applies this schema to the same value forever`);
+    open.add(node);
+    if (node.$ref !== undefined) follow(resolveRef(schema, node.$ref));
+    if (node.not !== undefined) follow(node.not);
+    for (const key of SCHEMA_LIST) for (const sub of node[key] ?? []) follow(sub);
+    open.delete(node);
+    done.add(node);
+  };
+  for (const node of checked.keys()) follow(node);
+}
+
+function checkSchemaNode(schema, root, at, checked) {
   if (typeof schema === 'boolean') return;
   if (!isPlainObject(schema)) throw new Error(`${at}: a schema must be an object or a boolean`);
+  if (checked.has(schema)) return;
+  checked.set(schema, at);
   for (const [key, value] of Object.entries(schema)) {
     if (SCHEMA_ANNOTATIONS.has(key)) continue;
     if (SCHEMA_ASSERTIONS.has(key)) {
-      if (key === '$ref') resolveRef(root, value);
+      const [wanted, valid] = SCHEMA_VALUES[key] ?? [];
+      if (valid && !valid(value)) throw new Error(`${at}: "${key}" must be ${wanted}`);
+      if (key === '$ref') checkSchemaNode(resolveRef(root, value), root, value, checked);
       if (key === 'pattern') new RegExp(value, 'u');
       if (key === 'type') {
         for (const t of [].concat(value)) {
           if (!SCHEMA_TYPES.has(t)) throw new Error(`${at}: unknown type "${t}"`);
         }
       }
-      if ((key === 'required' || key === 'enum') && !Array.isArray(value)) {
-        throw new Error(`${at}: "${key}" must be an array`);
-      }
       continue;
     }
     if (SCHEMA_SINGLE.has(key)) {
-      checkSchemaKeywords(value, root, `${at}/${key}`);
+      checkSchemaNode(value, root, `${at}/${key}`, checked);
     } else if (SCHEMA_MAP.has(key)) {
       if (!isPlainObject(value)) throw new Error(`${at}: "${key}" must be an object`);
-      for (const [name, sub] of Object.entries(value)) checkSchemaKeywords(sub, root, `${at}/${key}/${name}`);
+      for (const [name, sub] of Object.entries(value)) checkSchemaNode(sub, root, `${at}/${key}/${name}`, checked);
     } else if (SCHEMA_LIST.has(key)) {
       if (!Array.isArray(value) || value.length === 0) throw new Error(`${at}: "${key}" must be a non-empty array`);
-      value.forEach((sub, i) => checkSchemaKeywords(sub, root, `${at}/${key}/${i}`));
+      value.forEach((sub, i) => checkSchemaNode(sub, root, `${at}/${key}/${i}`, checked));
     } else {
       throw new Error(`${at}: unsupported JSON Schema keyword "${key}"`);
     }
