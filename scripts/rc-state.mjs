@@ -124,8 +124,23 @@ function note(message) {
 // git
 // ------------------------------------------------------------------------------------------
 
+/** Variables that point git at another repository, index or history; a hook or wrapper may have set them. */
+const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_REPLACE_REF_BASE'];
+
+/**
+ * The environment of every git call here: the caller's, except that `-C` alone selects the
+ * repository and its own index, and objects are read as they were written. Replace refs and grafts
+ * would show a substitute commit or parent, so the first are off and the second name no file.
+ */
+function gitEnv() {
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(os.devNull, 'none') };
+  for (const name of GIT_LOCATION_ENV) delete env[name];
+  return env;
+}
+
 function runGit(cwd, args) {
-  const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitEnv(), maxBuffer: 16 * 1024 * 1024 });
   return {
     ok: !res.error && res.status === 0,
     stdout: res.stdout ?? '',

@@ -1,6 +1,6 @@
 # Bind Git operations to the selected repository
 
-Proposed Tier 3 design, awaiting human sign-off. This branch changes no runtime behavior.
+Tier 3 design, signed off in DEC-103 and implemented under DEC-112.
 
 ## Problem Statement
 
@@ -13,6 +13,12 @@ No machine activation, changes to target repositories, new dependencies or chang
 ## Data Shapes & Interfaces
 
 Keep current flags, receipt shape, state keys and command output. Derive a fresh child environment using the verifier's exclusion list and review repository-local object lookup variables. Never mutate the parent process or Git configuration. Keep linked worktrees working.
+
+State script part, DEC-112: the child environment drops the variables that select a git directory, work
+tree, common directory, index, object store, alternates, namespace, search ceiling, prefix, shallow
+file or replacement namespace. An inherited temporary index is ignored, not refused, so hooks keep
+working and the target is judged by its ordinary index. Replace refs and grafts are ignored too. The
+receipt, CLI and verifier parts land separately, under their own decisions.
 
 ## Non-Overlapping File Slices
 

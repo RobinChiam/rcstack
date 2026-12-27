@@ -1632,6 +1632,117 @@ describe('locking', () => {
   });
 });
 
+describe('git isolation', () => {
+  const START = ['--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--goal', 'g'];
+  const runWith = (env, f, command, ...args) => {
+    const res = spawnSync(process.execPath, [SCRIPT, command, '--repo', f.repo, '--runtime-dir', f.runtime, ...args], { encoding: 'utf8', env: { ...ENV, ...env } });
+    return { ...res, json: res.stdout.startsWith('{') ? JSON.parse(res.stdout) : null };
+  };
+  /** Every file below `dir`, git metadata included, with a digest of its bytes. */
+  const snapshot = (dir) =>
+    fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath ?? entry.path, entry.name))
+      .sort()
+      .map((file) => [path.relative(dir, file), crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')]);
+
+  test('inherited git location variables redirect neither the shadow repository nor the target', () => {
+    const variables = (f, other) => ({
+      GIT_DIR: path.join(other, '.git'),
+      GIT_WORK_TREE: other,
+      GIT_COMMON_DIR: path.join(other, '.git'),
+      GIT_INDEX_FILE: path.join(f.repo, '.git', 'index'),
+      GIT_OBJECT_DIRECTORY: path.join(other, '.git', 'objects'),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(other, '.git', 'objects'),
+      GIT_NAMESPACE: 'elsewhere',
+      GIT_CEILING_DIRECTORIES: f.repo,
+      GIT_PREFIX: 'sub/',
+      GIT_SHALLOW_FILE: path.join(path.dirname(f.repo), 'shallow'),
+    });
+    const names = Object.keys(variables({ repo: '/x' }, '/y'));
+    const cases = [...names.map((name) => [name, false]), ['GIT_DIR GIT_WORK_TREE', false], [names.join(' '), false], [names.join(' '), true]];
+    for (const [selected, linked] of cases) {
+      const label = `${selected}${linked ? ' in a linked worktree' : ''}`;
+      const f = fixture();
+      fs.mkdirSync(path.join(f.repo, 'sub'));
+      const head = commitFile(f.repo, 'sub/file', 'one\n', 'second');
+      fs.writeFileSync(path.join(path.dirname(f.repo), 'shallow'), `${head}\n`);
+      // A clean sibling with the same commits, which must never answer for the target.
+      const other = path.join(path.dirname(f.repo), 'other');
+      fs.cpSync(f.repo, other, { recursive: true });
+      const target = { ...f, repo: path.join(f.repo, 'sub') };
+      if (linked) {
+        const tree = path.join(path.dirname(f.repo), 'tree');
+        git(f.repo, 'worktree', 'add', '-q', '-b', 'side', tree);
+        target.repo = path.join(tree, 'sub');
+      }
+      fs.writeFileSync(path.join(target.repo, 'file'), 'changed\n');
+      const env = Object.fromEntries(Object.entries(variables(f, other)).filter(([name]) => selected.split(' ').includes(name)));
+      const before = [snapshot(path.dirname(target.repo)), snapshot(f.repo), snapshot(other)];
+      const started = runWith(env, target, 'init', ...START, '--base-sha', f.base);
+      assert.equal(started.status, 0, `${label}: ${started.stderr}`);
+      assert.deepEqual([started.json.repo, started.json.branch, started.json.head_sha], ['widgets', linked ? 'side' : 'main', head], label);
+      const seen = runWith(env, target, 'reconcile');
+      assert.equal(seen.status, 2, `${label}: the changed target is reported`);
+      assert.deepEqual(seen.json.drift.map((d) => d.code), ['DIRTY_TREE'], label);
+      // A failed commit is undone in the shadow repository only.
+      const indexLock = path.join(f.runtime, '.git', 'index.lock');
+      fs.writeFileSync(indexLock, '');
+      assert.match(runWith(env, target, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1').stderr, /COMMIT_FAILED: .*the previous state was restored/s, label);
+      fs.rmSync(indexLock);
+      const moved = runWith(env, target, 'transition', '--to', 'RESEARCHING', '--expected-rev', '1');
+      assert.equal(moved.status, 0, `${label}: ${moved.stderr}`);
+      assert.equal(git(f.runtime, 'ls-files').split('\n').length, 1, `${label}: the record is in the shadow index`);
+      assert.equal(runWith(env, target, 'close', '--expected-rev', '2', '--abandon').status, 0, label);
+      assert.equal(shadowLog(f).length, 3, label);
+      assert.equal(git(f.runtime, 'status', '--porcelain'), '', label);
+      assert.deepEqual([snapshot(path.dirname(target.repo)), snapshot(f.repo), snapshot(other)], before, `${label}: no target byte changed`);
+    }
+  });
+
+  test('replace refs and grafts change neither what reconcile sees nor what the shadow history says', () => {
+    const f = fixture();
+    init(f);
+    const show = () => ok(f, 'show', '--json');
+    const plumb = (cwd, input, ...args) => {
+      const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: ENV, input });
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    // A staged change disappears from git status when HEAD is replaced by a commit that contains it.
+    fs.writeFileSync(path.join(f.repo, 'README.md'), 'not committed\n');
+    git(f.repo, 'add', 'README.md');
+    const staged = git(f.repo, 'commit-tree', git(f.repo, 'write-tree'), '-m', 'substitute');
+    git(f.repo, 'replace', f.base, staged);
+    git(f.repo, 'config', 'core.useReplaceRefs', 'true');
+    assert.equal(git(f.repo, 'status', '--porcelain'), '', 'plain git is misled');
+    assert.deepEqual(run(f, 'reconcile').json.drift.map((d) => d.code), ['DIRTY_TREE']);
+    git(f.repo, 'replace', '-d', f.base);
+
+    // Rewritten history looks like a continuation when a replacement or a graft adds the old base as parent.
+    git(f.repo, 'reset', '-q', '--hard', staged);
+    const rewritten = () => assert.deepEqual(run(f, 'reconcile').json.drift.map((d) => d.code), ['HEAD_MOVED', 'BASE_NOT_ANCESTOR']);
+    git(f.repo, 'replace', '--graft', staged, f.base);
+    git(f.repo, 'merge-base', '--is-ancestor', f.base, staged);
+    rewritten();
+    git(f.repo, 'replace', '-d', staged);
+    fs.mkdirSync(path.join(f.repo, '.git', 'info'), { recursive: true });
+    fs.writeFileSync(path.join(f.repo, '.git', 'info', 'grafts'), `${staged} ${f.base}\n`);
+    git(f.repo, 'merge-base', '--is-ancestor', f.base, staged);
+    rewritten();
+    // A caller's own replacement namespace is not honored either.
+    git(f.repo, 'update-ref', `refs/mine/${staged}`, git(f.repo, 'commit-tree', `${staged}^{tree}`, '-p', f.base, '-m', 'x'));
+    assert.deepEqual(runWith({ GIT_REPLACE_REF_BASE: 'refs/mine/' }, f, 'reconcile').json.drift.map((d) => d.code), ['HEAD_MOVED', 'BASE_NOT_ANCESTOR']);
+
+    // The committed record cannot be substituted.
+    const blob = git(f.runtime, 'rev-parse', `HEAD:${stateRel(f)}`);
+    const forged = fs.readFileSync(stateFile(f), 'utf8').replace('phase: "TRIAGE"', 'phase: "SHIPPED"');
+    git(f.runtime, 'replace', blob, plumb(f.runtime, forged, 'hash-object', '-w', '--stdin'));
+    assert.match(git(f.runtime, 'show', `HEAD:${stateRel(f)}`), /phase: "SHIPPED"/);
+    assert.equal(show().phase, 'TRIAGE');
+  });
+});
+
 describe('reconcile', () => {
   test('reports no state, then in sync', () => {
     const f = fixture();
