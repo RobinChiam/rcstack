@@ -28,7 +28,7 @@ import {
 } from './verify.mjs';
 import { sameContributor, contributorConflict } from './rc-receipt.mjs';
 import { workTreeChanges } from './rc-state.mjs';
-import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator, readStdin } from './rc-log.mjs';
+import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator } from './rc-log.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSURANCE_RANK = Object.freeze({ A0: 0, A1: 1, A2: 2, A3: 3 });
@@ -740,19 +740,6 @@ function cmdStats(argv) {
 }
 
 // ---------------------------------------------------------------------------- gate
-// Hold the text in an unlinked private file and return its descriptor. A child reads a regular file
-// on stdin in full, while a pipe can fail with EAGAIN; nothing stays on disk or in a target tree.
-function openPrivateCopy(text) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcstack-gate-'));
-  try {
-    const file = path.join(dir, 'receipt');
-    fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
-    return fs.openSync(file, 'r');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 // rc-state reports no task for a runtime it cannot inspect. Only a missing runtime directory, or one
 // without a shadow repository, is really idle; links are followed as rc-state follows them.
 function assertIdleRuntime(runtimeDir) {
@@ -796,18 +783,14 @@ function cmdGate(argv) {
         return fail('--receipt and --require-state cannot be combined', opts.json);
       }
       const receiptScript = path.join(HERE, 'rc-receipt.mjs');
-      const stdinCopy = opts.receipt === '-' ? openPrivateCopy(readStdin()) : null;
       const args = [receiptScript, '--receipt', opts.receipt, '--repo', repoDir];
       if (opts.audit) args.push('--audit', opts.audit);
       for (const author of opts.contributors ?? []) args.push('--contributor', author);
-      let res;
-      try {
-        res = spawnSync(process.execPath, args, {
-          encoding: 'utf8', stdio: [stdinCopy ?? 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
-        });
-      } finally {
-        if (stdinCopy !== null) fs.closeSync(stdinCopy);
-      }
+      // The receipt script reads "-" from this process's own stdin: it waits for a slow producer
+      // (DEC-149) and must see the bytes as they are, since decoding them here would hide an invalid one.
+      const res = spawnSync(process.execPath, args, {
+        encoding: 'utf8', stdio: [opts.receipt === '-' ? 'inherit' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
+      });
       // Truncated output can still hold a complete admission record; never judge it.
       if (res.error || res.status === null) {
         return fail(`rc-receipt.mjs did not finish: ${res.error?.message ?? `stopped by ${res.signal}`}`, opts.json);

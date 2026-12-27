@@ -1250,6 +1250,31 @@ describe('transition', () => {
     assert.equal(JSON.parse(res.stdout).admitted.slice, '\u00e9');
   });
 
+  test('a receipt with an invalid byte is refused from a file and from stdin, and a written replacement character is kept', () => {
+    const f = fixture();
+    let rev = toExecuting(f);
+    const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+    const file = writeReceipt(f, f.base, head, ['src/export.js'], { verify_cmd: 'MARK' });
+    const [before, after] = fs.readFileSync(file, 'utf8').split('MARK');
+    const both = [(at) => run(f, 'transition', '--expected-rev', String(at), '--admit-receipt', file), (at) => admitFrom(f, 'cat "$1"', file, at)];
+    for (const invalid of [[0xff], [0xc3], [0xed, 0xa0, 0x80], [0xc0, 0xaf]]) {
+      fs.writeFileSync(file, Buffer.concat([Buffer.from(`${before}a`), Buffer.from(invalid), Buffer.from(after)]));
+      for (const admit of both) {
+        const res = admit(rev);
+        assert.equal(res.status, 1, res.stdout);
+        assert.match(res.stderr, /RECEIPT_REJECTED[^]*receipt is not valid UTF-8/);
+      }
+    }
+    assert.deepEqual([ok(f, 'show', '--json').rev, ok(f, 'show', '--json').receipts], [rev, []], 'nothing is recorded');
+    fs.writeFileSync(file, `${before}caf\u00e9 \ufffd${after}`);
+    for (const admit of both) {
+      const res = admit(rev);
+      assert.equal(res.status, 0, res.stderr);
+      rev += 1;
+      assert.match(ok(f, 'show', '--json').receipts.at(-1), /verify: caf\u00e9 \ufffd \(exit 0\)/);
+    }
+  });
+
   test('a verification command or slice name of any length is admitted here as at the receipt gate, and shortened visibly', () => {
     const f = fixture();
     let rev = toExecuting(f);

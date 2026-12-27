@@ -975,7 +975,7 @@ function sleep(ms) {
 }
 
 /**
- * Read all of stdin. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
+ * Read all of stdin, as bytes. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
  * readFileSync(0) fails with EAGAIN whenever the producer is behind; wait for it instead.
  */
 function readStdin() {
@@ -992,7 +992,7 @@ function readStdin() {
       }
       if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
     }
-    if (size === 0) return Buffer.concat(chunks).toString('utf8');
+    if (size === 0) return Buffer.concat(chunks);
     chunks.push(Buffer.from(chunk.subarray(0, size)));
   }
 }
@@ -1588,13 +1588,14 @@ function cmdTransition(flags) {
   }
   const ctx = context(flags);
 
-  // Only the receipt's bytes are read here. The gate itself runs under the lock, so it judges the
-  // repository as it is when the transition is decided, not as it was while waiting.
+  // Only the receipt's bytes are read here, undecoded: a string cannot show that a byte was invalid.
+  // The gate itself runs under the lock, so it judges the repository as it is when the transition is
+  // decided, not as it was while waiting.
   let receiptText = null;
   let allowedPaths = null;
   if (flags['--admit-receipt'] !== undefined) {
     try {
-      receiptText = flags['--admit-receipt'] === '-' ? readStdin() : fs.readFileSync(flags['--admit-receipt'], 'utf8');
+      receiptText = flags['--admit-receipt'] === '-' ? readStdin() : fs.readFileSync(flags['--admit-receipt']);
     } catch (err) {
       fail('USAGE', `cannot read receipt: ${err.message}`);
     }

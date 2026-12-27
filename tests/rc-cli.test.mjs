@@ -2050,6 +2050,39 @@ test('gate receipt stdin waits for a slow producer and reads past the pipe buffe
   assert.equal(viaShell('true', receipt).data.status, 'FAIL', 'empty input is still refused');
 });
 
+test('gate refuses a receipt with an invalid byte on both inputs and keeps valid text exact', () => {
+  const f = gateFixture();
+  const { receipt } = gateEvidence(f);
+  const original = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  const file = path.join(f.home, 'bytes.json');
+  const both = (command) => {
+    const [before, after] = JSON.stringify({ ...original, audit_blockers: null, audit_majors: null, verify_cmd: 'MARK' }).split('MARK');
+    const bytes = Buffer.concat([Buffer.from(before), command, Buffer.from(after)]);
+    fs.writeFileSync(file, bytes);
+    const stdin = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', f.repo, '--receipt', '-', '--json'],
+      { encoding: 'utf8', cwd: f.cwd, env: { ...gitEnv(), HOME: f.home }, input: bytes });
+    return [f.gate(['--receipt', file]), { exit: stdin.status, data: JSON.parse(stdin.stdout) }];
+  };
+  for (const invalid of [[0xff], [0xc3], [0xed, 0xa0, 0x80], [0xc0, 0xaf]]) {
+    for (const [i, result] of both(Buffer.from([0x61, ...invalid])).entries()) {
+      const label = `${i ? 'stdin' : 'file'} ${invalid}: ${JSON.stringify(result.data)}`;
+      assert.equal(result.exit, 1, label);
+      assert.equal(result.data.achieved_assurance, null, label);
+      assert.match(result.data.reasons.join(' '), /receipt is not valid UTF-8/, label);
+    }
+  }
+  // A replacement character that the author wrote is ordinary text.
+  for (const result of both(Buffer.from('caf\u00e9 \ufffd \u{1f600}'))) assert.equal(result.exit, 0, JSON.stringify(result.data));
+  // Too much input is refused without waiting for all of it, and closed input is an empty receipt.
+  const viaShell = (producer) => spawnSync('bash', ['-c', `${producer} "$@"`, 'fixture', process.execPath, path.join(ROOT, 'scripts/rc-cli.mjs'),
+    'gate', '--repo', f.repo, '--receipt', '-', '--json'], { encoding: 'utf8', cwd: f.cwd, env: { ...gitEnv(), HOME: f.home }, timeout: 60000 });
+  const endless = viaShell('yes |');
+  assert.equal(endless.error, undefined);
+  assert.equal(endless.status, 1);
+  assert.match(JSON.parse(endless.stdout).reasons.join(' '), /receipt exceeds maximum size/);
+  assert.match(JSON.parse(viaShell('</dev/null').stdout).reasons.join(' '), /receipt is empty/);
+});
+
 test('gate admits a receipt whose admission output exceeds 1 MiB and reports truncated output as an error', () => {
   const f = gateFixture();
   const base = f.git('rev-parse', 'HEAD');
