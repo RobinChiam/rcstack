@@ -1233,6 +1233,62 @@ esac`;
     assert.deepEqual(snapshot(outDir), stuck);
   });
 
+  test('build-release.sh refuses a line break or control character in a supplied, derived or resolved path', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const top = freshDir('expanded');
+    const odd = path.join(top, 'line\nbreak');
+    fs.mkdirSync(path.join(odd, 'out'), { recursive: true });
+    fs.mkdirSync(path.join(top, 'trailing\n'));
+    fs.mkdirSync(path.join(top, 'trailing'));
+    fs.symlinkSync(path.join(top, 'trailing\n'), path.join(top, 'alias'));
+    fs.symlinkSync(repo, path.join(top, 'source'));
+    // What a truncated path would name.
+    fs.mkdirSync(path.join(top, 'line'));
+    for (const dir of [top, path.join(top, 'line'), path.join(top, 'trailing')]) {
+      for (const name of ASSETS) fs.writeFileSync(path.join(dir, name), 'unrelated\n');
+    }
+    const state = () => [snapshot(top), ...[top, path.join(top, 'line'), path.join(top, 'trailing')].map(contents)];
+    const before = state();
+    const builder = path.join(ROOT, 'adapters/build-release.sh');
+    const cases = {
+      'relative output in a working directory with a line break': [odd, 'out', repo],
+      'relative output that climbs out of it': [odd, '../trailing', repo],
+      'relative source': [path.join(odd, 'out'), top + '/new', '../../source'],
+      'supplied output': [top, `${odd}/out`, repo],
+      'supplied output with a trailing line break': [top, `${top}/trailing\n`, repo],
+      'supplied output with another control character': [top, `${top}/\u001b[2K\rnew`, repo],
+      'supplied source': [top, `${top}/new`, `${odd}/out`],
+      'output that resolves to a name ending in a line break': [top, `${top}/alias`, repo],
+      'source that resolves to a name ending in a line break': [top, `${top}/new`, `${top}/alias`],
+    };
+    for (const [label, [cwd, out, source]] of Object.entries(cases)) {
+      const res = spawnSync('bash', [builder, '--tag', TAG, '--out-dir', out, '--source-repo', source], { cwd, encoding: 'utf8', env: gitEnv() });
+      assert.notEqual(res.status, 0, label);
+      assert.match(res.stderr, /^build-release: error: paths must not contain a newline or other control character: [ -~]+\n$/, label);
+      assert.equal(res.stdout, '', label);
+      assert.deepEqual(state(), before, label);
+    }
+  });
+
+  test('build-release.sh honours relative and absolute paths that contain spaces', () => {
+    const { repo } = createTaggedRepo(TAG);
+    const cwd = path.join(freshDir('spaces'), ' two  spaces ');
+    fs.mkdirSync(cwd);
+    fs.symlinkSync(repo, path.join(cwd, 'my source'));
+    const odd = path.join(freshDir('unused-cwd'), 'line\nbreak');
+    fs.mkdirSync(odd);
+    const builder = path.join(ROOT, 'adapters/build-release.sh');
+    for (const [from, out, source, dest] of [
+      [cwd, './rel out/', 'my source', path.join(cwd, 'rel out')],
+      // Absolute paths do not depend on the working directory, whatever it is called.
+      [odd, path.join(cwd, 'abs out'), repo, path.join(cwd, 'abs out')],
+    ]) {
+      const res = spawnSync('bash', [builder, '--tag', TAG, '--out-dir', out, '--source-repo', source], { cwd: from, encoding: 'utf8', env: gitEnv() });
+      assert.equal(res.status, 0, `${out}: ${res.stderr}`);
+      assertPair(dest);
+    }
+  });
+
   test('build-release.sh never leaves an installer beside another archive when it is killed', () => {
     const [first, second] = twoReleases();
     for (const asset of ASSETS) {

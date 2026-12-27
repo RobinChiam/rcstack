@@ -34,11 +34,18 @@ die() {
   exit 1
 }
 
+# One line of printable ASCII, whatever bytes the text holds.
+quoted() (
+  LC_ALL=C
+  printf '%q' "$1"
+)
+
 # ---------------------------------------------------------------------------- arguments
 TAG=""
 OUT_DIR=""
 GITHUB_REPO="$DEFAULT_GITHUB_REPO"
-SOURCE_REPO="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SOURCE_REPO="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P && printf .)"
+SOURCE_REPO=${SOURCE_REPO%$'\n.'} # the added dot keeps a line break at the end of the name
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --tag)
@@ -81,9 +88,13 @@ done
 [ -n "$OUT_DIR" ] || { usage >&2; die "--out-dir is required"; }
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tag must match vMAJOR.MINOR.PATCH (got: $TAG)"
 [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--repo must match owner/repo (got: $GITHUB_REPO)"
-case "$OUT_DIR$SOURCE_REPO" in
-  *$'\n'*) die "paths must not contain a newline" ;;
-esac
+
+# Path handling below is line based, so check a path before it, and again whenever a part is added to it.
+check_path() {
+  case "$1" in
+    *[[:cntrl:]]*) die "paths must not contain a newline or other control character: $(quoted "$1")" ;;
+  esac
+}
 
 absolute() {
   case "$1" in
@@ -106,21 +117,36 @@ normalize() {
   printf '%s\n' "${out:-/}"
 }
 
+physical_dir() {
+  local dir
+  dir="$(cd -P "$1" && pwd -P && printf .)" || return 1
+  dir=${dir%$'\n.'}
+  check_path "$dir"
+  printf '%s\n' "$dir"
+}
+
 physical() {
   local p="$1" rest="" base
   while [ ! -d "$p" ]; do
     rest="/$(basename "$p")$rest"
     p="$(dirname "$p")"
   done
-  base="$(cd -P "$p" && pwd -P)"
+  base="$(physical_dir "$p")" || return 1
   printf '%s%s\n' "${base%/}" "$rest"
 }
 
-SOURCE_REPO="$(normalize "$(absolute "$SOURCE_REPO")")"
-[ -d "$SOURCE_REPO" ] || die "source repository does not exist: $SOURCE_REPO"
-SOURCE_REPO="$(cd -P "$SOURCE_REPO" && pwd -P)"
+check_path "$SOURCE_REPO"
+check_path "$OUT_DIR"
+SOURCE_REPO="$(absolute "$SOURCE_REPO")"
+OUT_DIR="$(absolute "$OUT_DIR")"
+check_path "$SOURCE_REPO"
+check_path "$OUT_DIR"
 
-OUT_DIR="$(normalize "$(absolute "$OUT_DIR")")"
+SOURCE_REPO="$(normalize "$SOURCE_REPO")"
+[ -d "$SOURCE_REPO" ] || die "source repository does not exist: $SOURCE_REPO"
+SOURCE_REPO="$(physical_dir "$SOURCE_REPO")"
+
+OUT_DIR="$(normalize "$OUT_DIR")"
 [ "$OUT_DIR" != "/" ] || die "refusing to use / as --out-dir"
 OUT_PHYSICAL="$(physical "$OUT_DIR")"
 case "$OUT_PHYSICAL/" in
