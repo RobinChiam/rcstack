@@ -862,23 +862,32 @@ function markdownLines(text) {
   });
 }
 
+/** A list item or heading, which starts a new block wherever it stands in a quotation or a comment. */
+const BLOCK_START = /^(?:[-*+]|\d{1,9}[.)]|#{1,6})(?:[ \t]|$)/;
+
 /**
  * Adds to each line of markdownLines() the level-2 heading it completes, if any: `{ text, form, lines }`
  * with form "plain" ("## " at the start of the line), "indented" (up to three spaces, or inside a
  * list item) or "underlined" (a paragraph of `lines` lines above a row of "-"). Quoted headings are
- * not headings of the document.
+ * not headings of the document. `joins` tells that a reader sees the line as the continuation of the
+ * one before it, and `words` is the line without quotation marks. The lines of a comment join too:
+ * whoever reads the file itself reads them as text. Lines of code never do.
  */
 function outlineLines(text) {
   const items = []; // The columns where the content of each open list item starts, outermost first.
   let paragraph = null;
-  let quote = false;
+  let quote = false; // Whether the line above is quoted text, which this line can continue.
+  let comment = false; // Whether the line above is text in a comment.
   return markdownLines(text).map(({ line, kind }) => {
-    const plain = { line, kind, heading: null };
+    const plain = { line, kind, heading: null, joins: false, words: line };
     if (kind !== 'text' || line.trim() === '') {
+      const joins = kind === 'comment' && comment && line.trim() !== '' && !BLOCK_START.test(line.trim());
       paragraph = null;
       quote = false;
-      return plain;
+      comment = kind === 'comment' && line.trim() !== '' && !line.includes('-->');
+      return { ...plain, joins };
     }
+    comment = false;
     let rest = line.trim();
     let column = indentOf(line);
     const depth = items.filter((start) => start <= column).length;
@@ -887,7 +896,7 @@ function outlineLines(text) {
     if (paragraph === null) items.length = depth;
     if (column - (items[depth - 1] ?? 0) > 3) {
       paragraph?.push(rest);
-      return plain;
+      return { ...plain, joins: paragraph !== null || quote };
     }
     if (paragraph && inside && /^(?:-+|=+)$/.test(rest)) {
       const heading = { text: paragraph.join(' '), form: 'underlined', lines: paragraph.length };
@@ -897,6 +906,7 @@ function outlineLines(text) {
     if (/^([-*_])(?:[ \t]*\1){2,}$/.test(rest)) {
       items.length = depth;
       paragraph = null;
+      quote = false;
       return plain;
     }
     for (;;) {
@@ -905,21 +915,31 @@ function outlineLines(text) {
       if (!marker) break;
       if (paragraph) items.length = depth;
       paragraph = null;
+      quote = false;
       column += Math.max(marker[0].length, 2);
       items.push(column);
       rest = rest.slice(marker[0].length);
     }
     const heading = /^(#{1,6})(?:[ \t](.*))?$/.exec(rest);
-    if (heading || rest.startsWith('>')) {
+    if (rest.startsWith('>')) {
       if (paragraph) items.length = depth;
       paragraph = null;
-      quote = !heading;
-      if (heading?.[1] !== '##') return plain;
+      const words = rest.replace(/^(?:>[ \t]*)+/, '');
+      const joins = quote && words !== '' && !BLOCK_START.test(words);
+      quote = words !== '' && !/^#{1,6}[ \t]/.test(words);
+      return { ...plain, joins, words };
+    }
+    if (heading) {
+      if (paragraph) items.length = depth;
+      paragraph = null;
+      quote = false;
+      if (heading[1] !== '##') return plain;
       return { ...plain, heading: { text: heading[2] ?? '', form: line.startsWith('##') ? 'plain' : 'indented', lines: 0 } };
     }
+    const joins = paragraph !== null || quote;
     if (paragraph) paragraph.push(rest);
     else if (!quote && rest !== '') paragraph = [rest];
-    return plain;
+    return { ...plain, joins };
   });
 }
 
@@ -955,24 +975,52 @@ function plainLine(line) {
     .replace(/_+/g, (run, at, all) => (/[a-z0-9]/i.test(all[at - 1] ?? '') && /[a-z0-9]/i.test(all[at + run.length] ?? '') ? run : ''));
 }
 
-/** Concrete model names found in `text`: `[{ line, match }]`. */
+/**
+ * Concrete model names found in `text`: `[{ line, match }]`. A name may wrap across the lines of one
+ * paragraph; it is then reported once, at the line where it starts.
+ */
 export function findModelNames(text, extraNames = []) {
   const hits = [];
   const extras = extraNames
     .filter((n) => typeof n === 'string' && n.trim() !== '')
-    .map((name) => ({ name, matchers: nameMatchers(name) }));
-  text.split('\n').forEach((line, i) => {
+    .map((name) => ({ label: `bound in profiles/ as "${name}"`, matchers: nameMatchers(name) }));
+  const names = [...MODEL_NAME_PATTERNS.map(({ re, label }) => ({ label, matchers: [re] })), ...extras];
+  const seen = new Set();
+  const hit = (line, found, label) => {
+    if (seen.has(`${line} ${label}`)) return;
+    seen.add(`${line} ${label}`);
+    hits.push({ line, match: `${found.split('\n').map((part) => part.trim()).join(' ')} (${label})` });
+  };
+  const lines = outlineLines(text);
+  lines.forEach(({ line }, i) => {
     const plain = plainLine(line);
-    for (const { re, label } of MODEL_NAME_PATTERNS) {
-      const m = re.exec(line) ?? re.exec(plain);
-      if (m) hits.push({ line: i + 1, match: `${m[0].trim()} (${label})` });
-    }
-    for (const { name, matchers } of extras) {
+    for (const { label, matchers } of names) {
       const m = matchers.map((re) => re.exec(line) ?? re.exec(plain)).find(Boolean);
-      if (m) hits.push({ line: i + 1, match: `${m[0].trim()} (bound in profiles/ as "${name}")` });
+      if (m) hit(i + 1, m[0], label);
     }
   });
-  return hits;
+  const everywhere = names.map(({ label, matchers }) => ({ label, matchers: matchers.map((re) => new RegExp(re.source, 'gi')) }));
+  for (let from = 0, to; from < lines.length; from = to) {
+    to = from + 1;
+    while (to < lines.length && lines[to].joins) to += 1;
+    if (to === from + 1) continue;
+    const words = lines.slice(from, to).map((l) => l.words);
+    for (const paragraph of [words.join('\n'), words.map(plainLine).join('\n')]) {
+      for (const { label, matchers } of everywhere) {
+        for (const re of matchers) {
+          let line = from + 1;
+          let counted = 0;
+          for (const m of paragraph.matchAll(re)) {
+            if (!m[0].includes('\n')) continue;
+            line += paragraph.slice(counted, m.index).split('\n').length - 1;
+            counted = m.index;
+            hit(line, m[0], label);
+          }
+        }
+      }
+    }
+  }
+  return hits.sort((a, b) => a.line - b.line);
 }
 
 /**

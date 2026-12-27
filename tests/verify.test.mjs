@@ -405,6 +405,32 @@ describe('model-name detection', () => {
     ];
     for (const text of lines) assert.deepEqual(findModelNames(text, ['Nova Nine 3.1']), [], text);
   });
+  test('flags a model name that wraps across the lines of one paragraph, at the line where it starts', () => {
+    const bound = ['Nova Prime Nine 3.1', 'Zeta 9'];
+    const wrapped = [
+      'use Gemini\n4 here', 'use Gemini 4\nCarbon', 'the Claude\n  Opus reviewer', 'claude-\nopus', '**Claude\nOpus**', '`gpt`\n`6.2`', 'GPT\r\n6.2', 'use Nova\nPrime\nNine now', 'use Zeta\n9 now', 'claude\u2011\nopus',
+      '- use Gemini\n  4 here', '- use Gemini\n4 here', '2. use Gemini\n   4 here', '1. one\n\n       use Gemini\n       4 here'.replaceAll('       ', '   '), '> use Gemini\n> 4 here', '> use Gemini\n4 here', '> > use Gemini\n> > 4 here',
+      'use Gemini\n4. It is new', 'use Gemini\n    4 here', 'Gemini\n4\n---', '<!-- use Gemini\n4 here -->', '<!--\nuse Claude\nOpus\n-->',
+    ];
+    for (const text of wrapped) {
+      const at = text.split('\n').findIndex((l) => /gemini|claude|gpt|nova|zeta/i.test(l)) + 1;
+      const lines = findModelNames(`first\n\n${text}\n\nlast`, bound).map((h) => h.line);
+      assert.ok(lines.length > 0, `missed ${JSON.stringify(text)}`);
+      assert.deepEqual([...new Set(lines)], [at + 2], JSON.stringify(text));
+    }
+    assert.deepEqual(findModelNames('use Zeta\n9 now', bound), [{ line: 1, match: 'Zeta 9 (bound in profiles/ as "Zeta 9")' }]);
+    // One wrapped spelling is one finding, and a name that is whole on its line is not reported again.
+    assert.equal(findModelNames('use **Claude**\nOpus here').length, 1);
+    assert.equal(findModelNames('use Gemini 4\n5 times').length, 1);
+  });
+  test('words of separate blocks are never joined into a model name', () => {
+    const separate = [
+      'use Gemini\n\n4 files', '- Gemini\n- 4 files', '1. Gemini\n2. Zeta\n9. Last', '# Gemini\n4 files', 'Gemini\n# 4', 'Claude\n---\nOpus magnum', 'Claude\n***\nOpus magnum', '```\nclaude\nopus\n```', 'claude\n```\nopus\n```',
+      '    claude\n    opus', '> Claude\n\nOpus magnum', 'Claude\n> Opus magnum', '> Claude\n>\n> Opus magnum', '> - Claude\n> - Opus magnum', '| Claude |\n| Opus magnum |', '<!-- Claude -->\nOpus magnum', '<!--\n- Claude\n- Opus magnum\n-->',
+      'the supernova\n9 times', 'Gemini,\n4 files', 'claude\ncode and `primary_builder`',
+    ];
+    for (const text of separate) assert.deepEqual(findModelNames(text, ['Nova 9', 'Zeta 9']), [], JSON.stringify(text));
+  });
   test('does not flag ordinary words that merely contain a family name', () => {
     assert.deepEqual(findModelNames('~/.gemini/profile, gemini-profile, a prosol solution, opus magnum, fable, haiku, the o2 sensor'), []);
     assert.deepEqual(findModelNames('Help the learner grok the architecture; they grokked it.'), []);
@@ -423,6 +449,8 @@ describe('model-name detection', () => {
         '2026-12-21 2026-12-22 2026-12-23 2026-12-24 2026-12-25', '10.20.30.40 10.20.30.41 10.20.30.42 10.20.30.43', '18446744073709551615-202612262359'];
       for (const word of ['claude', 'gpt', 'gemini', '**claude**', 'nova']) {
         for (const run of runs) findModelNames(word + '-' + run + ' ended', [...names, 'Nova Prime Nine 3.1']);
+        findModelNames(word + ' '.repeat(100000) + 'opus 4', names);
+        for (const run of ['\\n1', '\\n- _.', '\\n' + word, '\\n    1-_']) findModelNames(word + run.repeat(20000) + ' ended', [...names, 'Nova Prime Nine 3.1']);
       }
       console.log('done');`;
     const res = spawnChild(process.execPath, ['--input-type=module', '-e', child], { encoding: 'utf8', timeout: 60000 });
@@ -711,6 +739,16 @@ describe('repository validation', () => {
     expectFailure((root) => edit(root, 'contracts/spec.md', (t) => `${t}\nBuilt by **Gemini** 4 and gpt\u20116.2.\n`), /contracts\/spec\.md line \d+: hardcoded model name/, 2);
   });
 
+  test('wrapping a bound model name does not hide it in a rule, a skill or a playbook', () => {
+    for (const rel of ['rules/study.md', 'skills/rc-router/SKILL.md', PLAYBOOK]) {
+      const root = copyRepo();
+      const line = fs.readFileSync(path.join(root, rel), 'utf8').split('\n').length + 1;
+      edit(root, rel, (t) => `${t}\nPrefer Gemini 4\nNeon for this.\n`);
+      assert.match(failures(root, 2), new RegExp(`line ${line}: hardcoded model name "Gemini 4 Neon \\(bound in profiles/ as "Gemini 4 Neon"\\)"`), rel);
+      edit(root, rel, (t) => t.replace('Prefer Gemini 4\nNeon', 'Prefer Gemini\n\n4 Neon'));
+      assert.equal(failures(root, 2), '', rel);
+    }
+  });
   test('fails when the ROUTER-ONLY rule is missing', () => {
     expectFailure((root) => edit(root, PLAYBOOK, (t) => t.replace(`> ${ROUTER_ONLY_RULE}\n`, '')), /missing the verbatim ROUTER-ONLY: rule/, 2);
   });
