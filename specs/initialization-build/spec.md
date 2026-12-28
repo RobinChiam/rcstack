@@ -208,9 +208,10 @@ invokes_scripts:
    TRIAGE -> RESEARCHING -> PLANNING -> EXECUTING <-> VERIFYING -> AUDITING -> AWAITING_REVIEW -> SHIPPED
                                              ^                       |
                                              +------ (Blocker) ------+
-   (Any phase <-> BLOCKED; suspended in AWAITING_REVIEW, BLOCKED may also go to EXECUTING, DEC-111)
+   (Any phase except SHIPPED <-> BLOCKED; suspended in AWAITING_REVIEW, BLOCKED may also go to EXECUTING)
    ```
    - **Single-Writer Enforcement (Capability Hiding):** Never pass `~/.rcstack/runtime/state/...` paths into `delegate_task` briefs. Subagents return Work Receipts only; only the main thread invokes `scripts/rc-state.mjs`.
+   - **Suspension (DEC-111):** `BLOCKED` returns only to the phase it left; a task suspended from `AWAITING_REVIEW` may instead return to `EXECUTING`.
    - **Receipt Admission:** Every Tier 2–3 subagent Work Receipt MUST pass `scripts/rc-receipt.mjs` before admission into state or the Review Map.
    - **Assurance Shipping Invariant:** Target `Achieved Assurance >= Required Assurance(Risk Tier)`. If a repo lacks checks to reach the floor, NEVER fake confidence — surface an explicit **`ASSURANCE GAP`** banner on the Review Map and log it to telemetry.
 

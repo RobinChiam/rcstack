@@ -281,7 +281,7 @@ Installed paths: contracts are `~/.rcstack/dist/contracts/*`, scripts are
    TRIAGE -> RESEARCHING -> PLANNING -> EXECUTING <-> VERIFYING -> AUDITING -> AWAITING_REVIEW -> SHIPPED
                                              ^                       |
                                              +------ (Blocker) ------+
-   (Any phase <-> BLOCKED)
+   (Any phase except SHIPPED <-> BLOCKED; suspended in AWAITING_REVIEW, BLOCKED may also go to EXECUTING)
    ```
 
    - **Open:** `rc-state.mjs init --repo <repo> --profile <profile> --playbook <playbook>
