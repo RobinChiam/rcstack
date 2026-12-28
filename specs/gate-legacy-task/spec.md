@@ -17,7 +17,8 @@ old task may hold open findings. The message gave the exact command to inspect t
 The `LEGACY_STATE` message adds a complete `close --expected-rev <rev>` command with the revision of the
 committed record, and names `--abandon` for an unfinished task without printing it as part of the command.
 When a receipt meets the floor, the gate asks `rc-state.mjs reconcile` about the selected runtime. It fails with
-that message for `LEGACY_STATE`, and for a runtime that exists but cannot be read.
+that script's message whenever it does not answer, for whatever reason: `LEGACY_STATE`, a path or runtime it
+refuses, a record it cannot attribute, an unforeseen error or a killed child. `DETACHED_HEAD` is the one exception.
 
 ## Non-Overlapping File Slices
 
@@ -35,6 +36,7 @@ that message for `LEGACY_STATE`, and for a runtime that exists but cannot be rea
 ## Acceptance Criteria
 
 - [ ] With an old task on the branch, the gate exits nonzero in every mode and names the record.
+- [ ] No refusal or crash of `rc-state.mjs` other than `DETACHED_HEAD` lets a receipt pass.
 - [ ] The printed close command works as copied, and the gate is free again afterwards.
 - [ ] No mode and no `status` output calls the branch idle or without a task.
 

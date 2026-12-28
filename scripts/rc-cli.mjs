@@ -744,6 +744,12 @@ function exactPath(message) {
   return message.replace(/\\(\\|u[0-9a-f]{4})/g, (_, code) => (code === '\\' ? code : String.fromCharCode(parseInt(code.slice(1), 16))));
 }
 
+// Why a reconcile failed, without the line break that ends the child's output.
+function stateError(res) {
+  const text = (res.stderr || res.stdout || '').replace(/\n$/, '');
+  return text === '' ? `rc-state did not finish: ${res.error?.message ?? res.signal ?? `exit status ${res.status}`}` : exactPath(text);
+}
+
 function cmdGate(argv) {
   let opts;
   try {
@@ -814,11 +820,12 @@ function cmdGate(argv) {
       let metFloor = admitted && !stale && (ASSURANCE_RANK[parsed.assurance] ?? -1) >= ASSURANCE_RANK[floor];
       if (metFloor) {
         // The receipt decides here, not the task state, except that a task filed under the old
-        // name-only layout is never passed over. A runtime that cannot be read may hold one (DEC-244).
+        // name-only layout is never passed over. Whatever keeps rc-state from answering may hide one,
+        // so only a detached HEAD, which has no branch and so no task, is no obstacle (DEC-244).
         const task = runReconcile(repoDir, runtimeDir);
-        if (task.status === null || /^rc-state: (?:LEGACY_STATE|RUNTIME_NOT_A_REPO|RUNTIME_DETACHED|GIT_FAILED): /m.test(task.stderr)) {
+        if (task.status !== 0 && task.status !== 2 && !/^rc-state: DETACHED_HEAD: /m.test(task.stderr ?? '')) {
           metFloor = false;
-          parsed.reasons = [(task.stderr || `rc-state reconcile did not finish: ${task.error?.message ?? task.signal}`).trimEnd()];
+          parsed.reasons = [stateError(task)];
         }
       }
       const out = {

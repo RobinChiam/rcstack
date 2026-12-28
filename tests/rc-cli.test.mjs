@@ -1853,6 +1853,65 @@ test('gate and status never pass or call idle a branch whose task is filed under
   assert.match(unreadable.stdout, /RUNTIME_NOT_A_REPO/);
 });
 
+test('a receipt passes only when task state could be asked, whatever kept it from answering', () => {
+  const f = gateFixture();
+  const { base, receipt, proof } = gateEvidence(f);
+  const args = ['--receipt', receipt, ...proof, '--min-assurance', 'A2'];
+  const passes = (label) => assert.equal(f.gate(args).exit, 0, label);
+  const refused = (result, code, label = code) => {
+    assert.equal(result.exit, 1, `${label}: ${JSON.stringify(result.data)}`);
+    assert.equal(result.data.status, 'FAIL', label);
+    assert.match(result.data.reasons.join(' '), code, label);
+  };
+  passes('control: idle');
+  refused(f.gate([...args, '--rcstack-home', path.join(f.repo, '.git/rc')]), /RUNTIME_IN_REPO/);
+  // Failures nobody listed: an exception, a crash without a message and a killed child.
+  for (const [what, code] of [
+    ["require('node:child_process').spawnSync = () => { throw new Error('unforeseen'); }; require('node:module').syncBuiltinESMExports();", /UNEXPECTED: .*unforeseen/],
+    ['process.exit(7);', /rc-state did not finish: exit status 7/],
+    ["process.kill(process.pid, 'SIGKILL');", /rc-state did not finish: SIGKILL/],
+  ]) {
+    fs.writeFileSync(path.join(f.cwd, 'fault.cjs'), `if (process.argv[2] === 'reconcile') { ${what} }`);
+    refused(f.gate(args, { NODE_OPTIONS: '--require ./fault.cjs' }), code);
+  }
+
+  const start = ['init', '--profile', 'rcstack-engineering', '--playbook', 'feature-build', '--tier', '2', '--base-sha', base, '--goal', 'g'];
+  f.state(...start);
+  passes('an open task of the repository does not decide');
+  const shadow = (...argv) => {
+    const res = spawnSync('git', ['-C', f.runtime, ...argv], { encoding: 'utf8', env: gitEnv() });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  const record = shadow('ls-files');
+  // A record of another branch in this one's place, then a damaged one: neither shows whose task it is.
+  shadow('mv', record, record.replace(/fixture\.md$/, 'other.md'));
+  shadow('commit', '-qm', 'moved');
+  f.git('checkout', '-qb', 'other');
+  refused(f.gate(args), /SLUG_COLLISION/);
+  fs.writeFileSync(path.join(f.runtime, shadow('ls-files')), 'damaged\n');
+  shadow('commit', '-qam', 'damaged');
+  refused(f.gate(args), /CORRUPT_STATE/);
+  // Without a branch there is no task to ask about, damaged or not.
+  f.git('checkout', '-q', '--detach');
+  passes('detached');
+
+  // A legacy task behind a path that rc-state cannot use: refused, and the path is exact in JSON and escaped once in plain.
+  const g = gateFixture();
+  const evidence = gateEvidence(g);
+  g.state(...start.map((arg) => (arg === base ? evidence.base : arg)), '--repo-name', 'widgets');
+  const odd = path.join(freshDir('odd'), 'tab\tdir');
+  fs.mkdirSync(odd);
+  const repo = path.join(odd, 'widgets');
+  fs.renameSync(g.repo, repo);
+  const gate = (...extra) => runCli(process.execPath, g.home, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', repo, '--receipt', evidence.receipt, ...evidence.proof, ...extra]);
+  const [plain, json] = [gate(), gate('--json')];
+  refused({ exit: json.status, data: JSON.parse(json.stdout) }, /UNSUPPORTED_PATH/);
+  assert.ok(JSON.parse(json.stdout).reasons[0].endsWith(`: ${repo}`), json.stdout);
+  assert.equal(plain.status, 1);
+  assert.ok(plain.stdout.endsWith(`: ${repo.replace('\t', '\\u0009')}\n`), plain.stdout);
+});
+
 test('gate ignores inherited git locations and replace refs, so a decoy never vouches for the target', () => {
   const f = gateFixture();
   const { base, head, receipt, proof } = gateEvidence(f);
