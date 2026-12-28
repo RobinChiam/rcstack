@@ -2236,6 +2236,46 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Rejected Alternative:** Letting the human waive an open `Blocker`, which `rc-state.mjs` refuses and the deterministic enforcement spec forbids. Describing cross-family review as a computed check, which does not exist. Repeating the escalation and admission mechanics in the playbooks, which went stale before (DEC-101).
 - **Guardrail:** `rc-state.mjs` refuses `AWAITING_REVIEW` with an open `Blocker` and refuses a playbook tier or assurance floor below the minimum. The rest is instruction text that no script enforces: nothing compares a task's paths with `tier3_path_patterns`, forces the pause after an escalation, or checks a vendor, and `verify.mjs --profile` accepts a profile with patterns removed. A change to these sentences needs a new decision entry and an independent review.
 
+## DEC-241 — Task state and the CLI gate use the receipt gate's clean-tree check
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` and `rcstack gate` no longer judge a work tree by `git status` alone. They call `workTreeErrors`, which `scripts/rc-receipt.mjs` exports and which returns the reasons its own gate would give, so the definition of DEC-150 is the only one. It judges the whole work tree and nothing about commits, so a HEAD that moves meanwhile is not taken for an uncommitted change. An edit hidden by an assume-unchanged or skip-worktree mark is `DIRTY_TREE` drift in `reconcile`, fails the gate in both modes, and stops the moves to `AWAITING_REVIEW` and `SHIPPED`. A comparison that cannot run counts as a change. Status calls no longer ask a configured file-system monitor. Unmodified marked files and sparse checkouts pass.
+- **Rejected Alternative:** Copying the search for hidden edits into the callers, which gives three definitions that can drift apart. Asking the commit-range check about an empty range and filtering its messages, which mixes in reasons about commits. Refusing every index mark, which refuses every sparse checkout.
+- **Guardrail:** `tests/rc-receipt.test.mjs` compares the export with the gate's reasons for clean, edited, staged, untracked, marked and monitored trees. `tests/rc-state.test.mjs` and `tests/rc-cli.test.mjs` edit files under both marks and behind a monitor, hide an edit after the receipt was admitted, move HEAD during the check, remove the temporary directory, and pass unmodified marked files, a linked worktree and cone, pattern and sparse-index checkouts.
+
+## DEC-242 — The CLI hands paths on as supplied and every tool refuses ambiguous runtimes
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack gate` passes `--repo` to the state and receipt scripts exactly as supplied. The checkout git opens is therefore the one judged (DEC-126, DEC-137), not a sibling that the collapsed text names. The gate runs no git of its own: `headCommit`, exported by `scripts/rc-receipt.mjs`, names the checked-out commit without inherited git locations, replace refs or grafts (DEC-130, DEC-151). A runtime location whose `..` leads to another place than the text says is refused by one function, `selectedPath` of `scripts/rc-log.mjs` (DEC-235). `route`, `who-reviews`, `stats` and `gate` apply it to `--runtime-dir`, `--rcstack-home`, `RCSTACK_HOME` or the home directory, whichever is in use. `scripts/rc-state.mjs` applies it to its runtime directory and stops with `AMBIGUOUS_PATH`; until now it used the text. The runtime path reaches that script in its supplied form from every source, so an unsupported component is refused even when a later `..` cancels it (DEC-115).
+- **Rejected Alternative:** Resolving both paths in the CLI, which adds another path rule beside the protected scripts. Copying the path rule or the list of git variables into each script, where the copies drift apart. Reading an ambiguous runtime by its text, which writes to or reports on an installation the operator may not have meant.
+- **Guardrail:** `tests/rc-cli.test.mjs` places two checkouts and two installations so that the supplied and the collapsed path differ, dirties each checkout in turn in every gate mode, and names a decoy checkout through each git location variable, a pair and all together. `tests/rc-state.test.mjs` runs the five state commands, the gate, the statistics and the logger on the same ambiguous paths. `tests/rc-receipt.test.mjs` and `tests/rc-log.test.mjs` compare both exports with the verdicts of their own scripts.
+
+## DEC-243 — Callers of the receipt gate pass bytes, not decoded text
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack gate --receipt -` gives its standard input directly to `scripts/rc-receipt.mjs`, which reads it to the end and applies its own size limit (DEC-149). `scripts/rc-state.mjs --admit-receipt` keeps the receipt as bytes, from a file and from standard input, and stops reading either one as soon as it is over `MAX_RECEIPT_BYTES`, the limit of the receipt script (4 MiB). Endless input is refused there instead of filling memory. The check of DEC-147 therefore sees every invalid byte, and a receipt that holds one is refused before any state is written. The gate no longer makes a private temporary copy of standard input.
+- **Rejected Alternative:** Checking the encoding in each caller, which repeats the rule. Copying the bytes to a private file first, which was needed only while the receipt script could not wait for a slow producer.
+- **Guardrail:** `tests/rc-cli.test.mjs` and `tests/rc-state.test.mjs` place four kinds of invalid sequence in `verify_cmd` on both input channels, admit accented text and a written replacement character, and send endless, closed, slow and large input. The state test serves input without end and fails on any read past the limit, and admits a receipt of exactly the limit.
+
+## DEC-244 — A task in the old layout stops the gate in every mode
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `rcstack gate --receipt` no longer passes on a branch whose task is recorded by name only. When the receipt meets the floor, the gate also asks `scripts/rc-state.mjs reconcile` about the selected runtime. It fails with that script's message on `LEGACY_STATE` (DEC-107) and on every other failure, listed or not, because whatever keeps task state from answering may hide such a task. One refusal is no obstacle: `DETACHED_HEAD`. Tasks belong to branches, so without a branch there is none to miss, and CI commonly checks out a commit. `SLUG_COLLISION` and `CORRUPT_STATE` do fail: in both the record found cannot be shown to belong to this branch, and the search for an old record was never made. A task that task state can read does not decide in receipt mode, whatever its phase or findings. The `LEGACY_STATE` message now also prints the complete command that closes the task, with its revision. `--abandon` is named beside the command, never inside it.
+- **Rejected Alternative:** Listing the failures that stop a receipt, which passes on every one nobody thought of. Giving the gate its own `--repo-name`, which would let a caller pass on a task of another repository. Letting any task decide in receipt mode, which changes what that mode proves. Printing a command that abandons unfinished work.
+- **Guardrail:** `tests/rc-cli.test.mjs` runs every gate mode and `status` on a branch whose old task would otherwise pass, runs the printed command, and covers another branch, a detached HEAD, the repository's own task, a damaged runtime, a runtime inside the target, a path that task state refuses, a misplaced and a damaged record, an exception, a silent crash and a killed child. `tests/rc-state.test.mjs` runs the command for an unfinished task and shows a record without a readable revision.
+
+## DEC-245 — An unsupported path is printed escaped everywhere
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-state.mjs` prints `UNSUPPORTED_PATH` through the same escaping helper as every other human-readable line, on a terminal and elsewhere. This ends the one exception of DEC-121. Ordinary paths print as before. `rcstack gate` undoes the reversible escape for this message alone, so its JSON still names the exact path and its plain line shows it escaped once. The gate removes the line break that ends the output of a child before it undoes the escape, and prints its own messages to their last character, so a carriage return or line feed at the end of a path is never lost.
+- **Rejected Alternative:** Keeping the raw form for pipes and files, where a path could forge a line in a log. Leaving the escaped form in the gate's JSON, which no longer names the path as it is and doubles every backslash in the plain line.
+- **Guardrail:** `tests/rc-state.test.mjs` compares the whole message for a repository and a runtime path that hold a line break, a terminal sequence, separators and a literal escape, in the state script, the plain gate and the JSON gate, and checks that ordinary characters stay unchanged. Paths that end in a carriage return, a line feed and both are compared in the plain and the JSON gate.
+
 ## DEC-250 — Protected directories are Tier 3 at any depth
 
 - **Date:** 2026-12-27

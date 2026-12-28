@@ -45,6 +45,10 @@
 - `rcstack log` refuses any builder, reviewer or audit-count name the receipt gate would refuse, never echoes an opaque identifier in an error, and accepts at most 32 participants per row. Stored rows stay readable by `rcstack stats`, except that a row over the bound is counted as malformed (DEC-251, DEC-252).
 - The installer creates a new runtime directory and its shadow repository private to the user; an existing runtime keeps its mode (DEC-253).
 - The router names both phases a task suspended during review may return to (DEC-254), and the system specification, decision order, feature-spec status lines and README are brought in line with the scripts.
+- `rcstack gate` no longer runs git with inherited git location variables, which could make it pass a receipt for a commit it had not checked. It reads the commit under test through the receipt gate, hands `--repo` and runtime paths on as supplied, and passes receipt bytes on undecoded, so an invalid byte is refused (DEC-242, DEC-243).
+- The state gate, `reconcile` and the review and shipping checks refuse an edit hidden by an index mark or a file-system monitor, using the receipt gate's clean-tree check (DEC-241).
+- `gate --receipt` fails when the branch has a task in the old state layout, naming the record and the command that closes it, and fails on any task-state error except a detached HEAD. A damaged task record therefore blocks the receipt gate until it is abandoned (DEC-244).
+- `rc-state.mjs` refuses a runtime path that could mean two locations with `AMBIGUOUS_PATH`, stops reading a receipt at the 4 MiB limit, and prints an unsupported path escaped (DEC-242, DEC-243, DEC-245).
 
 - Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
 - Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
