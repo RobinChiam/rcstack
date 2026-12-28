@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureRuntime, main, parseState, renderState, slugify, stateRelPath, StateError, PHASES, TRANSITIONS } from '../scripts/rc-state.mjs';
 import { sameModel } from '../scripts/verify.mjs';
-import { contributorConflict } from '../scripts/rc-receipt.mjs';
+import { contributorConflict, MAX_RECEIPT_BYTES } from '../scripts/rc-receipt.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-state.mjs');
 const CLI_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-cli.mjs');
@@ -1338,6 +1338,49 @@ describe('transition', () => {
       rev += 1;
       assert.match(ok(f, 'show', '--json').receipts.at(-1), /verify: caf\u00e9 \ufffd \(exit 0\)/);
     }
+  });
+
+  test('a receipt is read only up to the size limit of the gate, from a file and from stdin', () => {
+    const f = fixture();
+    const rev = toExecuting(f);
+    const head = commitFile(f.repo, 'src/export.js', 'export const x = 1;\n', 'slice');
+    const file = writeReceipt(f, f.base, head, ['src/export.js']);
+    const text = fs.readFileSync(file, 'utf8');
+    // Input without end on the receipt's descriptor: a read past the limit throws instead of running on.
+    const preload = path.join(path.dirname(f.repo), 'endless.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const { openSync, readSync, readFileSync } = fs;
+      let fd = process.env.ENDLESS === '-' ? 0 : null;
+      let served = 0;
+      fs.openSync = (p, ...rest) => { const opened = openSync(p, ...rest); if (p === process.env.ENDLESS) fd = opened; else if (opened === fd) fd = null; return opened; };
+      fs.readSync = (from, buffer, ...rest) => {
+        if (from !== fd) return readSync(from, buffer, ...rest);
+        if (served > ${MAX_RECEIPT_BYTES}) throw new Error('read past the limit');
+        buffer.fill(0x61);
+        served += buffer.length;
+        return buffer.length;
+      };
+      fs.readFileSync = (p, ...rest) => { if (p === process.env.ENDLESS) throw new Error('read without a limit'); return readFileSync(p, ...rest); };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    for (const source of ['-', file]) {
+      const res = spawnSync(process.execPath, ['--require', preload, SCRIPT, 'transition', '--repo', f.repo, '--runtime-dir', f.runtime, '--expected-rev', String(rev), '--admit-receipt', source],
+        { encoding: 'utf8', env: { ...ENV, ENDLESS: source }, input: '', timeout: 60000 });
+      assert.equal(res.status, 1, res.stdout);
+      assert.match(res.stderr, new RegExp(`^rc-state: RECEIPT_REJECTED: [^]*receipt exceeds maximum size of ${MAX_RECEIPT_BYTES} bytes`), source);
+    }
+    // Exactly the limit is still read whole, on both inputs; one byte more is refused.
+    const exact = path.join(path.dirname(f.repo), 'exact.json');
+    fs.writeFileSync(exact, text.padEnd(MAX_RECEIPT_BYTES));
+    assert.equal(run(f, 'transition', '--expected-rev', String(rev), '--admit-receipt', exact).status, 0);
+    assert.equal(admitFrom(f, 'cat "$1"', exact, rev + 1).status, 0);
+    fs.appendFileSync(exact, ' ');
+    for (const res of [run(f, 'transition', '--expected-rev', String(rev + 2), '--admit-receipt', exact), admitFrom(f, 'cat "$1"', exact, rev + 2)]) {
+      assert.match(res.stderr, /receipt exceeds maximum size/);
+    }
+    assert.equal(ok(f, 'show', '--json').rev, rev + 2);
+    assert.match(run(f, 'transition', '--expected-rev', String(rev + 2), '--admit-receipt', f.repo).stderr, /USAGE: cannot read receipt: EISDIR/);
   });
 
   test('a verification command or slice name of any length is admitted here as at the receipt gate, and shortened visibly', () => {

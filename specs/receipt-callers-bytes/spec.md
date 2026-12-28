@@ -16,7 +16,8 @@ an invalid byte into a replacement character, so the gate admitted a verificatio
 
 `rcstack gate --receipt -` gives its own standard input to the receipt script, which waits for a slow producer
 and stops at its size limit. The private copy that worked around the old single read is gone.
-`rc-state.mjs` keeps the receipt as a `Buffer` from the read to `evaluateReceipt`.
+`rc-state.mjs` keeps the receipt as a `Buffer` from the read to `evaluateReceipt`. It stops reading a file or
+standard input once it holds more than `MAX_RECEIPT_BYTES`, the exported limit of the receipt script.
 
 ## Non-Overlapping File Slices
 
@@ -28,7 +29,7 @@ and stops at its size limit. The private copy that worked around the old single 
 
 - An invalid byte in any field → refused with `receipt is not valid UTF-8`, and no state is written.
 - The producer is slow, or writes more than a pipe holds → the whole receipt is read.
-- The input never ends → the gate refuses it at the size limit.
+- The input never ends → the gate and state admission refuse it at the size limit, in bounded memory.
 
 ## Acceptance Criteria
 

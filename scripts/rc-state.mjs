@@ -42,7 +42,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
 import { selectedPath } from './rc-log.mjs';
-import { evaluateReceipt, workTreeErrors, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
+import { evaluateReceipt, workTreeErrors, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, MAX_RECEIPT_BYTES, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
   'TRIAGE',
@@ -972,25 +972,34 @@ function sleep(ms) {
 }
 
 /**
- * Read all of stdin, as bytes. Importing node:process leaves a piped descriptor 0 non-blocking, so a single
- * readFileSync(0) fails with EAGAIN whenever the producer is behind; wait for it instead.
+ * Read a receipt file, or stdin for "-", as bytes, and stop once it is over the maximum size, which the gate
+ * then refuses. Importing node:process leaves a piped descriptor 0 non-blocking, so a single readFileSync(0)
+ * fails with EAGAIN whenever the producer is behind; wait for it instead.
  */
-function readStdin() {
+function readReceipt(source) {
+  const fd = source === '-' ? 0 : fs.openSync(source, 'r');
   const chunk = Buffer.alloc(64 * 1024);
   const chunks = [];
-  for (;;) {
-    let size = 0;
-    try {
-      size = fs.readSync(0, chunk, 0, chunk.length, null);
-    } catch (err) {
-      if (err.code === 'EAGAIN' || err.code === 'EINTR') {
-        sleep(20);
-        continue;
+  let total = 0;
+  try {
+    while (total <= MAX_RECEIPT_BYTES) {
+      let size = 0;
+      try {
+        size = fs.readSync(fd, chunk, 0, chunk.length, null);
+      } catch (err) {
+        if (err.code === 'EAGAIN' || err.code === 'EINTR') {
+          sleep(20);
+          continue;
+        }
+        if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
       }
-      if (err.code !== 'EOF') throw err; // Windows reports a closed pipe as EOF.
+      if (size === 0) break;
+      chunks.push(Buffer.from(chunk.subarray(0, size)));
+      total += size;
     }
-    if (size === 0) return Buffer.concat(chunks);
-    chunks.push(Buffer.from(chunk.subarray(0, size)));
+    return Buffer.concat(chunks);
+  } finally {
+    if (fd !== 0) fs.closeSync(fd);
   }
 }
 
@@ -1601,7 +1610,7 @@ function cmdTransition(flags) {
   let allowedPaths = null;
   if (flags['--admit-receipt'] !== undefined) {
     try {
-      receiptText = flags['--admit-receipt'] === '-' ? readStdin() : fs.readFileSync(flags['--admit-receipt']);
+      receiptText = readReceipt(flags['--admit-receipt']);
     } catch (err) {
       fail('USAGE', `cannot read receipt: ${err.message}`);
     }
