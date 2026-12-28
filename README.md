@@ -198,6 +198,11 @@ providing a zero-token deterministic control plane over `~/.rcstack/`:
 | `rcstack update [--check\|--dry-run\|--force]` | Check or install the latest verified GitHub Release and sync shipped profiles |
 | `rcstack version` | Print installed version, source, and commit |
 
+A runtime path whose `..` follows a link or a missing directory to another place is refused as ambiguous
+(`AMBIGUOUS_PATH` in `rcstack state`); pass the direct path. `rcstack gate --receipt` also fails when
+the branch's task record is damaged or in the old layout, until that task is closed. The message names
+the way out.
+
 ## Skills
 
 | Skill | Job |
@@ -378,6 +383,10 @@ on record for the result. A task can require stronger evidence than its usual fl
 | **T1** | Below the usual floor. The shipped **Socratic session** explicitly uses T1/A0. | **Meets the usual floor.** Mechanical checks passed. | Above the usual floor if the stronger evidence was actually collected and admitted. | Above the usual floor if the hardened evidence and audit were collected and admitted. |
 | **T2** | Gap. Mechanical verification is missing for the current result. | Gap. Mechanical checks passed, but the behavioral tests or qualifying audit are still missing. | **Meets the usual floor.** Tests and independent audit support the change. | Exceeds the usual floor. A task can also explicitly require A3. |
 | **T3** | Gap. Mechanical verification is missing for the current result. | Gap. Mechanical checks alone leave both behavioral and hardened assurance unmet. | Gap. Behavioral assurance is established, but hardened evidence or the stricter audit is still missing. | **Meets the required floor.** The hardened checks and cross-family audit support the change. |
+
+The shipped profile treats `auth/`, `sandbox/` and `infra/` directories as T3 at any depth. Its path
+patterns are case-sensitive. An existing machine-local profile receives new patterns only through
+`rcstack update` or an install with `--sync-shipped-profiles`.
 
 ### How assurance is calculated
 
