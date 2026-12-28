@@ -49,6 +49,7 @@
 - The state gate, `reconcile` and the review and shipping checks refuse an edit hidden by an index mark or a file-system monitor, using the receipt gate's clean-tree check (DEC-241).
 - `gate --receipt` fails when the branch has a task in the old state layout, naming the record and the command that closes it, and fails on any task-state error except a detached HEAD. A damaged task record therefore blocks the receipt gate until it is abandoned (DEC-244).
 - `rc-state.mjs` refuses a runtime path that could mean two locations with `AMBIGUOUS_PATH`, stops reading a receipt at the 4 MiB limit, and prints an unsupported path escaped (DEC-242, DEC-243, DEC-245).
+- Known inconsistency: `rcstack version`, `profile`, `rollback` and `update` still follow a runtime path that the gate, `stats`, `log` and the state commands refuse as ambiguous.
 
 - Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
 - Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
