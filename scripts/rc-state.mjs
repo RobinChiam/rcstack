@@ -41,6 +41,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
+import { selectedPath } from './rc-log.mjs';
 import { evaluateReceipt, gitBoundary, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
@@ -253,11 +254,18 @@ function assertUsablePath(p, what) {
 
 /**
  * The absolute runtime directory for a path as supplied. It is judged before "bad/.." is collapsed, then
- * as an absolute path, and as it resolves: a plain link can lead to an unsupported name.
+ * as an absolute path, and as it resolves: a plain link can lead to an unsupported name. A path whose ".."
+ * leads elsewhere than its text says is refused by the rule of the logger, the statistics and the gate.
  */
 function usableRuntime(supplied) {
-  const runtimeDir = path.resolve(supplied);
-  for (const form of [supplied, runtimeDir, realpathOrSelf(runtimeDir)]) assertUsablePath(form, 'runtime directory');
+  assertUsablePath(supplied, 'runtime directory');
+  let runtimeDir;
+  try {
+    runtimeDir = selectedPath(supplied, 'the runtime directory');
+  } catch (err) {
+    fail('AMBIGUOUS_PATH', err.message);
+  }
+  for (const form of [runtimeDir, realpathOrSelf(runtimeDir)]) assertUsablePath(form, 'runtime directory');
   return runtimeDir;
 }
 
@@ -1224,7 +1232,7 @@ function releaseLock(paths, token, staleMs) {
 // ------------------------------------------------------------------------------------------
 
 function context(flags) {
-  const runtimeDir = usableRuntime(flags['--runtime-dir'] ?? path.join(os.homedir(), '.rcstack', 'runtime'));
+  const runtimeDir = usableRuntime(flags['--runtime-dir'] ?? `${os.homedir() || '.'}/.rcstack/runtime`);
   const id = repoIdentity(flags['--repo'] ?? process.cwd(), { branch: flags['--branch'], name: flags['--repo-name'] });
   if (isInside(realpathOrSelf(runtimeDir), realpathOrSelf(id.top))) {
     fail('RUNTIME_IN_REPO', 'the runtime directory is inside the target repository; task state never enters a target repo');

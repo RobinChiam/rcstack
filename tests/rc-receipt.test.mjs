@@ -20,6 +20,7 @@ import {
   sameContributor,
   contributorConflict,
   expandSystemAlias,
+  headCommit,
   matchesGlob,
   modelIdentityError,
   schemaErrors,
@@ -526,6 +527,30 @@ describe('rejection', () => {
     assert.equal(result.status, 'REJECTED', `admitted at ${result.assurance}`);
     assert.match(result.reasons.join('\n'), /working tree is not clean/);
     assert.equal(fs.existsSync(ran), false);
+  });
+
+  test('headCommit names the checked-out commit as the gate does, whatever the environment or a replace ref says', () => {
+    const f = makeRepo();
+    const fromGate = (repo) => evaluateReceipt({ receiptText: JSON.stringify(receipt(f.base, f.head)), repo }).head_sha;
+    assert.equal(headCommit(f.repo), f.head);
+    assert.equal(headCommit(path.join(f.repo, 'src')), fromGate(f.repo));
+    const decoy = makeRepo();
+    git(decoy.repo, 'commit', '-q', '--allow-empty', '-m', 'elsewhere');
+    git(f.repo, 'replace', f.head, git(f.repo, 'commit-tree', `${f.base}^{tree}`, '-m', 'overlay'));
+    const saved = [process.env.GIT_DIR, process.env.GIT_WORK_TREE];
+    try {
+      Object.assign(process.env, { GIT_DIR: path.join(decoy.repo, '.git'), GIT_WORK_TREE: decoy.repo });
+      assert.deepEqual([headCommit(f.repo), fromGate(f.repo)], [f.head, f.head]);
+    } finally {
+      for (const [i, name] of ['GIT_DIR', 'GIT_WORK_TREE'].entries()) {
+        if (saved[i] === undefined) delete process.env[name];
+        else process.env[name] = saved[i];
+      }
+    }
+    // No commit is an empty string, never an exception or another repository's commit.
+    fs.mkdirSync(`${f.repo}-unborn`);
+    git(`${f.repo}-unborn`, 'init', '-q');
+    for (const repo of [`${f.repo}-unborn`, `${f.repo}-missing`]) assert.equal(headCommit(repo), '');
   });
 
   test('rejects a diff that touches a file the receipt does not list', () => {

@@ -1785,6 +1785,14 @@ test('gate judges the checkout git opens for --repo, not the sibling its collaps
   for (const mode of modes.slice(0, 2)) assert.match(cli('--repo', `${near}/bad\tlink/../target`, ...mode).data.error, /UNSUPPORTED_PATH/);
   fs.mkdirSync(path.join(near, 'bad\tdir'));
   assert.match(cli('--repo', sibling, '--rcstack-home', `${near}/bad\tdir/../rc`).data.error, /UNSUPPORTED_PATH/);
+  const badHome = `${near}/bad\tdir/../home`;
+  assert.match(cli('--repo', sibling, '--home', badHome).data.error, /UNSUPPORTED_PATH/);
+  const inherited = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'gate', '--repo', sibling, '--json'],
+    { encoding: 'utf8', cwd: near, env: { ...gitEnv(), HOME: badHome } });
+  assert.match(JSON.parse(inherited.stdout).error, /UNSUPPORTED_PATH/);
+  // An empty HOME still means the working directory, not the file system root.
+  const empty = spawnSync(process.execPath, [path.join(ROOT, 'scripts/rc-cli.mjs'), 'stats', '--json'], { encoding: 'utf8', cwd: near, env: { ...gitEnv(), HOME: '' } });
+  assert.equal(JSON.parse(empty.stdout).file, '.rcstack/runtime/telemetry.jsonl');
 });
 
 test('gate and status never pass or call idle a branch whose task is filed under the old name-only layout', () => {
@@ -1843,6 +1851,47 @@ test('gate and status never pass or call idle a branch whose task is filed under
   const unreadable = gate(...modes[2]);
   assert.equal(unreadable.status, 1, unreadable.stdout);
   assert.match(unreadable.stdout, /RUNTIME_NOT_A_REPO/);
+});
+
+test('gate ignores inherited git locations and replace refs, so a decoy never vouches for the target', () => {
+  const f = gateFixture();
+  const { base, head, receipt, proof } = gateEvidence(f);
+  const decoy = path.join(freshDir('decoys'), 'decoy');
+  f.git('clone', '-q', '--no-hardlinks', f.repo, decoy);
+  const snapshot = () => fs.readdirSync(decoy, { recursive: true }).sort().map((name) => {
+    const file = path.join(decoy, name);
+    return [name, fs.statSync(file).isFile() ? fs.readFileSync(file).toString('base64') : null];
+  });
+  const before = snapshot();
+  const dir = path.join(decoy, '.git');
+  const each = {
+    GIT_DIR: dir, GIT_WORK_TREE: decoy, GIT_COMMON_DIR: dir, GIT_INDEX_FILE: path.join(dir, 'index'),
+    GIT_OBJECT_DIRECTORY: path.join(dir, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(dir, 'objects'),
+    GIT_NAMESPACE: 'decoy', GIT_CEILING_DIRECTORIES: path.dirname(f.repo), GIT_PREFIX: 'decoy/',
+  };
+  const cases = [...Object.entries(each).map(([name, value]) => ({ [name]: value })), { GIT_DIR: dir, GIT_WORK_TREE: decoy }, each];
+  // The helper of this file drops these variables, so env sets them again for the gate alone.
+  const gate = (file, vars) => {
+    const res = spawnSync('env', [...Object.entries(vars).map(([k, v]) => `${k}=${v}`), process.execPath, path.join(ROOT, 'scripts/rc-cli.mjs'),
+      'gate', '--repo', f.repo, '--receipt', file, '--json', ...(file === receipt ? proof : [])], { encoding: 'utf8', cwd: f.cwd, env: { ...gitEnv(), HOME: f.home } });
+    return { exit: res.status, data: JSON.parse(res.stdout) };
+  };
+  // The target moves on; the decoy stays at the commit the receipt covers.
+  fs.writeFileSync(path.join(f.repo, 'note'), 'never verified');
+  f.git('commit', '-qam', 'unverified');
+  const current = path.join(f.home, 'current.json');
+  fs.writeFileSync(current, JSON.stringify({ ...JSON.parse(fs.readFileSync(receipt, 'utf8')), head_sha: f.git('rev-parse', 'HEAD'), audit_blockers: null, audit_majors: null }));
+  for (const [file, exit, reasons] of [[receipt, 1, ['receipt does not cover current HEAD']], [current, 0, []]]) {
+    const clean = gate(file, {});
+    assert.deepEqual([clean.exit, clean.data.reasons], [exit, reasons]);
+    for (const vars of cases) assert.deepEqual(gate(file, vars), clean, `${path.basename(file)} ${Object.keys(vars)}`);
+  }
+  assert.deepEqual(snapshot(), before, 'the decoy is unchanged');
+
+  // A replacement for the checked-out commit is a local overlay: the real one is what was verified.
+  f.git('replace', f.git('rev-parse', 'HEAD'), f.git('commit-tree', `${base}^{tree}`, '-p', head, '-m', 'overlay'));
+  assert.equal(f.git('status', '--porcelain') === '', false, 'control: plain git compares with the overlay');
+  assert.equal(gate(current, {}).exit, 0);
 });
 
 test('structured commands refuse a runtime location that could mean two installations', () => {

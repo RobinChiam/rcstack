@@ -622,12 +622,59 @@ describe('init', () => {
     assert.deepEqual(listed(), before);
 
     // With ordinary names both entry points still collapse the path alike and find one runtime.
-    fs.symlinkSync(near('far/deep'), near('link'));
-    const runtime = `${near('link')}/../clean`;
+    fs.mkdirSync(near('inner'));
+    const runtime = `${near('inner')}/../clean`;
     ensureRuntime(runtime);
     assert.equal(init({ ...f, runtime }).rev, 1);
     assert.equal(ok({ ...f, runtime: near('clean') }, 'show', '--json').rev, 1);
     assert.equal(fs.existsSync(near('far/clean')), false);
+  });
+
+  test('a runtime path that could mean two directories is refused by every command, as the gate and the logger refuse it', () => {
+    const f = fixture();
+    const near = (name) => path.join(path.dirname(f.repo), name);
+    fs.mkdirSync(near('far/deep'), { recursive: true });
+    fs.mkdirSync(near('inner'));
+    fs.symlinkSync(near('far/deep'), near('link'));
+    fs.symlinkSync(near('inner'), near('same'));
+    // Two runtimes: one where the text leads, one where the file system does.
+    for (const runtime of [near('rt'), near('far/rt')]) init({ ...f, runtime });
+    const heads = () => [near('rt'), near('far/rt')].map((runtime) => git(runtime, 'rev-parse', 'HEAD'));
+    const before = heads();
+    const at = (cwd, script, args, env = {}) => spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env: { ...ENV, ...env } });
+    const logger = path.join(path.dirname(SCRIPT), 'rc-log.mjs');
+    const event = JSON.stringify({ schema_version: 1, ts: '2026-02-28T00:00:00Z', repo: 's', branch: 't', profile: 'rcstack-engineering', playbook: 'feature-build', risk_tier: 2,
+      required_assurance: 'A2', achieved_assurance: 'A2', builders: ['Writer 1'], reviewers: ['Reader 2'], degraded_single_harness: false, verify_attempts: 1,
+      audit_accepted: {}, audit_dismissed: {}, overridden: false, escalated_from_tier: null });
+    const everyTool = (runtime) => [
+      ...[['show'], ['reconcile'], ['init', ...START, 'g'], ['transition', '--expected-rev', '1', '--next', 'x'], ['close', '--expected-rev', '1', '--abandon']]
+        .map(([command, ...args]) => at(near(''), SCRIPT, [command, '--repo', f.repo, '--runtime-dir', runtime, ...args])),
+      at(near(''), CLI_SCRIPT, ['gate', '--repo', f.repo, '--runtime-dir', runtime]),
+      at(near(''), CLI_SCRIPT, ['stats', '--runtime-dir', runtime]),
+      at(near(''), logger, ['--dry-run', '--runtime-dir', runtime, '--json', event]),
+    ];
+    for (const runtime of [`${near('link')}/../rt`, 'link/../rt', `${near('missing')}/../rt`, `${near('link')}/../new`]) {
+      for (const res of everyTool(runtime)) {
+        assert.equal(res.status, 1, `${runtime}: ${res.stdout}`);
+        assert.ok((res.stderr + res.stdout).includes(`is ambiguous: ${runtime} does not reliably resolve to `), res.stderr + res.stdout);
+      }
+      assert.match(at(near(''), SCRIPT, ['show', '--repo', f.repo, '--runtime-dir', runtime]).stderr, /^rc-state: AMBIGUOUS_PATH: the runtime directory is ambiguous: /);
+      if (path.isAbsolute(runtime)) assert.throws(() => ensureRuntime(runtime), (err) => err instanceof StateError && err.code === 'AMBIGUOUS_PATH');
+    }
+    // The default location follows the same rule, and is judged before "bad/.." is collapsed.
+    fs.mkdirSync(near('home'));
+    fs.mkdirSync(near('bad\tdir'));
+    const byHome = (HOME) => at(near(''), SCRIPT, ['reconcile', '--repo', f.repo], { HOME }).stderr;
+    assert.match(byHome(`${near('link')}/../home`), /AMBIGUOUS_PATH/);
+    assert.match(byHome(`${near('bad\tdir')}/../home`), /UNSUPPORTED_PATH/);
+    assert.equal(byHome(`${near('inner')}/../home`), '');
+    assert.deepEqual(heads(), before);
+    assert.equal(fs.existsSync(near('new')) || fs.existsSync(near('far/new')), false);
+    fs.symlinkSync(near('rt'), near('direct'));
+    // A parent step that both readings agree on, and a link used directly, stay usable.
+    for (const runtime of [`${near('inner')}/../rt`, `${near('same')}/../rt`, 'inner/../rt', './rt/', near('direct')]) {
+      assert.equal(at(near(''), SCRIPT, ['show', '--repo', f.repo, '--runtime-dir', runtime]).status, 0, runtime);
+    }
   });
 
   test('--repo selects the checkout git opens, not a sibling its collapsed path names', () => {

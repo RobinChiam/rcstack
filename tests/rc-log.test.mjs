@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { appendLine, modelComparator, semanticErrors, validateEvent, DEFAULT_SCHEMA } from '../scripts/rc-log.mjs';
+import { appendLine, modelComparator, selectedPath, semanticErrors, validateEvent, DEFAULT_SCHEMA } from '../scripts/rc-log.mjs';
 import { parseYaml, TELEMETRY_REQUIRED_FIELDS, validateSchema } from '../scripts/verify.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/rc-log.mjs');
@@ -1414,6 +1414,22 @@ test('a runtime path whose parent segment follows a link never logs into a neigh
         assert.deepEqual(listing(), before, `${label} ${spelling}: nothing was written`);
       }
     }
+  }
+});
+
+test('selectedPath judges a location as the logger does', () => {
+  const { good, run } = twoRuntimes('exported-path-rule');
+  const logged = (runtime) => JSON.parse(run(process.execPath, [SCRIPT, '--dry-run', '--runtime-dir', runtime]).stdout);
+  for (const spelling of [`${good}/rc`, `${good}/rc/`, `${good}/inner/../rc`, `${good}/same/../rc`, `${good}/alias`, `${good}/absent/new`]) {
+    assert.equal(selectedPath(spelling, 'x'), path.resolve(spelling));
+    assert.equal(logged(spelling).file, path.join(selectedPath(spelling, 'x'), 'telemetry.jsonl'));
+  }
+  assert.equal(selectedPath('some/dir', 'x'), path.resolve('some/dir'), 'a relative path belongs to the working directory');
+  for (const spelling of [`${good}/alias/../rc`, `${good}/missing/../rc`, `${good}/alias/deep/../../rc`]) {
+    let message;
+    assert.throws(() => selectedPath(spelling, '--runtime-dir'), (err) => { message = err.message; return true; });
+    assert.deepEqual(logged(spelling).errors, [message]);
+    assert.ok(message.startsWith(`--runtime-dir is ambiguous: ${spelling} does not`), message);
   }
 });
 

@@ -1003,7 +1003,12 @@ function compareContributorRosters(supplied, audited) {
   return errors;
 }
 
-function headCommit(repo) {
+/**
+ * The full ID of the commit checked out in the work tree that `repo` names, or '' when there is none or git
+ * fails. Read like every git call of the gate: inherited git locations, replace refs and grafts change
+ * nothing (DEC-130, DEC-151). It writes nothing and never throws.
+ */
+export function headCommit(repo) {
   return git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).stdout.trim();
 }
 

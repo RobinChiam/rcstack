@@ -343,9 +343,11 @@ export function readStdin() {
 /**
  * The absolute path for a selected location. Node resolves ".." by text and the file system by
  * following links, so a ".." behind a link or a missing directory can name another installation.
- * Such a path is refused instead of choosing one meaning (DEC-235).
+ * Such a path is refused instead of choosing one meaning (DEC-235): this throws an Error whose message
+ * starts with `<label> is ambiguous: <given>`. It only inspects the file system. The CLI and task state
+ * apply this same function to their runtime locations (DEC-242).
  */
-function selectedPath(given, label) {
+export function selectedPath(given, label) {
   const raw = path.isAbsolute(given) ? given : `${process.cwd()}/${given}`;
   const resolved = path.resolve(raw);
   const segments = raw.split('/');

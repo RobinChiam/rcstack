@@ -26,9 +26,9 @@ import {
   validateSchema,
   ANY_OF_MISMATCH,
 } from './verify.mjs';
-import { sameContributor, contributorConflict } from './rc-receipt.mjs';
+import { sameContributor, contributorConflict, headCommit } from './rc-receipt.mjs';
 import { workTreeChanges } from './rc-state.mjs';
-import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator } from './rc-log.mjs';
+import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator, selectedPath } from './rc-log.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSURANCE_RANK = Object.freeze({ A0: 0, A1: 1, A2: 2, A3: 3 });
@@ -67,34 +67,15 @@ function fail(message, asJson = false) {
   return 1;
 }
 
-// Node resolves ".." by text and the file system by following links, so a ".." behind a link or a
-// missing directory can name another installation. The logger, doctor and uninstall refuse such a
-// location (DEC-230, DEC-235); reading it here by its text alone would pick the neighbor.
-function assertUnambiguous(given, label) {
-  const raw = path.isAbsolute(given) ? given : `${process.cwd()}/${given}`;
-  const segments = raw.split('/');
-  const last = segments.lastIndexOf('..');
-  if (last === -1) return;
-  const prefix = segments.slice(0, last + 1).join('/');
-  try {
-    const physical = fs.statSync(prefix, { bigint: true });
-    const text = fs.statSync(path.resolve(prefix), { bigint: true });
-    if (physical.dev === text.dev && physical.ino === text.ino) return;
-  } catch {
-    // A component that cannot be inspected confirms nothing.
-  }
-  throw new Error(`${label} is ambiguous: ${given} does not reliably resolve to ${path.resolve(raw)}; pass its direct path`);
-}
-
 function resolvePaths(opts) {
   const homeDir = opts.home ?? process.env.HOME ?? os.homedir();
-  const rcHome = opts.rcstackHome ?? (process.env.RCSTACK_HOME || path.join(homeDir, '.rcstack'));
+  const rcHome = opts.rcstackHome ?? (process.env.RCSTACK_HOME || `${homeDir || '.'}/.rcstack`);
   if (`${homeDir}${rcHome}`.includes('\n')) throw new Error('paths must not contain a newline');
-  // Only the location that is used is judged.
-  if (opts.runtimeDir !== undefined) assertUnambiguous(opts.runtimeDir, '--runtime-dir');
-  else if (opts.rcstackHome !== undefined) assertUnambiguous(rcHome, '--rcstack-home');
-  else if (process.env.RCSTACK_HOME) assertUnambiguous(rcHome, 'RCSTACK_HOME');
-  else assertUnambiguous(homeDir, 'the home directory');
+  // Only the location that is used is judged, by the logger's rule, so every tool refuses the same ones.
+  if (opts.runtimeDir !== undefined) selectedPath(opts.runtimeDir, '--runtime-dir');
+  else if (opts.rcstackHome !== undefined) selectedPath(rcHome, '--rcstack-home');
+  else if (process.env.RCSTACK_HOME) selectedPath(rcHome, 'RCSTACK_HOME');
+  else selectedPath(homeDir, 'the home directory');
   const distDir = path.join(rcHome, 'dist');
   // Not collapsed: rc-state judges a runtime path as it was supplied (DEC-115).
   const runtimeDir = opts.runtimeDir ?? `${rcHome}/runtime`;
@@ -816,26 +797,18 @@ function cmdGate(argv) {
       }
       const floor = opts.minAssurance ?? 'A1';
       const admitted = res.status === 0 && parsed.status === 'ADMITTED';
-      // Recheck the live target after admission: HEAD, then a clean tree with the validator's
-      // read-only status flags and its search for hidden edits, then HEAD again, so a staged or
-      // hidden edit or a switch between the child's view and these checks cannot pass (DEC-063).
-      const liveGit = (argv) => {
-        const r = spawnSync('git', ['-C', repoDir, ...argv], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-        return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '' };
-      };
+      // Recheck the live target after admission: HEAD, then a clean tree, then HEAD again, so a staged
+      // or hidden edit or a switch between the child's view and these checks cannot pass (DEC-063). Only
+      // functions of the receipt script ask git, so nothing inherited names another repository (DEC-242).
       let stale = false;
       if (admitted) {
-        const headArgs = ['rev-parse', '--verify', 'HEAD'];
-        const before = liveGit(headArgs);
-        const tree = liveGit(['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
-        const hidden = tree.ok && tree.stdout.trim() === '' ? workTreeChanges(repoDir, parsed.head_sha) : [];
-        const after = liveGit(headArgs);
+        const before = headCommit(repoDir);
+        const changes = workTreeChanges(repoDir, parsed.head_sha);
+        const after = headCommit(repoDir);
         const reasons = [];
-        if (!before.ok || before.stdout.trim() !== parsed.head_sha) reasons.push('receipt does not cover current HEAD');
-        if (!tree.ok) reasons.push('git status failed on the target after admission');
-        else if (tree.stdout.trim() !== '') reasons.push('target working tree is not clean after admission');
-        reasons.push(...hidden.map((reason) => `${reason} after admission`));
-        if (!after.ok || after.stdout.trim() !== before.stdout.trim()) reasons.push('target HEAD changed during gate check');
+        if (before !== parsed.head_sha) reasons.push('receipt does not cover current HEAD');
+        reasons.push(...changes.map((reason) => `${reason} after admission`));
+        if (after !== before) reasons.push('target HEAD changed during gate check');
         stale = reasons.length > 0;
         if (stale) parsed.reasons = reasons;
       }
