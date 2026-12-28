@@ -9,7 +9,8 @@ a summary to be trusted. Prose outside the receipt is ignored.
 ## Format
 
 One mapping in the strict YAML subset (a JSON object is also accepted). Return it as a fenced
-`yaml` block or a bare file.
+`yaml` block or a bare file. A document that holds a second receipt is rejected, even when both are
+identical.
 
 ```yaml
 slice: "S1 telemetry appender"
