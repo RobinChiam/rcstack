@@ -57,11 +57,12 @@ function plainName(name) {
   return /[,=|"]|: |->|^\s|\s$/.test(name) ? `"${text.replaceAll('"', '\\"')}"` : text;
 }
 
+// `message` is shown to its last character: a line break at its end can belong to a path (DEC-245).
 function fail(message, asJson = false) {
   if (asJson) {
     console.log(JSON.stringify({ status: 'ERROR', error: message }, null, 2));
   } else {
-    console.error(plain(`rcstack: error: ${String(message).replace(/\r?\n$/, '')}`));
+    console.error(plain(`rcstack: error: ${message}`));
   }
   return 1;
 }
@@ -744,9 +745,14 @@ function exactPath(message) {
   return message.replace(/\\(\\|u[0-9a-f]{4})/g, (_, code) => (code === '\\' ? code : String.fromCharCode(parseInt(code.slice(1), 16))));
 }
 
-// Why a reconcile failed, without the line break that ends the child's output.
+// What a failed child printed, without the one line break that ends its output.
+function childError(res) {
+  return (res.stderr || res.stdout || '').replace(/\n$/, '');
+}
+
+// Why rc-state failed. The line break goes first: after exactPath, one at the end belongs to the path.
 function stateError(res) {
-  const text = (res.stderr || res.stdout || '').replace(/\n$/, '');
+  const text = childError(res);
   return text === '' ? `rc-state did not finish: ${res.error?.message ?? res.signal ?? `exit status ${res.status}`}` : exactPath(text);
 }
 
@@ -798,7 +804,7 @@ function cmdGate(argv) {
       try {
         parsed = JSON.parse(res.stdout);
       } catch {
-        return fail(`rc-receipt.mjs returned non-JSON output: ${res.stderr || res.stdout}`, opts.json);
+        return fail(`rc-receipt.mjs returned non-JSON output: ${childError(res)}`, opts.json);
       }
       const floor = opts.minAssurance ?? 'A1';
       const admitted = res.status === 0 && parsed.status === 'ADMITTED';
@@ -843,7 +849,7 @@ function cmdGate(argv) {
     // Mode B / C: shadow-git state check
     const reconcile = () => {
       const rec = runReconcile(repoDir, runtimeDir);
-      if (rec.status !== 0 && rec.status !== 2) throw new Error(`rc-state reconcile failed: ${exactPath(rec.stderr || rec.stdout)}`);
+      if (rec.status !== 0 && rec.status !== 2) throw new Error(`rc-state reconcile failed: ${stateError(rec)}`);
       return JSON.parse(rec.stdout);
     };
     const recData = reconcile();
@@ -866,7 +872,7 @@ function cmdGate(argv) {
       encoding: 'utf8',
     });
     const show = readShow();
-    if (show.status !== 0) return fail(`rc-state show failed: ${show.stderr || show.stdout}`, opts.json);
+    if (show.status !== 0) return fail(`rc-state show failed: ${stateError(show)}`, opts.json);
     const state = JSON.parse(show.stdout);
     // Reconcile again after reading the state, so the drift, identity and assurance in one
     // decision come from the same task and the same Git view (DEC-062).

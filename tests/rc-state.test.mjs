@@ -1766,11 +1766,24 @@ describe('transition', () => {
       const plain = gate();
       assert.equal(plain.status, 1);
       assert.equal(plain.stderr, `rcstack: error: rc-state reconcile failed: rc-state: UNSUPPORTED_PATH: the ${what} ${why} ${escaped}\n`);
-      assert.ok(JSON.parse(gate('--json').stdout).error.endsWith(`${why} ${raw}\n`), 'JSON keeps the exact path');
+      assert.ok(JSON.parse(gate('--json').stdout).error.endsWith(`${why} ${raw}`), 'JSON keeps the exact path');
     }
     // Only the unsupported character changes: every ordinary one is printed as it is.
     const plainName = 'caf\u00e9 (1) \u4e2d "q" $x\'s';
     assert.equal(run({ ...f, runtime: near(`${plainName}\t`) }, 'show').stderr, `rc-state: UNSUPPORTED_PATH: the runtime directory ${why} ${near(plainName)}\\u0009\n`);
+  });
+
+  test('the gate shows a line break that ends an unsupported path, in plain output and in JSON', () => {
+    const f = fixture();
+    for (const [end, text] of [['\r', '\\u000d'], ['\n', '\\u000a'], ['\r\n', '\\u000d\\u000a'], ['\n\n', '\\u000a\\u000a']]) {
+      const dir = path.join(path.dirname(f.repo), `ends${end}`);
+      fs.mkdirSync(dir);
+      const gate = (...args) => spawnSync(process.execPath, [CLI_SCRIPT, 'gate', '--repo', f.repo, '--runtime-dir', dir, ...args], { encoding: 'utf8', env: ENV });
+      const plain = gate().stderr;
+      assert.ok(plain.endsWith(`another path: ${path.dirname(f.repo)}/ends${text}\n`), plain);
+      assert.doesNotMatch(plain.slice(0, -1), /[\u0000-\u001f\u007f]/);
+      assert.ok(JSON.parse(gate('--json').stdout).error.endsWith(`another path: ${dir}`), JSON.stringify(end));
+    }
   });
 
   test('the marker of an empty section is refused as a goal or next step, and kept as a blocker', () => {

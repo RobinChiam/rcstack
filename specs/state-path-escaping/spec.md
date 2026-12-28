@@ -17,6 +17,7 @@ record, the one place where the escaping rule did not hold.
 The message has the same form on a terminal, a pipe and a file: one line, control characters, line separators
 and bidirectional controls as `u` escapes, a backslash doubled. `rcstack gate` undoes that reversible escape for
 this message alone. Its JSON names the exact path as before, and its plain line is escaped once, not twice.
+The line break that ends the child's output is removed first, so one that ends the path stays visible.
 
 ## Non-Overlapping File Slices
 
@@ -27,6 +28,7 @@ this message alone. Its JSON names the exact path as before, and its plain line 
 ## Failure Modes
 
 - A path holds text that looks like an escape → its backslash is doubled, so undoing it restores the text.
+- A path ends in a carriage return or line feed → both outputs of the gate still show it.
 - Another message looks similar inside → only a message that starts with the error code is changed.
 
 ## Acceptance Criteria
