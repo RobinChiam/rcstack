@@ -26,8 +26,7 @@ import {
   validateSchema,
   ANY_OF_MISMATCH,
 } from './verify.mjs';
-import { sameContributor, contributorConflict, headCommit } from './rc-receipt.mjs';
-import { workTreeChanges } from './rc-state.mjs';
+import { sameContributor, contributorConflict, headCommit, workTreeErrors } from './rc-receipt.mjs';
 import { DEFAULT_SCHEMA as TELEMETRY_SCHEMA, countErrors, modelComparator, selectedPath } from './rc-log.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -803,7 +802,7 @@ function cmdGate(argv) {
       let stale = false;
       if (admitted) {
         const before = headCommit(repoDir);
-        const changes = workTreeChanges(repoDir, parsed.head_sha);
+        const changes = workTreeErrors(repoDir);
         const after = headCommit(repoDir);
         const reasons = [];
         if (before !== parsed.head_sha) reasons.push('receipt does not cover current HEAD');

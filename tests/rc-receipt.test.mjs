@@ -24,6 +24,7 @@ import {
   matchesGlob,
   modelIdentityError,
   schemaErrors,
+  workTreeErrors,
   validateContributors,
 } from '../scripts/rc-receipt.mjs';
 import { globToRegExp } from '../scripts/verify.mjs';
@@ -527,6 +528,39 @@ describe('rejection', () => {
     assert.equal(result.status, 'REJECTED', `admitted at ${result.assurance}`);
     assert.match(result.reasons.join('\n'), /working tree is not clean/);
     assert.equal(fs.existsSync(ran), false);
+  });
+
+  test('workTreeErrors calls clean what the gate calls clean, for the whole work tree and without a commit', () => {
+    const cases = [
+      ['clean', () => {}, 0],
+      ['untracked', (r) => write(r, 'src/new.js', 'x\n'), 1],
+      ['edited', (r) => write(r, 'src/a.js', 'uncommitted\n'), 1],
+      ['staged', (r) => { write(r, 'src/a.js', 'uncommitted\n'); git(r, 'add', '-A'); }, 1],
+      ['marked but unmodified', (r) => git(r, 'update-index', '--skip-worktree', 'src/a.js'), 0],
+      ...HIDING.map(([flag, bit]) => [bit, (r) => { git(r, 'update-index', flag, 'src/a.js', 'conf/run.sh'); write(r, 'src/a.js', 'uncommitted\n'); write(r, 'conf/run.sh', 'x\n'); }, 2]),
+      ['monitor', (r) => {
+        const monitor = `${r}-hides`;
+        fs.writeFileSync(monitor, "#!/bin/sh\nprintf 'token\\0'\n", { mode: 0o755 });
+        for (const args of [['config', 'core.fsmonitor', monitor], ['config', 'core.fsmonitorHookVersion', '2'], ['update-index', '--fsmonitor']]) git(r, ...args);
+        spawnSync('git', ['-C', r, 'status'], { env: { ...process.env, GIT_OPTIONAL_LOCKS: '1' } });
+        write(r, 'src/a.js', 'uncommitted\n');
+        assert.equal(git(r, 'status', '--porcelain'), '', 'control: hidden');
+      }, 1],
+    ];
+    for (const [label, change, count] of cases) {
+      const f = hiddenRepo();
+      change(f.repo);
+      const fromGate = f.run().reasons.map((reason) => reason.replace(/^git_boundary: /, ''));
+      assert.equal(fromGate.length, count, label);
+      // A subdirectory stands for the whole work tree, also for a file outside it.
+      for (const repo of [f.repo, path.join(f.repo, 'tests')]) assert.deepEqual(workTreeErrors(repo), fromGate, `${label} ${repo}`);
+    }
+    // It asks nothing about commits, and a place that cannot be judged is never clean.
+    const unborn = `${makeRepo().repo}-unborn`;
+    fs.mkdirSync(unborn);
+    assert.deepEqual(workTreeErrors(unborn), [`"${unborn}" is not a git work tree`]);
+    git(unborn, 'init', '-q');
+    assert.deepEqual(workTreeErrors(unborn), []);
   });
 
   test('headCommit names the checked-out commit as the gate does, whatever the environment or a replace ref says', () => {

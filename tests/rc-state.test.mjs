@@ -3144,6 +3144,34 @@ describe('reconcile', () => {
     }
   });
 
+  test('a HEAD that moves during the check is never reported as uncommitted changes', () => {
+    const f = fixture();
+    const head = commitFile(f.repo, 'src/export.js', 'x\n', 'work');
+    init(f, '--base-sha', f.base);
+    // After the first git status, the branch goes back one commit and the tree with it: clean throughout.
+    const preload = path.join(path.dirname(f.repo), 'moves-head.cjs');
+    fs.writeFileSync(preload, `
+      const child = require('node:child_process');
+      const real = child.spawnSync;
+      let moved = false;
+      child.spawnSync = (command, args, options) => {
+        const res = real(command, args, options);
+        if (!moved && args.includes('status')) {
+          moved = true;
+          const reset = real('git', ['-C', process.env.MOVE, 'reset', '-q', '--hard', 'HEAD~1'], options);
+          if (reset.status !== 0) throw new Error('fixture');
+        }
+        return res;
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    const res = spawnSync(process.execPath, ['--require', preload, SCRIPT, 'reconcile', '--repo', f.repo, '--runtime-dir', f.runtime], { encoding: 'utf8', env: { ...ENV, MOVE: f.repo } });
+    assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.base, 'the hook ran');
+    const seen = JSON.parse(res.stdout);
+    assert.deepEqual([seen.git.head_sha, seen.git.dirty_paths, seen.drift], [head, 0, []]);
+    assert.deepEqual(run(f, 'reconcile').json.drift.map((d) => d.code), ['HEAD_MOVED'], 'the next look sees the move');
+  });
+
   test('a comparison of marked files that cannot run counts as a change, never as a clean tree', () => {
     const f = fixture();
     init(f);

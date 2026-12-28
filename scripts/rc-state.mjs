@@ -42,7 +42,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml, splitFrontmatter, PROFILE_NAMES, PLAYBOOKS, ASSURANCE_LEVELS } from './verify.mjs';
 import { selectedPath } from './rc-log.mjs';
-import { evaluateReceipt, gitBoundary, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
+import { evaluateReceipt, workTreeErrors, parseAllowedPaths, sameContributor, contributorConflict, validateContributors, validateAuditObject, AUDIT_FIELDS, AUDIT_VERDICTS } from './rc-receipt.mjs';
 
 export const PHASES = Object.freeze([
   'TRIAGE',
@@ -356,17 +356,6 @@ function repoIdentity(repoArg, { branch: branchOverride, name: nameOverride } = 
   if (!status.ok) fail('GIT_FAILED', `git status failed in ${topDir}: ${status.stderr}`);
   const dirty = status.stdout.trim() === '' ? 0 : status.stdout.trim().split('\n').length;
   return { top: topDir, commonDir, name, linkName, branch, liveBranch, head: head.stdout.trim(), dirty };
-}
-
-const EMPTY_RANGE = 'base_sha and head_sha are the same commit; the receipt covers no work';
-
-/**
- * Changes in the work tree as the receipt gate sees them, so that one definition decides what clean means:
- * it also finds an edit that an index mark hides from git status. The boundary check is asked about the empty
- * range at `head`, whose one expected reason is dropped. Every other reason, a failed check included, counts.
- */
-export function workTreeChanges(repo, head) {
-  return gitBoundary({ base_sha: head, head_sha: head, files_touched: [] }, repo).errors.filter((reason) => reason !== EMPTY_RANGE);
 }
 
 /** A new task records the checked-out commits, so they must be those of the branch it is filed under. */
@@ -801,7 +790,7 @@ function reviewGate(m, state, id, flags) {
   }
   if (to !== 'AWAITING_REVIEW' && to !== 'SHIPPED') return '';
   if (id.dirty) fail('DIRTY_TREE', id.dirty + ' uncommitted or untracked path(s) prevent ' + to);
-  const hidden = workTreeChanges(id.top, id.head);
+  const hidden = workTreeErrors(id.top);
   if (hidden.length) fail('DIRTY_TREE', 'uncommitted changes prevent ' + to + ':', hidden);
   if (state.blockers.length) fail('OPEN_BLOCKERS', state.blockers.length + ' open blocker(s) remain');
   const held = auditBlockers(m);
@@ -1766,7 +1755,7 @@ function cmdShow(flags) {
 
 function cmdReconcile(flags) {
   const ctx = context(flags);
-  const hidden = ctx.id.dirty > 0 ? [] : workTreeChanges(ctx.id.top, ctx.id.head);
+  const hidden = ctx.id.dirty > 0 ? [] : workTreeErrors(ctx.id.top);
   const git = { branch: ctx.id.liveBranch, head_sha: ctx.id.head, dirty_paths: ctx.id.dirty + hidden.length };
   const loaded = loadState(ctx);
   if (!loaded) {

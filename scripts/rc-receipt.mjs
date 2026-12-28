@@ -1070,6 +1070,18 @@ function cleanlinessErrors(repo) {
 }
 
 /**
+ * Why the work tree that contains `repo` is not clean, as the gate itself judges it: uncommitted, staged and
+ * untracked paths, and edits hidden by an index mark or a file-system monitor (DEC-150). Returns [] for a clean
+ * tree, else one reason per finding; a check that cannot run is a finding too. The whole work tree is judged,
+ * wherever in it `repo` points. It says nothing about commits, writes nothing to the target and never throws.
+ */
+export function workTreeErrors(repo) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']);
+  if (!top.ok) return [top.inexact ? `cannot use "${repo}": ${top.stderr}` : `"${repo}" is not a git work tree`];
+  return cleanlinessErrors(top.stdout.replace(/\r?\n$/, ''));
+}
+
+/**
  * Look at the checkout again once all evidence is read. The commits are immutable, so an unmoved HEAD
  * around a clean status shows that every accepted fact held together at that moment (DEC-141).
  */

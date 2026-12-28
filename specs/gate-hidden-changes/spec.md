@@ -8,26 +8,28 @@ state and the CLI gate still trusted `git status` alone. A tracked file edited a
 
 ## Non-Goals
 
-- No second definition of a clean tree, and no change to `scripts/rc-receipt.mjs`.
+- No second definition of a clean tree, and no change to what `scripts/rc-receipt.mjs` accepts.
 - No refusal of a mark by itself: unmodified marked files and sparse checkouts stay acceptable.
 
 ## Data Shapes & Interfaces
 
-`workTreeChanges(repo, head)` in `scripts/rc-state.mjs` returns the reasons of the exported receipt boundary
-check for the empty range at `head`, without the one reason that names the empty range. `reconcile` reports
-them as `DIRTY_TREE` and counts them in `git.dirty_paths`. `AWAITING_REVIEW` and `SHIPPED` are refused with
-`DIRTY_TREE`. The CLI gate asks again after a receipt was admitted. No status call asks a file-system monitor.
+`workTreeErrors(repo)`, exported by `scripts/rc-receipt.mjs`, returns the gate's own reasons why a work tree is
+not clean, or an empty list. It judges the whole work tree that contains `repo` and says nothing about commits.
+`reconcile` reports the reasons as `DIRTY_TREE` and counts them in `git.dirty_paths`. `AWAITING_REVIEW` and
+`SHIPPED` are refused with `DIRTY_TREE`. The CLI gate asks again after a receipt was admitted. No status call
+asks a file-system monitor.
 
 ## Non-Overlapping File Slices
 
 | Slice | Owns | Depends on | Capability |
 | :--- | :--- | :--- | :--- |
-| S1 state and gate | `scripts/rc-state.mjs`, `scripts/rc-cli.mjs`, `tests/rc-state.test.mjs`, `tests/rc-cli.test.mjs`, `specs/gate-hidden-changes/**` | — | `security_builder` |
+| S1 state and gate | `scripts/rc-state.mjs`, `scripts/rc-cli.mjs`, `tests/rc-state.test.mjs`, `tests/rc-cli.test.mjs`, `specs/gate-hidden-changes/**` | S2 | `security_builder` |
+| S2 export | `scripts/rc-receipt.mjs`, `tests/rc-receipt.test.mjs` | — | `security_builder` |
 
 ## Failure Modes
 
 - The comparison cannot run → its reason counts as a change, so nothing passes.
-- The receipt check words its empty-range reason differently → every tree counts as changed, and tests fail.
+- HEAD moves between the two looks at a clean tree → never reported as an uncommitted change.
 - An edit is hidden after the receipt child finished → the recheck in the gate refuses it.
 
 ## Acceptance Criteria
