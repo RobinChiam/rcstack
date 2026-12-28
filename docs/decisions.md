@@ -2235,3 +2235,43 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
   - `default_fallback` stands in only when a `review_matrix` entry has no `fallback` of its own. `rc-doctor` compares Git status with `git --no-optional-locks status --porcelain`. `rc-init` reads what a verify command invokes before running it, and reports an unsafe one as unrun (D11).
 - **Rejected Alternative:** Letting the human waive an open `Blocker`, which `rc-state.mjs` refuses and the deterministic enforcement spec forbids. Describing cross-family review as a computed check, which does not exist. Repeating the escalation and admission mechanics in the playbooks, which went stale before (DEC-101).
 - **Guardrail:** `rc-state.mjs` refuses `AWAITING_REVIEW` with an open `Blocker` and refuses a playbook tier or assurance floor below the minimum. The rest is instruction text that no script enforces: nothing compares a task's paths with `tier3_path_patterns`, forces the pause after an escalation, or checks a vendor, and `verify.mjs --profile` accepts a profile with patterns removed. A change to these sentences needs a new decision entry and an independent review.
+
+## DEC-250 — Protected directories are Tier 3 at any depth
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `tier3_path_patterns` in `profiles/rcstack-main.yaml` also holds `**/auth/**`, `**/sandbox/**` and `**/infra/**`, so a file below a directory with one of these names is Tier 3 wherever the directory is, not only at the repository root. The root patterns stay, although the new ones cover them. Only whole directory names count. A document in a directory named auth below the docs folder is Tier 3 too: the floor errs upward. Machine-local profiles are not changed; `--sync-shipped-profiles` brings the new patterns in.
+- **Rejected Alternative:** Leaving nested paths to the router's judgment, which silently lowers the tier when it is missed. Matching parts of names, which would escalate `src/author/`. Adding CI files, schemas, migrations or other installers, which widens the policy and is the owner's choice.
+- **Guardrail:** `tests/verify.test.mjs` classifies files below the three directories at the root and at several depths, the container and repository-specific paths, and similar names that must stay unmatched.
+
+## DEC-251 — Telemetry names meet the receipt gate's rule
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `scripts/rc-log.mjs` refuses a row when a builder, a reviewer or a key of the audit counts is a name the receipt gate refuses (DEC-134, DEC-142): outside printable ASCII, without a model name and version, a placeholder, or holding an opaque identifier. This holds for every playbook and also for degraded rows, so a degraded A1 row with a non-Latin builder name, or with an unversioned label such as "Builder One", is now refused on purpose; the profile's ASCII name is the one to log. The rule is the gate's own: `scripts/rc-receipt.mjs` exports it for one name as `modelIdentityError`. No message repeats an opaque identifier, neither the refusal nor a schema error about a count key, and a refused name is not compared with the others. Schema errors name a count by its key, so they are built from a copy of the row in which a key with an identifier is replaced by its position. The schema is unchanged in this respect, so `rcstack stats` still reads and counts older rows with such names. For those rows the consensus comparison keeps letters outside ASCII, so two different names are two models. This extends DEC-037 and DEC-071 to all playbooks and amends DEC-182, which left telemetry without such a refusal.
+- **Rejected Alternative:** Calling `evaluateReceipt` with an empty receipt for its verdict on one name, a use it does not promise to support. Comparing refused names as well, which repeated the identifier in later messages. Replacing the identifier in finished messages, which left the rest of a longer key when a shorter one was part of it. Refusing only names without any ASCII letter or digit, which still admits `high`, `v1` and connection IDs. Repeating the gate's rule in the logger, where the two could drift apart. Putting the rule in the schema, which would turn older rows into malformed ones.
+- **Guardrail:** `tests/rc-log.test.mjs` tries fourteen refused names in all four fields for five playbooks, checks that nothing is written and that an identifier appears nowhere in the output of twelve rows that hold one, nor any part of six characters when count keys contain each other, in one map or in both, keeps every shipped profile name valid, and reads older rows with refused names back through `rcstack stats`. `tests/rc-receipt.test.mjs` pins the exported check and compares its verdicts with the gate's.
+
+## DEC-252 — A telemetry row names at most 32 participants
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `contracts/telemetry-event.schema.json` allows at most 32 entries in `builders`, in `reviewers` and in each audit count map. The shared validator enforces `maxItems` and `maxProperties`, so the logger needs no rule of its own. For every schema, the validator now reports an array or object over its limit with that one error and neither compares nor judges its entries, so a longer row is refused by the bound alone; other errors in its entries appear once it is short enough. `rcstack stats` validates stored rows with the same schema: a row over the bound that is already in the log counts as malformed from now on and is left out of the totals, with a warning. The log is not changed. The shipped profile names eight models, so no real run is affected.
+- **Rejected Alternative:** Only making the pairwise comparison faster, which leaves the size of a row unlimited. Enforcing the bound in the logger alone, which would leave the published contract silent about it.
+- **Guardrail:** `tests/rc-log.test.mjs` accepts 32 and refuses 33 names in all four fields, refuses thousands of builders by the bound alone, also with duplicates and invalid names among them, and reads rows of 32 and 33 builders back through `rcstack stats`. `tests/verify.test.mjs` refuses 100,000 equal entries with one error under a time limit and checks that entries at the limit are still judged.
+
+## DEC-253 — The installer creates the runtime private
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `adapters/install.sh` creates a new `runtime/`, its `state/` and its shadow repository without access for group and others, whatever the caller's umask or a shared-repository setting of git says, as `scripts/rc-state.mjs` does (DEC-125). A runtime directory that already exists keeps its mode; only what the install adds to it is closed. The plan, also under `--dry-run`, says which of the two applies. Everything else the installer creates still follows the caller's umask.
+- **Rejected Alternative:** Closing an existing runtime on the next install, which may undo deliberate sharing. Setting the umask for the whole installer, which would also change `dist/`, `profiles/` and the harness directories.
+- **Guardrail:** `tests/install.test.mjs` installs under umask 022 and 000 and with a world-shared git setting and looks for any open path in the new runtime, checks that `profiles/` still follows the umask, and installs twice over runtimes of four modes, which must not change.
+
+## DEC-254 — The router names both returns of a suspended review
+
+- **Date:** 2026-12-27
+- **Status:** Accepted
+- **Decision:** `skills/rc-router/SKILL.md` says that `BLOCKED` returns only to the phase it left and that a task suspended from `AWAITING_REVIEW` may instead return to `EXECUTING`. This is what `scripts/rc-state.mjs` accepts since DEC-111; no other phase has a second way out. The script is unchanged.
+- **Rejected Alternative:** Leaving the exception to the script's error message, which an agent sees only after a wrong step. Describing the rules for evidence during a suspension here as well, which the script already states when they apply.
+- **Guardrail:** `tests/verify.test.mjs` requires the sentence with its exception, refuses the old one without it, and keeps the Tier 3 step that relies on it. `tests/rc-state.test.mjs` tests the transitions themselves.
