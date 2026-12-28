@@ -198,8 +198,9 @@ providing a zero-token deterministic control plane over `~/.rcstack/`:
 | `rcstack update [--check\|--dry-run\|--force]` | Check or install the latest verified GitHub Release and sync shipped profiles |
 | `rcstack version` | Print installed version, source, and commit |
 
-A runtime path whose `..` follows a link or a missing directory to another place is refused as ambiguous
-(`AMBIGUOUS_PATH` in `rcstack state`); pass the direct path. `rcstack gate --receipt` also fails when
+`state`, `log`, `route`, `who-reviews`, `stats`, `gate`, `doctor` and `uninstall` refuse a runtime path
+whose `..` follows a link or a missing directory to another place (`AMBIGUOUS_PATH` in `state`); pass
+the direct path. `rcstack gate --receipt` also fails when
 the branch's task record is damaged or in the old layout, until that task is closed. The message names
 the way out.
 
