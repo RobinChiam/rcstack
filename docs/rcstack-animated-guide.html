@@ -51,7 +51,7 @@
   border-radius:11px;padding:11px 14px;overflow:hidden;color:var(--mut);
 }
 @media(hover:hover) {
-  #g .controls button:hover,#g .flows button:hover {background:var(--cd);box-shadow:inset 0 0 0 1px var(--bd)}
+  #g .controls button:hover,#g .flows button:not([aria-pressed=true]):hover {background:var(--cd);box-shadow:inset 0 0 0 1px var(--bd)}
 }
 #g .flows b {display:block;font-size:16px;font-weight:650}
 #g .flows small {display:block;font-size:13px}
@@ -207,6 +207,8 @@
     #g .notes {min-height:70px}
   }
 }
+#g .sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#g .levels{list-style:none;padding-left:0}
 </style>
 </head>
 <body>
@@ -227,6 +229,7 @@
   <section id="stage" aria-label="Example workflow">
     <div id="track"></div>
     <svg id="lines" aria-hidden="true"></svg>
+    <p id="status" class="sr" role="status"></p>
     <div class="notes"><div class="now"><strong id="ti"></strong><p id="tx"></p></div></div>
   </section>
   <footer>
@@ -239,14 +242,14 @@
       (instructions for a task) and a model for each role. Only tiers 2 and 3 save task progress and log completed runs.</p>
       <p>A tier describes risk. A separate score describes the evidence for the current version.
       Scripts calculate it from check results and review findings. AI models never grade their own work.</p>
-      <ol start="0">
+      <ul class="levels">
         <li><b>A0</b> &nbsp; No passing mechanical checks recorded.</li>
         <li><b>A1</b> &nbsp; Basic checks pass. Without an independent audit, this is the limit.</li>
         <li><b>A2</b> &nbsp; A1 plus automated behavior tests and independent approval with no blockers.</li>
         <li><b>A3</b> &nbsp; A2 plus extra security or edge-case checks, review by a model from a different vendor than every builder, and no major issues.</li>
-      </ol>
+      </ul>
       <p>Review covers the whole change. Every new commit resets the score to A0.
-      A failed check or a blocker sends the change back to the builder. The revised work needs fresh checks and any required review.</p>
+      A failed check, a blocker or, at tier 3, a major issue sends the change back to the builder. The revised work needs fresh checks and any required review.</p>
     </details>
     <p class="fine">Illustration only. No files are changed or published.</p>
   </footer>
@@ -256,7 +259,7 @@
 // Each step names a station, its explanation, the evidence level and a visual cue.
 // Revisited stations stay in place. The final two steps share the run log.
 const NODES = {
-  ask:['Ask','You'], route:['Route','rc-router'], plan:['Plan','Planner'],
+  ask:['Ask','You'], route:['Route','rc-router'], read:['Read','AI'], plan:['Plan','Planner'],
   gate:['Sign off','You'], build:['Build','Builder'], verify:['Check','Scripts'],
   audit:['Review','Other AI'], decide:['Decide','You'], done:['Log run','rcstack']
 };
@@ -269,7 +272,8 @@ const FLOWS = [
   {id:'t0',name:'Question',risk:'Read only',need:0,icon:'question',
    request:'Where do I find my reports?',end:['Answer','AI'],steps:[
     ['ask','You ask a question','The AI only needs to read the project. No files change.',0],
-    ['route','Straight to the answer','rc-router spots a lookup. It skips planning and building.',0],
+    ['route','Straight to an answer','rc-router spots a lookup. It skips planning and building.',0],
+    ['read','Look, don’t touch','An AI model reads the project to find the answer.',0],
     ['done','You get a reply','“Open Reports in the sidebar.” No task record or run log is saved.',0,'ok']
   ]},
   {id:'t1',name:'Quick edit',risk:'Easy to undo',need:1,icon:'edit',
@@ -334,7 +338,7 @@ function stations(flow) {
   const ids=[...new Set(flow.steps.map(step=>step[0]))];
   return ids.map(id=>{
     const [label,actor]=id==='done' && flow.end ? flow.end : NODES[id];
-    const zone=id==='ask'||(id==='route' && flow.need>0) ? 0 : id==='done'||id==='decide' ? 2 : 1;
+    const zone=id==='ask'||id==='route' ? 0 : id==='done'||id==='decide' ? 2 : 1;
     return {id,label,actor,zone};
   });
 }
@@ -355,6 +359,7 @@ const icons={
   ask:'M-10-5q0-3 3-3H7q3 0 3 3V3q0 3-3 3H-2l-5 4V6q-3 0-3-3zM-5-3h10M-5 1h6',
   route:'M0 10V3Q0-3 6-3H10M6-7l4 4-4 4M0 3q0-9-6-9h-4M-6-10l-4 4 4 4',
   plan:'M-7-10h10l5 5v15H-7zM-3-2h7M-3 3h7M2-10v6h6',
+  read:'M0-6q-4-3-10-2V8q6-1 10 2 4-3 10-2V-8q-6-1-10 2V10',
   gate:'M-4-7v14M4-7v14',build:'M-5-6l-6 6 6 6M5-6l6 6-6 6M2-9l-4 18',
   verify:'M0-10l9 3v7c0 5-4 8-9 11-5-3-9-6-9-11v-7zM-4 0l3 3 5-6',
   audit:'M-2-2m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M3 3l7 7',
@@ -371,7 +376,7 @@ const buttons=FLOWS.map((flow,index)=>{
   button.type='button';
   button.dataset.flow=flow.id;
   button.innerHTML=icon(flow.icon)+`<span><b>${flow.name}</b><small>${flow.risk}</small></span><i></i>`;
-  button.onclick=()=>{fi=index;t=0;render()};
+  button.onclick=()=>{fi=index;t=0;render();announce(true)};
   $('#flows').append(button);
   const heading=document.createElement('h2'),list=document.createElement('ol');
   heading.textContent=`${flow.name} · ${flow.risk} (Tier ${index}, needs A${flow.need})`;
@@ -379,7 +384,7 @@ const buttons=FLOWS.map((flow,index)=>{
     const item=document.createElement('li');
     const label=document.createElement('b');
     label.textContent=title+'. ';
-    item.append(label,(id==='ask'?'“'+flow.request+'” ':'')+text);
+    item.append(label,(id==='ask'?'“'+flow.request+'” ':text.includes('\n')?'\n':'')+text);
     list.append(item);
   });
   $('#txt').append(heading,list);
@@ -401,7 +406,9 @@ function draw() {
   zones=['Start','Work','End'].map(name=>{
     const zone=document.createElement('div');
     zone.className='zone';
-    zone.innerHTML=`<span class="phase">${name}</span>`;
+    zone.setAttribute('role','list');
+    zone.setAttribute('aria-label',name);
+    zone.innerHTML=`<span class="phase" aria-hidden="true">${name}</span>`;
     track.append(zone);
     return zone;
   });
@@ -410,6 +417,7 @@ function draw() {
     const symbol=id==='done' && !flow.end?'log':id;
     const el=document.createElement('div');
     el.className='n';
+    el.setAttribute('role','listitem');
     el.innerHTML=`<div class="disc">${icon(symbol)}
       <svg class="ring" viewBox="0 0 48 48" aria-hidden="true">
         <circle cx="24" cy="24" r="22" pathLength="1" stroke-dasharray="1 1"/>
@@ -521,8 +529,14 @@ function setPlay(value) {
   last=0;
   if(value)frameId=requestAnimationFrame(frame);
 }
+// Speak only when the viewer steps or switches, never while the loop plays.
+function announce(withRequest) {
+  const [,title,text]=stateAt(FLOWS[fi],TL[fi],t).step;
+  $('#status').textContent=(withRequest?`${FLOWS[fi].name}: ${FLOWS[fi].request} `:'')+`${title}. ${text}`;
+}
 function move(delta) {
   setPlay(false);
+  const before=fi;
   let index=stateAt(FLOWS[fi],TL[fi],t).stepIndex+delta;
   if(index<0 || index>=FLOWS[fi].steps.length) {
     fi=(fi+delta+FLOWS.length)%FLOWS.length;
@@ -531,6 +545,7 @@ function move(delta) {
   const stop=TL[fi].seg.find(s=>s.node && s.step===index);
   t=stop.at;
   render();
+  announce(fi!==before);
 }
 $('#prev').onclick=()=>move(-1);
 $('#next').onclick=()=>move(1);
