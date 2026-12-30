@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How rcstack works</title>
+<style>
+:root{color-scheme:light dark;
+--d-fg:#1b1d28;--d-mut:#5a5e70;--d-card:#fff;--d-soft:#f3f4f8;--d-bd:#d9dce6;--d-pri:#4a45d6;--d-prif:#fff;--d-ok:#17784a;--d-bad:#c22f2f;--d-warn:#925a00}
+@media (prefers-color-scheme:dark){:root{--d-fg:#ecedf5;--d-mut:#a8acbf;--d-card:#1c1e29;--d-soft:#242735;--d-bd:#3a3e50;--d-pri:#9a9cff;--d-prif:#14151e;--d-ok:#5dd394;--d-bad:#ff8379;--d-warn:#f2b957}}
+#g{--fg:var(--foreground,var(--d-fg));--mut:var(--muted-foreground,var(--d-mut));--cd:var(--card,var(--d-card));--soft:var(--muted,var(--d-soft));--bd:var(--border,var(--d-bd));--pri:var(--primary,var(--d-pri));--prif:var(--primary-foreground,var(--d-prif));--ok:var(--success,var(--d-ok));--bad:var(--destructive,var(--d-bad));--warnc:var(--warning,var(--d-warn));
+max-width:1080px;margin:0 auto;color:var(--fg);font-family:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);line-height:1.45}
+#g *{box-sizing:border-box}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+h1{font-size:1.25rem;margin:0;font-weight:650;letter-spacing:-.01em}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,summary:focus-visible{outline:3px solid var(--pri);outline-offset:2px}
+#play{min-height:44px;min-width:104px;border:1px solid var(--bd);border-radius:22px;background:var(--cd);font-weight:600;font-size:.9rem;padding:0 16px}
+.flows{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.flows button{position:relative;overflow:hidden;min-height:56px;text-align:left;padding:8px 12px;border:1px solid var(--bd);border-radius:10px;background:var(--cd)}
+.flows b{display:block;font-size:.9rem;font-weight:600}
+.flows span{font-size:.8rem;color:var(--mut)}
+.flows i{position:absolute;left:0;bottom:0;height:3px;width:100%;background:var(--pri);transform:scaleX(0);transform-origin:left}
+.flows [aria-pressed=true]{border-color:var(--pri);box-shadow:inset 0 0 0 1px var(--pri)}
+svg#d{display:block;width:100%;height:auto;overflow:visible}
+#d text{fill:var(--fg);font-family:inherit}
+.zone{fill:var(--soft);transition:fill .4s}.zone.on{fill:color-mix(in srgb,var(--pri) 11%,var(--soft))}
+#d .zt{font-size:11px;font-weight:700;letter-spacing:.09em;fill:var(--mut);transition:fill .4s}#d .zt.on{fill:var(--pri)}
+.e{fill:none;stroke:var(--mut);stroke-opacity:.5;stroke-width:1.75}.e.alt{stroke-dasharray:3 5}
+.f{fill:none;stroke:var(--pri);stroke-width:3.5;stroke-linecap:round}.f.bad{stroke:var(--bad)}.f.ret{stroke:var(--ok)}
+.n .bg{fill:var(--cd);stroke:var(--bd);stroke-width:2;transition:fill .3s,stroke .3s}
+.n .ic{fill:none;stroke:var(--mut);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:stroke .3s}
+.n .ring{fill:none;stroke:var(--pri);stroke-width:4;stroke-linecap:round}
+.n .halo{fill:var(--pri);opacity:0}
+.n.seen .bg{stroke:var(--pri)}.n.seen .ic{stroke:var(--pri)}
+.n.on .bg{fill:var(--pri);stroke:var(--pri)}.n.on .ic{stroke:var(--prif)}
+.n.bad .bg{fill:var(--bad);stroke:var(--bad)}.n.bad .ring{stroke:var(--bad)}.n.bad .halo{fill:var(--bad)}.n.bad .ic{stroke:var(--cd)}
+.n.ok .bg{fill:var(--ok);stroke:var(--ok)}.n.ok .ring{stroke:var(--ok)}.n.ok .halo{fill:var(--ok)}.n.ok .ic{stroke:var(--cd)}
+#d .nt{font-size:14px;font-weight:650}#d .ns{font-size:11.5px;fill:var(--mut)}
+#d .lt{font-size:11.5px;fill:var(--mut);transition:fill .3s}#d .lt.on{fill:var(--pri);font-weight:650}#d .lt.bad{fill:var(--bad);font-weight:650}#d .lt.ret{fill:var(--ok);font-weight:650}
+.pl rect{fill:var(--cd);stroke:var(--bd);transition:fill .3s,stroke .3s}#d .pl text{font-size:11.5px;transition:fill .3s}
+.pl.on rect{fill:var(--pri);stroke:var(--pri)}#d .pl.on text{fill:var(--prif)}
+.gate path{stroke:var(--mut);stroke-width:4;stroke-linecap:round;transition:stroke .3s}.gate.on path{stroke:var(--warnc)}#d .gate.on text{fill:var(--warnc);font-weight:650}
+.pk{fill:var(--pri);stroke:var(--cd);stroke-width:2}.pk.bad{fill:var(--bad)}.pk.ret{fill:var(--ok)}
+.now{display:grid;grid-template-columns:1fr 300px;gap:20px;align-items:center;margin-top:12px;padding:16px;border:1px solid var(--bd);border-radius:var(--radius,12px);background:var(--cd);min-height:118px}
+#ti{font-size:1.05rem;font-weight:650;margin:0 0 4px}#tx{margin:0;font-size:.95rem;min-height:2.9em}
+.lad{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 6px;padding:0;list-style:none}
+.lad li{height:34px;display:grid;place-items:center;border-radius:7px;background:var(--soft);color:var(--mut);font-weight:650;font-size:.85rem;border:2px solid transparent;transition:background .4s,color .4s}
+.lad li.got{background:var(--ok);color:var(--cd)}.lad li.need{border-color:var(--ok)}
+.ev{font-size:.8rem;color:var(--mut);margin:0}
+.help{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0 0;padding:0;list-style:none;font-size:.82rem;color:var(--mut)}
+.help li{padding:10px 12px;border-radius:10px;background:var(--soft)}
+.help b{display:block;color:var(--fg);font-family:var(--font-mono,ui-monospace,monospace);font-size:.85rem}
+details{margin-top:12px;font-size:.9rem}summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
+details h2{font-size:.95rem;margin:12px 0 4px}details ol{margin:0;padding-left:22px}
+.note{font-size:.8rem;color:var(--mut);margin:8px 0 0}
+#g.nar .flows,#g.nar .help{grid-template-columns:1fr 1fr}#g.nar .now{grid-template-columns:1fr;gap:12px}
+#g.nar #tx{min-height:5.8em}
+</style>
+</head>
+<body>
+<main id="g">
+<div class="top"><h1>How rcstack works</h1><button id="play" type="button">Pause</button></div>
+<div class="flows" id="flows" role="group" aria-label="Choose a workflow"></div>
+<div id="stage"></div>
+<div class="now"><div><p id="ti"></p><p id="tx"></p></div>
+<div><ol class="lad" id="lad" aria-label="Evidence level"><li>A0</li><li>A1</li><li>A2</li><li>A3</li></ol><p class="ev" id="ev"></p></div></div>
+<ul class="help"><li><b>rc-setup</b>Checks your models and links</li><li><b>rc-init</b>Prepares a repository</li><li><b>rc-doctor</b>Finds drift from repo rules</li><li><b>rc-retro</b>Proposes tuning from past runs</li></ul>
+<details><summary>Read the workflows as text</summary><div id="txt"></div></details>
+<p class="note">Illustration only: no real job is running. Real runs can also pause, block or stop.</p>
+</main>
+<script>
+/* guide-model:start */
+const NODES=[
+ {id:'ask',t:'Ask',s:'you',z:0},{id:'route',t:'Route',s:'rc-router',z:0},
+ {id:'plan',t:'Plan',s:'planner',z:1},{id:'build',t:'Build',s:'builder',z:1},{id:'verify',t:'Verify',s:'scripts',z:1},{id:'audit',t:'Audit',s:'other model',z:1},
+ {id:'decide',t:'Decide',s:'you',z:2},{id:'done',t:'Done',s:'closed',z:2}];
+const EDGES={'ask>route':'main','route>plan':'main','plan>build':'main','build>verify':'main','verify>audit':'main','audit>decide':'main','decide>done':'main',
+ 'route>build':'alt','verify>done':'alt','route>done':'alt','verify>build':'bad','audit>build':'bad','done>ask':'ret'};
+// Each step: [node, title, text, evidence level after it, kind]
+const FLOWS=[
+ {id:'t2',name:'Build a feature',tier:'Tier 2',need:2,steps:[
+  ['ask','You ask','"Add CSV export to the reports page." Every request enters through one front door.',0],
+  ['route','The router picks the route','It reads your profile and rules, sets the risk tier, then picks one of 20 playbooks and a model for each role.',0],
+  ['plan','Plan before code','Research and a short spec agree what will change and how it will be proven.',0],
+  ['build','Build in small slices','The builder commits code with tests and hands back a receipt of what changed.',0],
+  ['verify','A check fails','Scripts check the work, not opinions. One test fails, so nothing moves forward.',0,'bad'],
+  ['build','Fix the cause','The exact failure goes back to the builder. Checks are never weakened to get a pass.',0],
+  ['verify','Checks pass','The checks run again, and a script compares the receipt with git.',1,'ok'],
+  ['audit','A different model audits','A reviewer that built none of it looks for problems. No blockers are left open.',2],
+  ['decide','You decide','You get a Review Map: the summary, the risks and the evidence. Nothing ships until you approve.',2],
+  ['done','Approved and closed','The run is logged. Later, rc-retro can use that log to propose tuning.',2,'ok']]},
+ {id:'t0',name:'Ask a question',tier:'Tier 0',need:0,steps:[
+  ['ask','You ask','"What does this function do?"',0],
+  ['route','Read-only, so no ceremony','Nothing will change, so the router skips planning, building and auditing.',0],
+  ['done','Answered','You get a direct answer. No files, task records or logs are created.',0,'ok']]},
+ {id:'t1',name:'Make a quick change',tier:'Tier 1',need:1,steps:[
+  ['ask','You ask','"Tighten the spacing on this prototype."',0],
+  ['route','Easy to undo, so go fast','The router skips the spec and sends the work straight to a fast builder.',0],
+  ['build','Make the change','Small edits that you can see and steer.',0],
+  ['verify','Quick checks still run','Format, lint and type checks must pass.',1,'ok'],
+  ['done','Confirmed','You get two lines: what changed, and the result of the check.',1,'ok']]},
+ {id:'t3',name:'Change something sensitive',tier:'Tier 3',need:3,steps:[
+  ['ask','You ask','"Change how login sessions expire."',0],
+  ['route','Sensitive path detected','Login, infrastructure and installer files always take the strictest route.',0],
+  ['plan','Plan for attacks','The spec lists how the change could be misused.',0],
+  ['gate','Paused for your sign-off','No one builds until you approve the spec.',0],
+  ['build','Build the smallest change','Every failure mode in the spec gets its own test.',0],
+  ['verify','Hardened checks pass','Security and edge-case checks run as well as the usual tests.',1,'ok'],
+  ['audit','The audit finds a blocker','A reviewer from another vendor tries to break the change, and succeeds.',1,'bad'],
+  ['build','Fix the cause','New work makes the old evidence stale, so proof starts again.',0],
+  ['verify','Hardened checks pass','Everything runs again on the repaired work.',1,'ok'],
+  ['audit','The audit is clean','No blockers or major findings are left open.',3],
+  ['decide','You decide','At this tier, missing evidence cannot be waved through.',3],
+  ['done','Approved and closed','The run is logged. Later, rc-retro can use that log to propose tuning.',3,'ok']]}];
+const HOLD=2500,MOVE=750,FADE=700;
+function timeline(flow){
+ const seg=[];let at=0;const add=(o,d)=>{seg.push({...o,at,dur:d});at+=d;};
+ flow.steps.forEach((s,i)=>{
+  if(i){const p=flow.steps[i-1][0],a=p==='gate'?'plan':p,b=s[0]==='gate'?'build':s[0];
+   const half=s[0]==='gate'?[0,.5]:p==='gate'?[.5,1]:[0,1];
+   add({edge:a+'>'+b,from:half[0],to:half[1],step:i-1},MOVE);}
+  add({node:s[0],step:i},HOLD+(s[2].length>85?700:0));});
+ if(flow.need>=2)add({edge:'done>ask',from:0,to:1,step:flow.steps.length-1},1800);
+ add({fade:true,step:flow.steps.length-1},FADE);
+ return{seg,total:at};}
+function stateAt(flow,tl,ms){
+ let i=tl.seg.findIndex(s=>ms<s.at+s.dur);if(i<0)i=tl.seg.length-1;
+ const cur=tl.seg[i],p=Math.min(1,Math.max(0,(ms-cur.at)/cur.dur)),edges={},seen=new Set();
+ for(let k=0;k<=i;k++){const s=tl.seg[k];
+  if(s.node)seen.add(s.node);
+  if(s.edge){if(EDGES[s.edge]==='bad'){delete edges['build>verify'];delete edges['verify>audit'];['verify','audit'].forEach(n=>seen.delete(n));}
+   if(s.edge==='build>verify')delete edges['verify>build'],delete edges['audit>build'];
+   edges[s.edge]=k<i?s.to:s.from+(s.to-s.from)*p;}}
+ return{cur,p,edges,seen,step:flow.steps[cur.step],stepIndex:cur.step};}
+/* guide-model:end */
+
+const $=s=>document.querySelector(s),NS='http://www.w3.org/2000/svg',root=$('#g');
+const ICON={ask:'M-9-7h18v11H1l-5 5v-5h-5z',route:'M0-10V10M0-7h8l3 3-3 3H0M0 1h-7l-3 3 3 3h7',plan:'M-7-10h10l5 5v15H-7zM-3-2h7M-3 3h7',build:'M-5-7l-6 7 6 7M5-7l6 7-6 7',verify:'M0-11l9 3v7c0 6-4 9-9 12-5-3-9-6-9-12v-7zM-4 0l3 3 5-6',audit:'M-2-2m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M3 3l7 7',decide:'M-4-5a4 4 0 1 0 8 0a4 4 0 1 0-8 0M-9 10c0-5 4-7 9-7s9 2 9 7',done:'M-9 0l6 7L10-7'};
+function geo(nar){
+ if(nar){const y=i=>48+i*92,P={};NODES.forEach((n,i)=>P[n.id]=[130,y(i)]);
+  const rl=(a,b,x)=>`M262 ${a}H${x-14}Q${x} ${a} ${x} ${a+14}V${b-14}Q${x} ${b} ${x-14} ${b}H262`;
+  const ll=(a,b,x)=>`M103 ${a}H${x+12}Q${x} ${a} ${x} ${a-12}V${b+12}Q${x} ${b} ${x+12} ${b}H103`;
+  return{w:360,h:744,r:25,P,lab:(p)=>[p[0]+36,p[1]-1,p[1]+15,'start'],
+   zones:[[4,4,352,180],[4,188,352,364],[4,556,352,184]],zt:i=>[[28,24],[28,208],[28,576]][i],
+   E:{'route>build':rl(136,320,292),'verify>done':rl(420,694,304),'route>done':rl(146,684,336),'verify>build':ll(416,332,74),'audit>build':ll(508,320,46),'done>ask':ll(692,48,16)},
+   L:{'route>build':[287,234,'T1','end'],'verify>done':[299,470,'T1','end'],'route>done':[331,400,'T0','end'],'verify>build':[79,378,'fail','start'],'audit>build':[51,466,'blocker','start'],'done>ask':[24,646,'rc-retro','start']},
+   gate:[130,278,'h',152,282,'start'],pills:[[28,107],[28,130],[28,153]],pw:68};}
+ const P={};NODES.forEach((n,i)=>P[n.id]=[46+i*95.4,222]);const X=k=>P[k][0];
+ const up=(a,b,c)=>`M${a} 193C${a} ${c} ${b} ${c} ${b} 193`,dn=(a,b,c)=>`M${a} 292C${a} ${c} ${b} ${c} ${b} 292`;
+ return{w:760,h:436,r:27,P,lab:p=>[p[0],p[1]+46,p[1]+62,'middle'],
+  zones:[[2,2,186,432],[192,2,379,432],[575,2,183,432]],zt:i=>[[14,22],[204,22],[587,22]][i],
+  E:{'route>build':up(X('route')+9,X('build'),122),'verify>done':up(X('verify')+4,X('done')-9,104),'route>done':up(X('route')-7,X('done')+7,8),'verify>build':dn(X('verify'),X('build')+8,338),'audit>build':dn(X('audit'),X('build')-8,392),
+   'done>ask':`M${X('done')} 292V392Q${X('done')} 408 ${X('done')-16} 408H62Q46 408 46 392V292`},
+  L:{'route>build':[(X('route')+X('build'))/2+4,133,'Tier 1: skip the spec','middle'],'verify>done':[(X('verify')+X('done'))/2,120,'Tier 1: no audit needed','middle'],'route>done':[380,49,'Tier 0: direct answer','middle'],'verify>build':[(X('verify')+X('build'))/2+3,320,'failed check','middle'],'audit>build':[(X('audit')+X('build'))/2,383,'blocker found','middle'],'done>ask':[380,425,'run log, then rc-retro proposes tuning','middle']},
+  gate:[(X('plan')+X('build'))/2,222,'v',(X('plan')+X('build'))/2,197,'middle'],pills:[[101,296],[101,320],[101,344]],pw:80};}
+const el=(t,a,p,x)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(x!=null)e.textContent=x;p&&p.appendChild(e);return e;};
+let V,nar=null;
+function draw(){
+ const G=geo(nar),s=el('svg',{id:'d',viewBox:`0 0 ${G.w} ${G.h}`,role:'img','aria-label':'Animated diagram. Start: you ask and the router picks a route. Middle: plan, build, verify and audit, with loops back to build when a check fails or a blocker is found. End: you decide and the task closes.'});
+ V={z:[],zt:[],n:{},e:{},l:{},pl:[],G};
+ ['START','MIDDLE','END'].forEach((t,i)=>{const z=G.zones[i];V.z.push(el('rect',{class:'zone',x:z[0],y:z[1],width:z[2],height:z[3],rx:14},s));const p=G.zt(i);V.zt.push(el('text',{class:'zt',x:p[0],y:p[1]},s,t));});
+ for(const k in EDGES){const[a,b]=k.split('>'),A=G.P[a],B=G.P[b],main=EDGES[k]==='main';
+  const vis=main?`M${A}L${B}`:G.E[k];el('path',{class:'e'+(main?'':' alt'),d:vis},s);
+  const c=EDGES[k]==='bad'?' bad':EDGES[k]==='ret'?' ret':'';
+  V.e[k]={f:el('path',{class:'f'+c,d:vis,pathLength:1,'stroke-dasharray':'1 2'},s),A,B,main,kind:c.trim()};V.e[k].len=V.e[k].f.getTotalLength?0:0;}
+ for(const k in G.L){const l=G.L[k];V.l[k]=el('text',{class:'lt',x:l[0],y:l[1],'text-anchor':l[3]},s,l[2]);}
+ ['Profile','Playbook','Rules'].forEach((t,i)=>{const p=G.pills[i],g=el('g',{class:'pl'},s);el('rect',{x:p[0],y:p[1],width:G.pw,height:20,rx:10},g);el('text',{x:p[0]+G.pw/2,y:p[1]+14,'text-anchor':'middle'},g,t);V.pl.push(g);});
+ const g=G.gate;V.gate=el('g',{class:'gate'},s);el('path',{d:g[2]==='v'?`M${g[0]-4} 214v16M${g[0]+4} 214v16`:`M${g[0]-4} ${g[1]-7}v14M${g[0]+4} ${g[1]-7}v14`},V.gate);el('text',{class:'lt',x:g[3],y:g[4],'text-anchor':g[5]},V.gate,'sign-off');
+ NODES.forEach(n=>{const p=G.P[n.id],q=el('g',{class:'n'},s),c=el('g',{transform:`translate(${p})`},q);
+  const halo=el('circle',{class:'halo',r:G.r},c);el('circle',{class:'bg',r:G.r},c);el('path',{class:'ic',d:ICON[n.id]},c);
+  const ring=el('circle',{class:'ring',r:G.r+5,pathLength:1,'stroke-dasharray':'0 2',transform:'rotate(-90)'},c),L=G.lab(p);
+  el('text',{class:'nt',x:L[0],y:L[1],'text-anchor':L[3]},q,n.t);const sub=el('text',{class:'ns',x:L[0],y:L[2],'text-anchor':L[3]},q,n.s);
+  V.n[n.id]={q,halo,ring,sub,z:n.z};});
+ V.pk=el('rect',{class:'pk',x:-8,y:-8,width:16,height:16,rx:5},s);
+ $('#stage').replaceChildren(s);for(const k in V.e)V.e[k].len=V.e[k].f.getTotalLength();
+}
+const TL=FLOWS.map(timeline),RM=matchMedia('(prefers-reduced-motion: reduce)');
+let fi=0,t=0,playing=!RM.matches,last=0,lastKey='';
+const ease=p=>p<.5?2*p*p:1-Math.pow(-2*p+2,2)/2,lerp=(a,b,p)=>[a[0]+(b[0]-a[0])*p,a[1]+(b[1]-a[1])*p];
+// Travel from node centre, along the drawn line, to the next node centre.
+function along(E,p){if(E.main)return lerp(E.A,E.B,p);const at=x=>{const q=E.f.getPointAtLength(x*E.len);return[q.x,q.y];};
+ if(p<.12)return lerp(E.A,at(0),p/.12);if(p>.88)return lerp(at(1),E.B,(p-.88)/.12);return at((p-.12)/.76);}
+function render(){
+ const F=FLOWS[fi],S=stateAt(F,TL[fi],t),c=S.cur,[node,title,text,lev,kind]=S.step,fade=c.fade?1-S.p:1;
+ for(const k in V.e){const E=V.e[k],v=S.edges[k]||0,moving=c.edge===k;let show=v;
+  if(moving&&!E.main){const q=ease(v);show=Math.min(1,Math.max(0,(q-.12)/.76));}else if(moving)show=c.from+(c.to-c.from)*ease(S.p);
+  E.f.style.opacity=show>0?fade:0;E.f.setAttribute('stroke-dashoffset',1-show);
+  if(V.l[k])V.l[k].setAttribute('class','lt'+(v>0&&fade>.4?' '+(E.kind||'on'):''));}
+ for(const id in V.n){const N=V.n[id],on=c.node===id;
+  N.q.setAttribute('class','n'+(on?' on'+(kind?' '+kind:''):S.seen.has(id)&&fade>.4?' seen':''));
+  N.ring.setAttribute('stroke-dasharray',on?`${S.p} 2`:'0 2');N.ring.style.opacity=on?1:0;
+  const h=on?(S.p*c.dur/1100)%1:0;N.halo.setAttribute('r',V.G.r+4+h*13);N.halo.style.opacity=on?.28*(1-h):0;}
+ V.gate.setAttribute('class','gate'+(c.node==='gate'?' on':''));
+ V.pl.forEach((e,i)=>e.setAttribute('class','pl'+(c.node==='route'&&S.p>.12+i*.2?' on':'')));
+ V.n.done.sub.textContent={t0:'answered',t1:'confirmed'}[F.id]||'approved';
+ const E=c.edge&&V.e[c.edge];V.pk.style.opacity=E||c.node==='gate'?1:0;
+ if(E){const q=E.main?c.from+(c.to-c.from)*ease(S.p):ease(S.p);V.pk.setAttribute('transform',`translate(${along(E,q)})`);V.pk.setAttribute('class','pk '+E.kind);}
+ else if(c.node==='gate'){V.pk.setAttribute('transform',`translate(${V.G.gate.slice(0,2)})`);V.pk.setAttribute('class','pk');V.pk.style.opacity=0;}
+ const zi=c.edge==='done>ask'||c.fade?2:node==='gate'?1:V.n[node].z;V.z.forEach((z,i)=>{z.setAttribute('class','zone'+(i===zi?' on':''));V.zt[i].setAttribute('class','zt'+(i===zi?' on':''));});
+ document.querySelectorAll('#flows i').forEach((b,i)=>b.style.transform=`scaleX(${i===fi?Math.min(1,t/TL[fi].total):0})`);
+ const key=fi+':'+S.stepIndex;if(key!==lastKey){lastKey=key;$('#ti').textContent=title;$('#tx').textContent=text;
+  document.querySelectorAll('#flows button').forEach((b,i)=>b.setAttribute('aria-pressed',i===fi));
+  [...$('#lad').children].forEach((l,i)=>l.className=(i<=lev&&(i>0||F.need===0||lev>0)?'got':'')+(i===F.need?' need':''));
+  $('#ev').textContent=`Evidence so far: A${lev}. This route needs A${F.need}. Scripts work it out; the AI never rates itself.`;}
+ root.dataset.flow=F.id;root.dataset.step=S.stepIndex;root.dataset.playing=playing;}
+function frame(n){const dt=Math.min(100,n-(last||n));last=n;if(playing){t+=dt;if(t>=TL[fi].total){t=0;fi=(fi+1)%FLOWS.length;}render();}requestAnimationFrame(frame);}
+function setPlay(v){playing=v;$('#play').textContent=v?'Pause':'Play';root.dataset.playing=v;}
+$('#play').onclick=()=>setPlay(!playing);
+RM.addEventListener('change',()=>{if(RM.matches)setPlay(false);});
+FLOWS.forEach((f,i)=>{const b=document.createElement('button');b.type='button';b.dataset.flow=f.id;b.innerHTML=`<b>${f.name}</b><span>${f.tier}</span><i></i>`;b.onclick=()=>{fi=i;t=playing?0:TL[i].total-FADE-1;render();};$('#flows').append(b);
+ const h=document.createElement('h2'),o=document.createElement('ol');h.textContent=`${f.name} (${f.tier}, needs A${f.need})`;f.steps.forEach(s=>{const l=document.createElement('li');l.textContent=`${s[1]}: ${s[2]}`;o.append(l);});$('#txt').append(h,o);});
+function fit(){const n=root.clientWidth<600;if(n===nar)return;nar=n;root.classList.toggle('nar',n);draw();render();}
+if(!playing)t=TL[0].total-FADE-1; // reduced motion: start on the finished route, not a blank one
+setPlay(playing);fit();new ResizeObserver(fit).observe(root);requestAnimationFrame(frame);
+window.__seek=(f,ms)=>{setPlay(false);fi=f;t=ms;render();};
+</script>
+</body>
+</html>
