@@ -11,9 +11,10 @@ library of portable skills, and deterministic gates that decide when work is don
 Version `0.4.0`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
 
-[Download the animated guide](https://github.com/RobinChiam/rcstack/raw/v0.4.0/docs/rcstack-animated-guide.html)
-and open it in a browser to follow four requests through the risk tiers. The
-[standalone HTML file](docs/rcstack-animated-guide.html) works offline and includes a text walkthrough.
+To watch four requests move through the risk tiers, open the
+[animated guide](docs/rcstack-animated-guide.html) in a browser. On GitHub, use
+**Download raw file** and open the saved HTML file. It works offline and includes
+a text walkthrough.
 
 ## What changed in 0.4.0
 
