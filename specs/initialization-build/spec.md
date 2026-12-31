@@ -1,6 +1,6 @@
 # `rcstack-beta` Technical Specification (`specs/initialization-build/spec.md`)
 
-**Status:** Canonical System Specification (`0.3.6`)
+**Status:** Canonical System Specification (`0.4.0`)
 **Runtime Requirement:** Node.js `>=20` (ESM, zero third-party `npm` runtime dependencies; built-in `node:test`) + POSIX `bash` + `git`
 
 `rcstack-beta` is a personal multi-model agent operating system, portable skills library, and unified front-door router built natively for **T3 Code** (multi-provider orchestration via `orchestrator_capabilities` / `delegate_task` + ACP shell fallback) with graceful single-harness degradation in standalone CLIs (**Claude Code**, **Codex CLI**, **Antigravity**, **Cursor**).

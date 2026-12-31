@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-31
+
+### Before upgrading
+
+- Finish or close active tasks before upgrading from 0.3.6 or earlier. If you see `LEGACY_STATE`, follow the [recovery instructions](README.md#before-upgrading-or-rolling-back).
+- Replace symlinked profiles with regular files. Review local profile changes before syncing the new nested Tier 3 path rules.
+- Older installations cannot read version 2 task records. Resolve active tasks before rolling back.
+
+### Routing and review
+
+- Add an [offline animated guide](docs/rcstack-animated-guide.html) with four example requests, playback controls, reduced motion support and a text walkthrough.
+
+- Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
+- Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
+- Add focused delegation, plan checks, goal-level evidence, optional chat handoffs and diagnosis of repeated failures (DEC-049).
+- Load specialist instructions on demand, distinguish simulated spikes from protected work and review the full prototype range on promotion (DEC-050).
+- Add workflow readiness and partial adoption guidance, protect diagnostic baselines and distinguish telemetry observations from hypotheses (DEC-051).
+- Separate publication from delivery, check exact audit coverage and contributors, and require explicit acceptance of allowed assurance gaps (DEC-043, DEC-044).
+- Preserve blocked work, recover the original review range across devices, check assumptions on single tasks, support chat-only read-only investigations and distinguish provider failures (DEC-045, DEC-046).
+- Correct the CLI's default Socratic session projection to T1/A0 without mechanical verification (DEC-047).
+- Reload the domain rules, applicable specs and local profile at each handoff. If classification changes the domain, check the new context and tier before choosing models, even when both tasks require the same assurance (`DEC-041`, `DEC-042`).
+- Route each independently checkable outcome in one request through its own playbook: a compact chat plan (ID, outcome, provisional playbook, tier/floor, prerequisites, completion condition) without an extra approval step, a single-outcome fast path, one task at a time with per-task live resolution, gates and escalation, no inherited assurance or authorization, explicit missing/partial/blocked/refused reporting, refusals never retried as outages, and a chat-only plan with no queue persistence (`DEC-040`).
+
+### CLI and telemetry
+
 - Fix `rcstack gate` reporting PASS when the runtime directory is unreadable, when task or receipt state changes between its reads, or when it is invoked through a path alias. An empty `RCSTACK_HOME` is treated as unset (DEC-060 through DEC-063, DEC-066).
 - Fix `rcstack uninstall`, `rollback` and `update` running for real when a path option was given no value and swallowed a following `--dry-run`. A missing or empty path value is now a usage error in every command.
 - Fix `gate --receipt -`, `rcstack log`, `rc-receipt.mjs --receipt -` and `rc-state.mjs --admit-receipt -` rejecting stdin input that arrives late or is larger than 64 KiB.
@@ -14,6 +39,9 @@
 - Thirteen playbooks defer receipt admission and shipping mechanics to the router instead of restating older commands, and state what a task below its assurance floor needs before it can ship (DEC-101).
 - The test files no longer pass inherited `RCSTACK_HOME` or git location variables to fixtures. Before this, running the suite from a git hook in a linked worktree could write into the real repository.
 - Accept DEC-058 through DEC-102 and sign off the audit's protected-path proposals (DEC-103).
+
+### Release packaging and installation
+
 - The release installer never lets a path option swallow a following option, treats a truncated download as a syntax error instead of running a different program, keeps the verified tree until a signalled install finishes, and shows profile synchronization in its preview (DEC-225 through DEC-228).
 - `rcstack uninstall` removes only links that resolve into the selected distribution. `doctor` and `uninstall` agree on every spelling of the runtime path: a linked parent directory is accepted, and a runtime root that is itself a symlink is refused by both (select the real directory) (DEC-229, DEC-230).
 - `rcstack rollback` never overwrites a profile saved while it runs, refuses targets that are not regular files, and finishes its replacement before acting on a signal. `rcstack profile validate` refuses linked and special files, and `doctor` rejects links inside the installed skills (DEC-231 through DEC-234).
@@ -22,18 +50,30 @@
 - The release builder packages exactly the tagged tree: it ignores replace refs and inherited git location variables, neutralizes local attribute, line-ending and tar settings, compares the staged tree with the tag, and refuses a repository whose own attributes change content. Git settings passed only through `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` are dropped, so set `safe.directory` in a config file (DEC-210, DEC-215).
 - The release builder stages in a private directory, publishes the archive and installer as one pair or not at all, refuses asset names that are not regular files, output directories reached through unstable links, control characters in paths, dot segments in repository names and empty path values, and keeps a contending build out instead of mixing assets. A stale build lock is never removed automatically (DEC-211 through DEC-214, DEC-216, DEC-217, DEC-223).
 - Release digests are read without file names, a repository name containing a template marker is kept literally, a build whose assets were published succeeds even when its summary cannot be printed, and tracked names are printed escaped (DEC-218 through DEC-221).
+
+### Receipts and reviewer independence
+
 - The receipt gate checks real commits and the real checkout: it ignores replace refs, grafts and inherited git location variables, resolves `--repo` the way git opens it, accepts only commit IDs or unique prefixes, rechecks the checkout after the evidence is read, and refuses an edit hidden by `assume-unchanged`, `skip-worktree` or a file-system monitor. A sparse checkout with unmodified files is still admitted (DEC-130, DEC-137, DEC-139, DEC-141, DEC-150, DEC-151).
 - Reviewer independence looks past provider, harness, routing, effort and revision labels, so the same model under two spellings no longer counts as its own reviewer. Model names must be printable ASCII with at least one model word and a version; opaque identifiers and bare version labels are refused. Task state recorded earlier with such a reviewer may need a fresh audit (DEC-133, DEC-134, DEC-142).
 - A receipt document must hold exactly one receipt, with no repeated JSON field, no number that becomes an integer only by rounding, double-quoted commit IDs in the YAML form and valid UTF-8. Audit records must sit outside the target tree by whole path segments, are refused when reached through a link before a parent step, and are refused if they change while being read (DEC-131, DEC-132, DEC-135, DEC-136, DEC-140, DEC-143, DEC-144, DEC-147).
 - Receipts are decided in bounded time with a 4 MiB limit, malformed allowed-path lists are rejected instead of throwing, a changed file whose name is not valid UTF-8 is refused, and `rc-receipt.mjs --receipt -` waits for late or large stdin (DEC-138, DEC-145, DEC-146, DEC-148, DEC-149).
+
+### Installation and profile backups
+
 - The installer refuses to replace a `dist` directory it did not create, to write through any destination that resolves into the source checkout or passes through a planned link, to repoint a CLI link that does not lead into its own `dist`, and to accept an empty or option-like directory value. Every destination check is repeated immediately before the swap, so a late collision keeps the installed `dist` (DEC-190 through DEC-194, DEC-199, DEC-201, DEC-206).
 - Profiles: a main or legacy profile name that is not a regular file is refused, including a symlinked `rcstack-main.yaml`, which earlier installs kept. `--sync-shipped-profiles` publishes a complete backup under a unique name before it overwrites a profile and stops if a profile cannot be compared (DEC-195, DEC-197, DEC-200).
 - The installer ignores inherited git location variables and `CDPATH`, reports an existing install lock in its preview, records a failed `git status` as `unknown` instead of clean, compares link targets byte for byte, and prints names and link targets found on disk escaped (DEC-196, DEC-198, DEC-202 through DEC-205).
+
+### Source verification
+
 - `node scripts/verify.mjs` now runs 71 checks. It fails closed on unreadable owned files, holds the shipped profile to the Tier 3 paths listed in `AGENTS.md`, and rejects a profile that lowers any gate a tier requires, pairs a builder with itself under another spelling, or names a model with a character outside printable ASCII (DEC-156, DEC-157, DEC-159, DEC-182, DEC-183, DEC-185).
 - The ban on concrete model names in skills, rules and contracts catches typographic hyphens, split emphasis and names wrapped across lines, in linear time. Tier 1 verification stays mandatory except for the registered Socratic exception (DEC-155, DEC-158, DEC-160, DEC-172).
 - Script imports are checked through line continuations, loader calls and comments, must stay inside `scripts/`, and any dependency manifest in the owned tree is refused, including workspaces and a linked root manifest (DEC-163 through DEC-166).
 - Document checks count a required section only as a visible level-2 heading, end a fenced example only at its own closing fence, require text in every decision field, and check references written with a leading `./`. Recursive globs match whole path segments without slow backtracking, strict YAML indentation accepts only spaces, and schema files with an invalid root or keyword type are refused (DEC-161, DEC-162, DEC-167 through DEC-171, DEC-174, DEC-175, DEC-178, DEC-181).
 - The verifier validates the input the file system selects, refuses arguments it would ignore, prints names escaped, keeps tracked files visible beside look-alike ignored names, and ignores git locations and settings injected through the environment (DEC-173, DEC-176, DEC-177, DEC-179, DEC-180, DEC-184).
+
+### Task state and gate behavior
+
 - **Upgrade note, task state.** Task state is now filed per repository, under the folder name plus a hash of its git directory, so two repositories with the same folder name no longer share a task; linked worktrees of one repository still do. A task recorded under the old name-only layout stops with `LEGACY_STATE` until that record is closed with `--repo-name`; continuing it does not clear the stop. Finish or close open tasks before upgrading (DEC-107).
 - A tag, remote ref or other ref named like the checked-out branch can no longer change which task the branch names, which could make `rcstack gate` pass a blocked task. `init` works only on the checked-out branch, and a detached HEAD is refused (DEC-104, DEC-116).
 - A runtime that exists but cannot be read, a shadow history that lost a commit, a detached shadow HEAD, a linked or special file on a state path, and a lock or guard that is not a regular file are reported as errors instead of being read as "no active task" or waited on. A short write never publishes a truncated record (DEC-105, DEC-106, DEC-113 through DEC-115, DEC-117, DEC-122).
@@ -49,20 +89,10 @@
 - The state gate, `reconcile` and the review and shipping checks refuse an edit hidden by an index mark or a file-system monitor, using the receipt gate's clean-tree check (DEC-241).
 - `gate --receipt` fails when the branch has a task in the old state layout, naming the record and the command that closes it, and fails on any task-state error except a detached HEAD. A damaged task record therefore blocks the receipt gate until it is abandoned (DEC-244).
 - `rc-state.mjs` refuses a runtime path that could mean two locations with `AMBIGUOUS_PATH`, stops reading a receipt at the 4 MiB limit, and prints an unsupported path escaped (DEC-242, DEC-243, DEC-245).
+
+### Known limitation
+
 - Known inconsistency: `rcstack version`, `profile`, `rollback` and `update` still follow a runtime path that the gate, `stats`, `log` and the state commands refuse as ambiguous.
-
-- Require independent audit records and author rosters for A2/A3. Legacy receipts retain at most A1 without evidence (DEC-053).
-- Persist degraded runs and separate review disclosure from revision-specific shipping acceptance (DEC-054, DEC-055). Older runtimes cannot read v2 task state. See the README before upgrading.
-
-- Add focused delegation, plan checks, goal-level evidence, optional chat handoffs and diagnosis of repeated failures (DEC-049).
-- Load specialist instructions on demand, distinguish simulated spikes from protected work and review the full prototype range on promotion (DEC-050).
-- Add workflow readiness and partial adoption guidance, protect diagnostic baselines and distinguish telemetry observations from hypotheses (DEC-051).
-
-- Separate publication from delivery, check exact audit coverage and contributors, and require explicit acceptance of allowed assurance gaps (DEC-043, DEC-044).
-- Preserve blocked work, recover the original review range across devices, check assumptions on single tasks, support chat-only read-only investigations and distinguish provider failures (DEC-045, DEC-046).
-- Correct the CLI's default Socratic session projection to T1/A0 without mechanical verification (DEC-047).
-- Reload the domain rules, applicable specs and local profile at each handoff. If classification changes the domain, check the new context and tier before choosing models, even when both tasks require the same assurance (`DEC-041`, `DEC-042`).
-- Route each independently checkable outcome in one request through its own playbook: a compact chat plan (ID, outcome, provisional playbook, tier/floor, prerequisites, completion condition) without an extra approval step, a single-outcome fast path, one task at a time with per-task live resolution, gates and escalation, no inherited assurance or authorization, explicit missing/partial/blocked/refused reporting, refusals never retried as outages, and a chat-only plan with no queue persistence (`DEC-040`).
 
 ## 0.3.6 — 2026-12-09
 

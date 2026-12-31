@@ -8,8 +8,22 @@ library of portable skills, and deterministic gates that decide when work is don
 `delegate_task`), and it degrades to honest single-harness execution in standalone CLIs
 (Claude Code, Codex CLI, Antigravity, Cursor).
 
-Version `0.3.6`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
+Version `0.4.0`. MIT License. Requires Node.js `>=20`, `bash`, and `git`. No npm dependencies.
 `specs/initialization-build/spec.md` is the canonical system specification; `AGENTS.md` is the repo law.
+
+[Download the animated guide](https://github.com/RobinChiam/rcstack/raw/v0.4.0/docs/rcstack-animated-guide.html)
+and open it in a browser to follow four requests through the risk tiers. The
+[standalone HTML file](docs/rcstack-animated-guide.html) works offline and includes a text walkthrough.
+
+## What changed in 0.4.0
+
+The router now handles independent outcomes separately and can investigate a question
+in chat without opening a task. For reviewed work, the gate checks which commits and
+contributors the audit covered. Publication requires its own approval.
+
+Task records now distinguish repositories with the same folder name. Installation and
+rollback check which files they can safely replace. See the [changelog](CHANGELOG.md)
+for profile changes, stricter receipt checks and known limitations.
 
 ## How it works
 
@@ -150,7 +164,10 @@ it that way, because it copies whole directories into `dist/`.
 
 ## Install
 
-Download `install.sh` from the [v0.3.6 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.3.6)
+**Upgrading from 0.3.6 or earlier?** Finish or close open tasks first. If you already
+upgraded and see `LEGACY_STATE`, follow the [recovery instructions](#before-upgrading-or-rolling-back).
+
+Download `install.sh` from the [v0.4.0 release](https://github.com/RobinChiam/rcstack/releases/tag/v0.4.0)
 and run `bash install.sh`. It downloads the matching release archive over HTTPS and installs
 it under `~/.rcstack`. Release installs also require `curl` and `tar`.
 

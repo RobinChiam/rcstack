@@ -19,7 +19,7 @@ unset CDPATH # with it, cd can enter another directory than the one named, and p
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_PREFIX
 
-RCSTACK_VERSION="0.3.6"
+RCSTACK_VERSION="0.4.0"
 SKILLS="rc-router rc-setup rc-init rc-doctor rc-retro"
 HARNESSES=".agents .claude .codex .gemini .cursor"
 STAGED_DIRS="rules profiles contracts scripts skills"
