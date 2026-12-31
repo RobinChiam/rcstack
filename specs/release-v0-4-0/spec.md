@@ -21,6 +21,7 @@ The installer embeds the archive URL, SHA-256 digest and source commit.
 | --- | --- | --- | --- |
 | Guide | `docs/rcstack-animated-guide.html`, `specs/rcstack-animated-guide/spec.md` | None | security_builder |
 | Version | `adapters/install.sh`, `tests/install.test.mjs` | None | security_builder |
+| Changelog check | `docs/decisions.md`, `tests/verify.test.mjs` | Release information | security_builder |
 | Release information | `README.md`, `CHANGELOG.md`, `specs/initialization-build/spec.md`, `specs/release-v0-4-0/**` | Guide, Version | security_builder |
 
 ## Failure Modes
@@ -36,6 +37,7 @@ The installer embeds the archive URL, SHA-256 digest and source commit.
 - [ ] The candidate includes the guide from ad15819 and the README links to it.
 - [ ] The changelog summarizes upgrades and limitations. Current version references agree.
 - [ ] Both release assets pass the checks below before publication.
+- [ ] The routing test checks DEC-040, DEC-041 and DEC-042 in 0.4.0 and keeps the Unreleased heading.
 
 ## Verification Plan
 

@@ -2315,3 +2315,11 @@ deleted: a changed decision gets a new entry and the old one is marked `Supersed
 - **Decision:** `skills/rc-router/SKILL.md` says that `BLOCKED` returns only to the phase it left and that a task suspended from `AWAITING_REVIEW` may instead return to `EXECUTING`. This is what `scripts/rc-state.mjs` accepts since DEC-111; no other phase has a second way out. The script is unchanged.
 - **Rejected Alternative:** Leaving the exception to the script's error message, which an agent sees only after a wrong step. Describing the rules for evidence during a suspension here as well, which the script already states when they apply.
 - **Guardrail:** `tests/verify.test.mjs` requires the sentence with its exception, refuses the old one without it, and keeps the Tier 3 step that relies on it. `tests/rc-state.test.mjs` tests the transitions themselves.
+
+## DEC-255 — Keep the routing decisions with their first release
+
+- **Date:** 2026-12-31
+- **Status:** Accepted
+- **Decision:** The changelog check for DEC-040, DEC-041 and DEC-042 follows those decisions from Unreleased to the dated 0.4.0 section. Keep Unreleased available for later work.
+- **Rejected Alternative:** Searching the entire file would accept entries in the wrong release. Duplicating the entries under Unreleased would misstate their status.
+- **Guardrail:** `tests/verify.test.mjs` requires the Unreleased heading and all three decision references within the 0.4.0 section, ending at the next level-two heading.

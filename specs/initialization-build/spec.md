@@ -557,6 +557,10 @@ Do not use an empty or long-option token as a directory override when selecting 
 Uninstall removes a known link name only when the link resolves to the selected `dist` or into it, and preserves ambiguous targets (DEC-229). Doctor and uninstall resolve the selected runtime path to one absolute spelling before inspection. Both refuse a path whose `..` leads elsewhere than its text says, and neither accepts a runtime root that is itself a link (DEC-230).
 
 ### 5.6 `tests/` (`node --test`)
+
+The routing documentation test requires an Unreleased heading in `CHANGELOG.md` and
+checks DEC-040, DEC-041 and DEC-042 within the dated 0.4.0 section where those
+changes first shipped. References in another release do not count (DEC-255).
 Hermetic unit tests (zero external deps, zero writes outside `os.tmpdir()`) verifying:
 - `verify.test.mjs`: passes on valid repo; fails on rogue skill, hardcoded model name in skill/playbook, missing `ROUTER-ONLY:`, `reviewer == builder`, a lowered tier gate, an uncovered Tier 3 path, an unreadable owned file, or a directory under `specs/` without a `spec.md`.
 - `rc-state.test.mjs`: `init` → `transition` (shadow git commit + `rev` increment) → optimistic rev conflict rejection → `reconcile` → `close`.

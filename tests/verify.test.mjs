@@ -3559,13 +3559,16 @@ describe('one playbook per task (DEC-040)', () => {
     assert.match(dec, /specs\/task-routing\/spec\.md/);
 
     const changelog = readSource('CHANGELOG.md');
-    const unreleased = changelog.slice(changelog.indexOf('## Unreleased'), changelog.indexOf('\n## ', changelog.indexOf('## Unreleased') + 1));
-    assert.match(unreleased, /DEC-040/);
+    const sections = changelog.split(/^## /m);
+    assert.ok(sections.some((text) => text.startsWith('Unreleased\n')), 'keep an Unreleased section');
+    const release = sections.find((text) => /^0\.4\.0 — \d{4}-\d{2}-\d{2}\n/.test(text));
+    assert.ok(release, '0.4.0 has a dated changelog section');
+    assert.match(release, /DEC-040\b/);
     for (const id of ['DEC-041', 'DEC-042']) {
       const entry = decisions.split(/^## /m).find((heading) => heading.startsWith(id + ' '));
       assert.ok(entry, id + ' exists');
       assert.match(entry, /\*\*Date:\*\* 2026-12-20/);
-      assert.ok(unreleased.includes(id), id + ' is in the changelog');
+      assert.ok(release.includes(id), id + ' is in the 0.4.0 changelog');
     }
   });
 
