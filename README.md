@@ -218,7 +218,11 @@ providing a zero-token deterministic control plane over `~/.rcstack/`:
 
 `state`, `log`, `route`, `who-reviews`, `stats`, `gate`, `doctor` and `uninstall` refuse a runtime path
 whose `..` follows a link or a missing directory to another place (`AMBIGUOUS_PATH` in `state`); pass
-the direct path. `rcstack gate --receipt` also fails when
+the direct path. `version`, `profile`, `rollback` and `update` can follow that path. `status` can
+display installation details from it, then fail when it checks task state in a Git repository.
+Outside a repository, `status` can finish without that check.
+
+`rcstack gate --receipt` also fails when
 the branch's task record is damaged or in the old layout, until that task is closed. The message names
 the way out.
 

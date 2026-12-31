@@ -91,7 +91,7 @@
 
 ### Known limitation
 
-- Known inconsistency: `rcstack version`, `profile`, `rollback` and `update` still follow a runtime path that the gate, `stats`, `log` and the state commands refuse as ambiguous.
+- Use a direct runtime path. If `..` after a symlink points to a different directory, `state`, `log`, `route`, `who-reviews`, `stats`, `gate`, `doctor` and `uninstall` refuse the path. `version`, `profile`, `rollback` and `update` can follow it. `status` can print installation details before task reconciliation rejects the path in a Git repository. Outside a repository it can succeed without checking task state.
 
 ## 0.3.6 — 2026-12-09
 
